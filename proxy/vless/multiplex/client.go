@@ -19,8 +19,8 @@ import (
 
 // NormalizeConfig validates the pool settings and returns nil when both pools are off.
 func NormalizeConfig(config *vless.Multiplex) (*vless.Multiplex, error) {
-	if config.GetConcurrency() < 0 || config.GetXudpConcurrency() < 0 {
-		return nil, errors.New(`multiplex "concurrency" and "xudpConcurrency" must be non-negative`)
+	if config.GetConcurrency() < 0 || config.GetXudpConcurrency() < 0 || config.GetMaxReuseTimes() < 0 {
+		return nil, errors.New(`multiplex "concurrency", "xudpConcurrency" and "maxReuseTimes" must be non-negative`)
 	}
 	switch config.GetXudpProxyUDP443() {
 	case "", "reject", "allow", "skip":
@@ -42,19 +42,18 @@ type Client struct {
 
 func NewClient(ctx context.Context, config *vless.Multiplex, network string, open func(context.Context) (context.Context, *transport.Link, error)) *Client {
 	c := &Client{config: config}
-	maxReuseTimes := uint32(1024)
-	if network == "xdrive" {
-		maxReuseTimes = 0 // unlimited
-		config.Concurrency = max(config.Concurrency, 128)
-		if config.XudpConcurrency > 0 {
-			config.XudpConcurrency = max(config.XudpConcurrency, 128)
+	pool := func(concurrency int32, maxReuseTimes uint32) *Pool {
+		if network == "xdrive" {
+			concurrency = max(concurrency, 128)
+			maxReuseTimes = 65535
 		}
+		return NewPool(ctx, ClientStrategy{MaxConcurrency: uint32(concurrency), MaxReuseTimes: maxReuseTimes}, open)
 	}
-	if config.Concurrency > 0 {
-		c.tcp = NewPool(ctx, ClientStrategy{MaxConcurrency: uint32(config.Concurrency), MaxConnection: maxReuseTimes}, open)
+	if config.Concurrency > 0 || network == "xdrive" {
+		c.tcp = pool(config.Concurrency, uint32(config.MaxReuseTimes))
 	}
 	if config.XudpConcurrency > 0 {
-		c.udp = NewPool(ctx, ClientStrategy{MaxConcurrency: uint32(config.XudpConcurrency), MaxConnection: maxReuseTimes}, open)
+		c.udp = pool(config.XudpConcurrency, 1024)
 	}
 	return c
 }
@@ -215,7 +214,7 @@ func (p *Pool) Admit(ctx context.Context, s *Session) error {
 
 type ClientStrategy struct {
 	MaxConcurrency uint32
-	MaxConnection  uint32
+	MaxReuseTimes  uint32
 }
 
 type ClientWorker struct {
@@ -262,7 +261,7 @@ func (m *ClientWorker) TryAdmit(ctx context.Context, s *Session) bool {
 	defer m.Unlock()
 	if ctx.Err() != nil || m.Closed() || m.count == 65535 ||
 		(m.strategy.MaxConcurrency > 0 && m.active >= int(m.strategy.MaxConcurrency)) ||
-		(m.strategy.MaxConnection > 0 && uint32(m.count) >= m.strategy.MaxConnection) {
+		(m.strategy.MaxReuseTimes > 0 && uint32(m.count) >= m.strategy.MaxReuseTimes) {
 		return false
 	}
 	s.parent, s.ID, s.phase, s.done = m.carrier, m.count+1, outputOpen, make(chan struct{})
