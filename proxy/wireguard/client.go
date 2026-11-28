@@ -25,7 +25,6 @@ import (
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/dns"
 	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
@@ -216,13 +215,14 @@ func (h *Handler) prepare(ctx context.Context, ob *session.Outbound, dialer inte
 	return h.up(ctx)
 }
 
-func (h *Handler) dialDestination(ctx context.Context, target net.Destination, timeout time.Duration) (net.Conn, error) {
+// DialDestination opens a socket in the tunnel's netstack.
+func (tnet *Net) DialDestination(ctx context.Context, target net.Destination, timeout time.Duration) (net.Conn, error) {
 	if target.Network == net.Network_TCP && timeout != 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	conn, err := h.tnet.DialContext(ctx, target.Network.SystemString(), target.NetAddr())
+	conn, err := tnet.DialContext(ctx, target.Network.SystemString(), target.NetAddr())
 	if err != nil {
 		return nil, errors.New("failed to create ", target.Network, " connection").Base(err)
 	}
@@ -230,22 +230,12 @@ func (h *Handler) dialDestination(ctx context.Context, target net.Destination, t
 }
 
 // DialNative opens the application socket directly in the configured WireGuard stack.
-func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 {
-		return nil, routing.ErrNativeDialUnsupported
-	}
-	ob := outbounds[len(outbounds)-1]
-	switch ob.Target.Network {
-	case net.Network_TCP, net.Network_UDP:
-	default:
-		return nil, routing.ErrNativeDialUnsupported
-	}
+func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer, ob *session.Outbound) (net.Conn, error) {
 	if err := h.prepare(ctx, ob, dialer); err != nil {
 		return nil, err
 	}
 	timeouts := h.p.ForLevel(0).Timeouts
-	conn, err := h.dialDestination(ctx, ob.Target, timeouts.Handshake)
+	conn, err := h.tnet.DialDestination(ctx, ob.Target, timeouts.Handshake)
 	if err != nil {
 		return nil, err
 	}
@@ -260,35 +250,39 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 		return err
 	}
 
+	return h.tnet.ProcessLink(ctx, link, ob.Target, h.p.ForLevel(0).Timeouts)
+}
+
+// ProcessLink transfers an established link through the tunnel's netstack.
+func (tnet *Net) ProcessLink(ctx context.Context, link *transport.Link, target net.Destination, timeouts policy.Timeout) error {
 	var newCtx context.Context
 	var newCancel context.CancelFunc
 	if session.TimeoutOnlyFromContext(ctx) {
 		newCtx, newCancel = context.WithCancel(context.Background())
 	}
 
-	sessionPolicy := h.p.ForLevel(0)
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, func() {
 		cancel()
 		if newCancel != nil {
 			newCancel()
 		}
-	}, sessionPolicy.Timeouts.ConnectionIdle)
+	}, timeouts.ConnectionIdle)
 
 	if newCtx != nil {
 		ctx = newCtx
 	}
 
-	switch ob.Target.Network {
+	switch target.Network {
 	case net.Network_TCP, net.Network_UDP:
 	default:
-		panic(ob.Target.Network)
+		panic(target.Network)
 	}
 	dialCtx := ctx
-	if ob.Target.Network != net.Network_TCP || sessionPolicy.Timeouts.Handshake == 0 {
+	if target.Network != net.Network_TCP || timeouts.Handshake == 0 {
 		dialCtx = context.Background()
 	}
-	conn, err := h.dialDestination(dialCtx, ob.Target, sessionPolicy.Timeouts.Handshake)
+	conn, err := tnet.DialDestination(dialCtx, target, timeouts.Handshake)
 	if err != nil {
 		return err
 	}
@@ -296,7 +290,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 
 	var reader buf.Reader
 	var writer buf.Writer
-	if ob.Target.Network == net.Network_UDP {
+	if target.Network == net.Network_UDP {
 		c := &UDPConnClient{
 			PacketConn: conn.(*net.PacketConnWrapper).PacketConn,
 			Dest:       conn.RemoteAddr().(*net.UDPAddr),
@@ -307,12 +301,12 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	}
 
 	requestFunc := func() error {
-		defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
+		defer timer.SetTimeout(timeouts.DownlinkOnly)
 		return buf.Copy(link.Reader, writer, buf.UpdateActivity(timer))
 	}
 
 	responseFunc := func() error {
-		defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
+		defer timer.SetTimeout(timeouts.UplinkOnly)
 		return buf.Copy(reader, link.Writer, buf.UpdateActivity(timer))
 	}
 

@@ -103,38 +103,39 @@ func (s *TCPNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- er
 		return
 	}
 
-	var deadline time.Time
-	if d, ok := ctx.Deadline(); ok {
-		deadline = d
-	} else {
-		deadline = time.Now().Add(time.Second * 5)
-	}
+	s.cacheController.exchangeStreamRequests(ctx, "dns", reqs, noResponseErrCh, func(queryCtx context.Context, req *dnsRequest) (*IPRecord, error) {
+		var rec *IPRecord
+		b, err := dns.PackMessage(req.msg)
+		if err == nil {
+			rec, err = s.exchange(queryCtx, b)
+		}
+		if err != nil {
+			errors.LogErrorInner(ctx, err, "DNS over TCP exchange failed")
+		}
+		return rec, err
+	})
+}
 
+func (c *CacheController) exchangeStreamRequests(ctx context.Context, protocol string, reqs []*dnsRequest, responseErrors chan<- error, exchange func(context.Context, *dnsRequest) (*IPRecord, error)) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(5 * time.Second)
+	}
 	for _, req := range reqs {
-		go func(r *dnsRequest) {
-			dnsCtx := session.ContextWithContent(ctx, &session.Content{
-				Protocol:       "dns",
+		go func() {
+			queryCtx := session.ContextWithContent(ctx, &session.Content{
+				Protocol:       protocol,
 				SkipDNSResolve: true,
 			})
-
-			dnsCtx, cancel := context.WithDeadline(dnsCtx, deadline)
+			queryCtx, cancel := context.WithDeadline(queryCtx, deadline)
 			defer cancel()
-
-			var rec *IPRecord
-			b, err := dns.PackMessage(r.msg)
+			rec, err := exchange(queryCtx, req)
 			if err == nil {
-				rec, err = s.exchange(dnsCtx, b)
+				c.updateRecord(req, rec)
+			} else if responseErrors != nil {
+				responseErrors <- err
 			}
-			if err != nil {
-				errors.LogErrorInner(ctx, err, "DNS over TCP exchange failed")
-				if noResponseErrCh != nil {
-					noResponseErrCh <- err
-				}
-				return
-			}
-
-			s.cacheController.updateRecord(r, rec)
-		}(req)
+		}()
 	}
 }
 

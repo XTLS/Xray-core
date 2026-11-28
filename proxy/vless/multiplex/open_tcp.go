@@ -39,8 +39,8 @@ func (c *Client) Open(ctx context.Context) (net.Conn, bool, error) {
 		return nil, true, err
 	}
 	stream := &applicationStream{
-		child: child, replies: replies, reader: buf.BufferedReader{Reader: replies},
-		writing: make(chan struct{}, 1),
+		child: child, reader: buf.BufferedReader{Reader: replies},
+		written: make(chan error, 1),
 	}
 	if target.Network == net.Network_UDP {
 		stream.reader.Splitter = buf.SplitFirstBytes
@@ -59,10 +59,11 @@ func (c *Client) Open(ctx context.Context) (net.Conn, bool, error) {
 }
 
 type applicationStream struct {
-	child   *Session
-	replies *buf.Inbox
-	first   *time.Timer
-	writing chan struct{}
+	child *Session
+	first *time.Timer
+
+	writeMu sync.Mutex
+	written chan error
 
 	readMu sync.Mutex
 	reader buf.BufferedReader
@@ -81,13 +82,9 @@ func (s *applicationStream) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	closed := s.child.WaitClosed()
-	select {
-	case s.writing <- struct{}{}:
-		defer func() { <-s.writing }()
-	case <-closed:
-		return 0, io.ErrClosedPipe
-	}
 	if s.child.target.Network == net.Network_UDP && len(p) > buf.Size {
 		return 0, errors.New("multiplex datagram exceeds the packet size limit: ", len(p))
 	}
@@ -113,16 +110,15 @@ func (s *applicationStream) writeBatch(p []byte, closed <-chan struct{}) error {
 	default:
 	}
 	batch := buf.MergeBytes(nil, p)
-	written := make(chan error, 1)
 	go func() {
-		written <- s.child.WriteMultiBuffer(batch)
+		s.written <- s.child.WriteMultiBuffer(batch)
 	}()
 	select {
-	case err := <-written:
+	case err := <-s.written:
 		return err
 	case <-closed:
 		select {
-		case err := <-written:
+		case err := <-s.written:
 			return err
 		default:
 			return io.ErrClosedPipe
@@ -133,7 +129,7 @@ func (s *applicationStream) writeBatch(p []byte, closed <-chan struct{}) error {
 func (s *applicationStream) Close() error {
 	s.first.Stop()
 	s.child.CloseWithError(nil)
-	s.replies.Interrupt()
+	s.reader.Interrupt()
 	s.readMu.Lock()
 	s.reader.Buffer = buf.ReleaseMulti(s.reader.Buffer)
 	s.readMu.Unlock()

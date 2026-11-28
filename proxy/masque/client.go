@@ -17,11 +17,8 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/common/signal"
-	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/wireguard"
 	"github.com/xtls/xray-core/transport"
@@ -106,17 +103,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 }
 
 // DialNative opens the application socket directly in the authenticated CONNECT-IP tunnel.
-func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 {
-		return nil, routing.ErrNativeDialUnsupported
-	}
-	ob := outbounds[len(outbounds)-1]
-	switch ob.Target.Network {
-	case net.Network_TCP, net.Network_UDP:
-	default:
-		return nil, routing.ErrNativeDialUnsupported
-	}
+func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer, ob *session.Outbound) (net.Conn, error) {
 	ob.Name = "masque"
 	ob.CanSpliceCopy = 3
 
@@ -152,7 +139,7 @@ func (c *Client) openNative(ctx context.Context, dialer internet.Dialer, target 
 		return nil, errors.New("failed to establish CONNECT-IP tunnel").Base(err)
 	}
 	timeouts := c.policyManager.ForLevel(0).Timeouts
-	conn, err := tunnel.dialDestination(ctx, target, timeouts.Handshake)
+	conn, err := tunnel.tnet.DialDestination(ctx, target, timeouts.Handshake)
 	if err != nil {
 		lease.DoneRunning()
 		return nil, err
@@ -170,19 +157,6 @@ func (c *leasedConn) Close() error {
 	return c.Conn.Close()
 }
 
-func (t *tunnel) dialDestination(ctx context.Context, target net.Destination, timeout time.Duration) (net.Conn, error) {
-	if target.Network == net.Network_TCP && timeout != 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
-	conn, err := t.tnet.DialContext(ctx, target.Network.SystemString(), target.NetAddr())
-	if err != nil {
-		return nil, errors.New("failed to create ", target.Network, " connection").Base(err)
-	}
-	return conn, nil
-}
-
 func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
@@ -198,75 +172,7 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	}
 	defer xmuxClient.DoneRunning()
 
-	var newCtx context.Context
-	var newCancel context.CancelFunc
-	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
-	}
-
-	sessionPolicy := c.policyManager.ForLevel(0)
-	ctx, cancel := context.WithCancel(ctx)
-	timer := signal.CancelAfterInactivity(ctx, func() {
-		cancel()
-		if newCancel != nil {
-			newCancel()
-		}
-	}, sessionPolicy.Timeouts.ConnectionIdle)
-
-	if newCtx != nil {
-		ctx = newCtx
-	}
-
-	var reader buf.Reader
-	var writer buf.Writer
-
-	switch ob.Target.Network {
-	case net.Network_TCP:
-		dialCtx := ctx
-		if sessionPolicy.Timeouts.Handshake == 0 {
-			dialCtx = context.Background()
-		}
-		conn, err := t.dialDestination(dialCtx, ob.Target, sessionPolicy.Timeouts.Handshake)
-		if err != nil {
-			return err
-		}
-		defer conn.Close()
-		reader = buf.NewReader(conn)
-		writer = buf.NewWriter(conn)
-	case net.Network_UDP:
-		conn, err := t.dialDestination(context.Background(), ob.Target, 0)
-		if err != nil {
-			return err
-		}
-		defer conn.Close()
-		uc := &wireguard.UDPConnClient{
-			PacketConn: conn.(*net.PacketConnWrapper).PacketConn,
-			Dest:       conn.RemoteAddr().(*net.UDPAddr),
-		}
-		reader = uc
-		writer = uc
-	default:
-		panic(ob.Target.Network)
-	}
-
-	requestFunc := func() error {
-		defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
-		return buf.Copy(link.Reader, writer, buf.UpdateActivity(timer))
-	}
-
-	responseFunc := func() error {
-		defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
-		return buf.Copy(reader, link.Writer, buf.UpdateActivity(timer))
-	}
-
-	responseDonePost := task.OnSuccess(responseFunc, task.Close(link.Writer))
-	if err := task.Run(ctx, requestFunc, responseDonePost); err != nil {
-		common.Interrupt(link.Reader)
-		common.Interrupt(link.Writer)
-		return errors.New("connection ends").Base(err)
-	}
-
-	return nil
+	return t.tnet.ProcessLink(ctx, link, ob.Target, c.policyManager.ForLevel(0).Timeouts)
 }
 
 func (c *Client) getTunnel(ctx context.Context, dialer internet.Dialer) (*splithttp.XmuxClient, *tunnel, error) {

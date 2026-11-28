@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,7 +28,6 @@ import (
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
@@ -276,9 +276,14 @@ func (r *Firewall) log(ctx context.Context, msg ...interface{}) {
 	}
 }
 
+func (r *Firewall) blackholeDelay(ctx context.Context, dest net.Destination) time.Duration {
+	delay := r.blockDuration()
+	r.log(ctx, "target blocked by a firewall rule: ", dest, ", blackholing connection for ", delay)
+	return delay
+}
+
 func (h *Handler) blackhole(ctx context.Context, input buf.Reader, output buf.Writer, rule *Firewall, dest *net.Destination) error {
-	delay := rule.blockDuration()
-	rule.log(ctx, "target blocked by a firewall rule: ", *dest, ", blackholing connection for ", delay)
+	delay := rule.blackholeDelay(ctx, *dest)
 	defer common.Close(output)
 	if len(rule.reply) > 0 {
 		mbc := buf.MultiBufferContainer{}
@@ -316,33 +321,24 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	return h.process(ctx, link, dialer, nil)
 }
 
-func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
-	outbounds := session.OutboundsFromContext(ctx)
-	target := outbounds[len(outbounds)-1].Target
-	if target.Network != net.Network_TCP && target.Network != net.Network_UDP {
-		return nil, routing.ErrNativeDialUnsupported
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer, _ *session.Outbound) (net.Conn, error) {
 	var conn net.Conn
 	err := h.process(ctx, nil, dialer, &conn)
 	return conn, err
 }
 
 func (h *Handler) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, native *net.Conn) error {
-	reject := func(rule *Firewall, dest *net.Destination) error {
-		if native != nil {
-			delay := rule.blockDuration()
-			rule.log(ctx, "target blocked by a firewall rule: ", *dest, ", blackholing connection for ", delay)
-			if len(rule.reply) > 0 {
-				delay += time.Second
-			}
-			lifetime, cancel := context.WithTimeout(context.Background(), delay)
-			*native = &blockedConn{reply: bytes.NewReader(rule.reply), packet: dest.Network == net.Network_UDP, lifetime: lifetime, cancel: cancel}
-			return nil
+	reject := func(rule *Firewall, dest net.Destination) error {
+		if native == nil {
+			return h.blackhole(ctx, link.Reader, link.Writer, rule, &dest)
 		}
-		return h.blackhole(ctx, link.Reader, link.Writer, rule, dest)
+		delay := rule.blackholeDelay(ctx, dest)
+		if len(rule.reply) > 0 {
+			delay += time.Second
+		}
+		lifetime, cancel := context.WithTimeout(context.Background(), delay)
+		*native = &blockedConn{reply: rule.reply, packet: dest.Network == net.Network_UDP, lifetime: lifetime, cancel: cancel}
+		return nil
 	}
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
@@ -355,7 +351,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	if !h.usesDialerProxy && len(h.firewall) > 0 {
 		rule := h.firewall[0]
 		if rule.action == RuleAction_Block && rule.network == allNetworks && len(rule.port) == 0 && rule.ip == nil {
-			return reject(rule, &ob.Target)
+			return reject(rule, ob.Target)
 		}
 	}
 	inbound := session.InboundFromContext(ctx)
@@ -385,8 +381,18 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	}
 
 	var conn stat.Connection
-	var blockedDest *net.Destination
+	var blockedAddress net.Address
 	var blockedRule *Firewall
+	blocks := func(addr net.Address) bool {
+		if addr == nil {
+			return false
+		}
+		if rule := h.matchRule(destination.Network, addr, destination.Port, defaultRule); rule != nil && rule.action == RuleAction_Block {
+			blockedAddress, blockedRule = addr, rule
+			return true
+		}
+		return false
+	}
 	err := retry.ExponentialBackoffContext(ctx, 5, 100).On(func() error {
 		if destination.Address.Family().IsDomain() {
 			if defaultRule != nil || len(h.firewall) > 0 {
@@ -399,13 +405,8 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 						}
 					}
 					for _, ip := range ips {
-						if addr := net.IPAddress(ip); addr != nil {
-							if rule := h.matchRule(destination.Network, addr, destination.Port, defaultRule); rule != nil && rule.action == RuleAction_Block {
-								blockedDest = &destination
-								blockedDest.Address = addr
-								blockedRule = rule
-								return nil
-							}
+						if blocks(net.IPAddress(ip)) {
+							return nil
 						}
 					}
 				} else {
@@ -414,23 +415,14 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 						errors.LogInfoInner(ctx, err, "failed to get IP address for domain ", destination.Address.Domain())
 					}
 					for _, addr := range addrs {
-						if ipAddr := net.IPAddress(addr.IP); ipAddr != nil {
-							if rule := h.matchRule(destination.Network, ipAddr, destination.Port, defaultRule); rule != nil && rule.action == RuleAction_Block {
-								blockedDest = &destination
-								blockedDest.Address = ipAddr
-								blockedRule = rule
-								return nil
-							}
+						if blocks(net.IPAddress(addr.IP)) {
+							return nil
 						}
 					}
 				}
 			}
-		} else {
-			if rule := h.matchRule(destination.Network, destination.Address, destination.Port, defaultRule); rule != nil && rule.action == RuleAction_Block {
-				blockedDest = &destination
-				blockedRule = rule
-				return nil
-			}
+		} else if blocks(destination.Address) {
+			return nil
 		}
 
 		rawConn, err := dialer.Dial(ctx, destination)
@@ -444,15 +436,16 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	if err != nil {
 		return errors.New("failed to open connection to ", destination).Base(err)
 	}
-	if blockedDest != nil {
-		return reject(blockedRule, blockedDest)
+	if blockedRule != nil {
+		destination.Address = blockedAddress
+		return reject(blockedRule, destination)
 	}
 	if destination.Address.Family().IsDomain() && (defaultRule != nil || len(h.firewall) > 0) {
 		// pre-check may fail or dialer may select another IP
 		remoteDest := net.DestinationFromAddr(conn.RemoteAddr())
 		if rule := h.matchRule(remoteDest.Network, remoteDest.Address, remoteDest.Port, defaultRule); rule != nil && rule.action == RuleAction_Block {
 			conn.Close()
-			return reject(rule, &remoteDest)
+			return reject(rule, remoteDest)
 		}
 	}
 
@@ -554,7 +547,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 // blockedConn has no remote socket. It only delivers a configured rejection.
 type blockedConn struct {
 	mu       sync.Mutex
-	reply    *bytes.Reader
+	reply    []byte
 	packet   bool
 	lifetime context.Context
 	cancel   context.CancelFunc
@@ -565,13 +558,15 @@ func (c *blockedConn) Read(p []byte) (int, error) {
 		return 0, nil
 	}
 	c.mu.Lock()
-	if c.lifetime.Err() == nil && c.reply.Len() != 0 {
-		n, err := c.reply.Read(p)
+	if c.lifetime.Err() == nil && len(c.reply) != 0 {
+		n := copy(p, c.reply)
 		if c.packet {
-			c.reply.Reset(nil)
+			c.reply = nil
+		} else {
+			c.reply = c.reply[n:]
 		}
 		c.mu.Unlock()
-		return n, err
+		return n, nil
 	}
 	c.mu.Unlock()
 	<-c.lifetime.Done()
@@ -596,17 +591,16 @@ func (*blockedConn) SetDeadline(time.Time) error      { return nil }
 func (*blockedConn) SetReadDeadline(time.Time) error  { return nil }
 func (*blockedConn) SetWriteDeadline(time.Time) error { return nil }
 
+func packetSocket(conn net.Conn) (packet *net.PacketConnWrapper, readCount, writeCount stats.Counter) {
+	if tracked, ok := conn.(*stat.CounterConnection); ok {
+		conn, readCount, writeCount = tracked.Connection, tracked.ReadCounter, tracked.WriteCounter
+	}
+	packet, _ = conn.(*net.PacketConnWrapper)
+	return
+}
+
 func NewPacketReader(conn net.Conn, h *Handler, defaultRule *Firewall, UDPOverride net.Destination, DialDest net.Destination) buf.Reader {
-	iConn := conn
-	statConn, ok := iConn.(*stat.CounterConnection)
-	if ok {
-		iConn = statConn.Connection
-	}
-	var counter stats.Counter
-	if statConn != nil {
-		counter = statConn.ReadCounter
-	}
-	if c, ok := iConn.(*net.PacketConnWrapper); ok {
+	if c, counter, _ := packetSocket(conn); c != nil {
 		isOverridden := false
 		if UDPOverride.Address != nil || UDPOverride.Port != 0 {
 			isOverridden = true
@@ -672,16 +666,7 @@ func (r *PacketReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 
 // DialDest means the dial target used in the dialer when creating conn
 func NewPacketWriter(conn net.Conn, h *Handler, defaultRule *Firewall, UDPOverride net.Destination, DialDest net.Destination, outGateway net.Address) buf.Writer {
-	iConn := conn
-	statConn, ok := iConn.(*stat.CounterConnection)
-	if ok {
-		iConn = statConn.Connection
-	}
-	var counter stats.Counter
-	if statConn != nil {
-		counter = statConn.WriteCounter
-	}
-	if c, ok := iConn.(*net.PacketConnWrapper); ok {
+	if c, _, counter := packetSocket(conn); c != nil {
 		// If DialDest is a domain, it will be resolved in dialer
 		// check this behavior and add it to map
 		resolvedUDPAddr := utils.NewTypedSyncMap[string, net.Address]()
@@ -718,65 +703,20 @@ type PacketWriter struct {
 
 func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	for {
-		mb2, b := buf.SplitFirst(mb)
-		mb = mb2
+		var b *buf.Buffer
+		mb, b = buf.SplitFirst(mb)
 		if b == nil {
-			break
+			return nil
 		}
-		var n int
-		var err error
+		destination := w.Dest
 		if b.UDP != nil {
-			if w.UDPOverride.Address != nil {
-				b.UDP.Address = w.UDPOverride.Address
-			}
-			if w.UDPOverride.Port != 0 {
-				b.UDP.Port = w.UDPOverride.Port
-			}
-			if b.UDP.Address.Family().IsDomain() {
-				if ip, ok := w.ResolvedUDPAddr.Load(b.UDP.Address.Domain()); ok {
-					b.UDP.Address = ip
-				} else {
-					shouldUseSystemResolver := true
-					if strategy := w.Handler.resolveStrategy; strategy.HasStrategy() {
-						ips, err := internet.LookupForIP(b.UDP.Address.Domain(), strategy, w.OutGateway)
-						if err != nil {
-							// drop packet if resolve failed when forceIP
-							if strategy.ForceIP() {
-								b.Release()
-								continue
-							}
-						} else {
-							ip = net.IPAddress(ips[dice.Roll(len(ips))])
-							shouldUseSystemResolver = false
-						}
-					}
-					if shouldUseSystemResolver {
-						udpAddr, err := net.ResolveUDPAddr("udp", b.UDP.NetAddr())
-						if err != nil {
-							b.Release()
-							continue
-						} else {
-							ip = net.IPAddress(udpAddr.IP)
-						}
-					}
-					if ip != nil {
-						b.UDP.Address, _ = w.ResolvedUDPAddr.LoadOrStore(b.UDP.Address.Domain(), ip)
-					}
-				}
-			}
-			if rule := w.matchRule(net.Network_UDP, b.UDP.Address, b.UDP.Port, w.DefaultRule); rule != nil && rule.action == RuleAction_Block {
+			destination = w.packetTarget(b.UDP)
+			if destination == nil {
 				b.Release()
 				continue
 			}
-			destAddr := b.UDP.RawNetAddr()
-			if destAddr == nil {
-				b.Release()
-				continue
-			}
-			n, err = w.PacketConnWrapper.WriteTo(b.Bytes(), destAddr)
-		} else {
-			n, err = w.PacketConnWrapper.Write(b.Bytes())
 		}
+		n, err := w.PacketConnWrapper.WriteTo(b.Bytes(), destination)
 		b.Release()
 		if err != nil {
 			buf.ReleaseMulti(mb)
@@ -786,7 +726,48 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 			w.Counter.Add(int64(n))
 		}
 	}
-	return nil
+}
+
+func (w *PacketWriter) packetTarget(dst *net.Destination) net.Addr {
+	if w.UDPOverride.Address != nil {
+		dst.Address = w.UDPOverride.Address
+	}
+	if w.UDPOverride.Port != 0 {
+		dst.Port = w.UDPOverride.Port
+	}
+	if dst.Address.Family().IsDomain() {
+		domain := dst.Address.Domain()
+		ip, ok := w.ResolvedUDPAddr.Load(domain)
+		if !ok {
+			ip = w.resolvePacketIP(*dst)
+			if ip == nil {
+				return nil
+			}
+			ip, _ = w.ResolvedUDPAddr.LoadOrStore(domain, ip)
+		}
+		dst.Address = ip
+	}
+	if rule := w.matchRule(net.Network_UDP, dst.Address, dst.Port, w.DefaultRule); rule != nil && rule.action == RuleAction_Block {
+		return nil
+	}
+	return dst.RawNetAddr()
+}
+
+func (w *PacketWriter) resolvePacketIP(dst net.Destination) net.Address {
+	if strategy := w.Handler.resolveStrategy; strategy.HasStrategy() {
+		ips, err := internet.LookupForIP(dst.Address.Domain(), strategy, w.OutGateway)
+		if err == nil {
+			return net.IPAddress(ips[dice.Roll(len(ips))])
+		}
+		if strategy.ForceIP() {
+			return nil
+		}
+	}
+	addr, err := net.ResolveUDPAddr("udp", dst.NetAddr())
+	if err != nil {
+		return nil
+	}
+	return net.IPAddress(addr.IP)
 }
 
 func (h *Handler) fragmentWriter(ctx context.Context, conn net.Conn, done <-chan struct{}) *FragmentWriter {
@@ -830,17 +811,15 @@ func (c *pacedConn) Write(p []byte) (int, error) {
 
 	// Preserve the chunk boundaries that the linked writer uses to select packets.
 	written := 0
-	for len(p) > 0 {
-		chunk := min(len(p), buf.Size)
-		n, err := c.fragment.Write(p[:chunk])
+	for chunk := range slices.Chunk(p, buf.Size) {
+		n, err := c.fragment.Write(chunk)
 		written += n
 		if err != nil {
 			return written, err
 		}
-		if n != chunk {
+		if n != len(chunk) {
 			return written, io.ErrShortWrite
 		}
-		p = p[chunk:]
 	}
 	return written, nil
 }

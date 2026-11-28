@@ -19,15 +19,17 @@ func (d *DefaultDispatcher) dialAfterSniffing(ctx context.Context, dest net.Dest
 	ctx, cancel := context.WithCancel(ctx)
 	conn := &sniffConn{
 		ctx: ctx, cancel: cancel, prefix: buf.NewInbox(context.Background(), -1),
-		ready: make(chan struct{}), accepting: true, network: dest.Network,
+		ready: make(chan struct{}), replayed: make(chan struct{}),
+		remaining: sniffPrefixLimit, network: dest.Network,
 	}
 	stop := context.AfterFunc(ctx, conn.prefix.Interrupt)
 	go func() {
+		defer close(conn.replayed)
 		source := &cachedReader{reader: conn.prefix}
 		defer source.Interrupt()
 		dest = d.sniffDestination(ctx, dest, source)
 		conn.mu.Lock()
-		conn.accepting = false
+		conn.remaining = 0
 		conn.prefix.Close()
 		conn.mu.Unlock()
 
@@ -38,9 +40,6 @@ func (d *DefaultDispatcher) dialAfterSniffing(ctx context.Context, dest net.Dest
 			session.SubmitOutboundErrorToOriginator(ctx, err)
 		}
 		stop()
-		conn.writeMu.Lock()
-		defer conn.writeMu.Unlock()
-
 		conn.mu.Lock()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			common.Close(peer)
@@ -49,10 +48,8 @@ func (d *DefaultDispatcher) dialAfterSniffing(ctx context.Context, dest net.Dest
 		conn.peer, conn.err = peer, err
 		close(conn.ready)
 		conn.mu.Unlock()
-		if peer != nil {
-			if err := buf.Copy(source, &buf.SequentialWriter{Writer: peer}); err != nil {
-				peer.Close()
-			}
+		if peer != nil && buf.Copy(source, &buf.SequentialWriter{Writer: peer}) != nil {
+			peer.Close()
 		}
 	}()
 	return conn
@@ -63,11 +60,10 @@ type sniffConn struct {
 	cancel    context.CancelFunc
 	prefix    *buf.Inbox
 	ready     chan struct{}
+	replayed  chan struct{}
 	network   net.Network
-	writeMu   sync.Mutex
 	mu        sync.Mutex
-	accepting bool
-	queued    int
+	remaining int
 	peer      net.Conn
 	err       error
 }
@@ -75,15 +71,14 @@ type sniffConn struct {
 func (c *sniffConn) connection() (net.Conn, error) {
 	select {
 	case <-c.ready:
-		return c.peer, c.err
-	default:
-	}
-	select {
-	case <-c.ready:
-		return c.peer, c.err
 	case <-c.ctx.Done():
-		return nil, c.ctx.Err()
+		select {
+		case <-c.ready:
+		default:
+			return nil, c.ctx.Err()
+		}
 	}
+	return c.peer, c.err
 }
 
 func (c *sniffConn) Read(p []byte) (int, error) {
@@ -95,24 +90,20 @@ func (c *sniffConn) Read(p []byte) (int, error) {
 }
 
 func (c *sniffConn) Write(p []byte) (int, error) {
+	var err error
 	c.mu.Lock()
-	accepted := 0
-	if c.accepting {
-		accepted = min(len(p), sniffPrefixLimit-c.queued)
-		packet := c.network == net.Network_UDP
-		if packet && accepted != len(p) {
-			accepted = 0
-		}
-		if accepted > 0 {
-			err := c.prefix.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(bytes.Clone(p[:accepted]))})
-			if err != nil {
-				c.mu.Unlock()
-				return 0, err
-			}
-			c.queued += accepted
-		}
+	accepted := min(len(p), c.remaining)
+	if c.network == net.Network_UDP && accepted != len(p) {
+		accepted = 0
+	}
+	if accepted > 0 {
+		err = c.prefix.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(bytes.Clone(p[:accepted]))})
+		c.remaining -= accepted
 	}
 	c.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
 	if accepted == len(p) {
 		return accepted, nil
 	}
@@ -120,8 +111,8 @@ func (c *sniffConn) Write(p []byte) (int, error) {
 	if err != nil {
 		return accepted, err
 	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
+	// Reads and Close can use the socket while the admitted prefix drains.
+	<-c.replayed
 	n, err := conn.Write(p[accepted:])
 	return accepted + n, err
 }
@@ -135,20 +126,16 @@ func (c *sniffConn) Close() error {
 	return common.Close(peer)
 }
 
-func (c *sniffConn) LocalAddr() net.Addr {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.peer != nil {
-		return c.peer.LocalAddr()
-	}
-	return &net.TCPAddr{}
-}
+func (c *sniffConn) LocalAddr() net.Addr  { return c.addr(net.Conn.LocalAddr) }
+func (c *sniffConn) RemoteAddr() net.Addr { return c.addr(net.Conn.RemoteAddr) }
 
-func (c *sniffConn) RemoteAddr() net.Addr {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.peer != nil {
-		return c.peer.RemoteAddr()
+func (c *sniffConn) addr(which func(net.Conn) net.Addr) net.Addr {
+	select {
+	case <-c.ready:
+		if c.peer != nil {
+			return which(c.peer)
+		}
+	default:
 	}
 	return &net.TCPAddr{}
 }

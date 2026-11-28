@@ -146,12 +146,7 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 }
 
 // DialNative opens the HTTP CONNECT tunnel and transfers ownership to the caller.
-func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 || !outbounds[len(outbounds)-1].Target.IsValid() {
-		return nil, errors.New("target not specified.")
-	}
-	ob := outbounds[len(outbounds)-1]
+func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer, ob *session.Outbound) (net.Conn, error) {
 	if ob.Target.Network != net.Network_TCP {
 		return nil, routing.ErrNativeDialUnsupported
 	}
@@ -301,9 +296,12 @@ func setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, u
 	connectHTTP2 := func(rawConn net.Conn, h2clientConn *http2.ClientConn) (net.Conn, error) {
 		// Cancellation belongs to setup until the logical stream is handed off.
 		streamCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		stop := context.AfterFunc(ctx, cancel)
-		defer stop()
 		pr, pw := io.Pipe()
+		stop := context.AfterFunc(ctx, func() {
+			pw.CloseWithError(ctx.Err())
+			cancel()
+		})
+		defer stop()
 		req := req.WithContext(streamCtx)
 		req.Body = pr
 
@@ -324,15 +322,8 @@ func setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, u
 			pw.CloseWithError(err)
 		}
 		if firstWritten != nil {
-			select {
-			case writeErr := <-firstWritten:
-				if err == nil {
-					err = writeErr
-				}
-			case <-ctx.Done():
-				err = ctx.Err()
-				pw.CloseWithError(err)
-				<-firstWritten
+			if writeErr := <-firstWritten; err == nil {
+				err = writeErr
 			}
 		}
 		if err == nil && !stop() {
@@ -442,8 +433,6 @@ func (h *http2Conn) Close() error {
 	h.in.Close()
 	return h.out.Close()
 }
-
-func (h *http2Conn) CloseWrite() error { return h.in.Close() }
 
 // HTTP/2 shares the carrier. A tunnel must not set deadlines on other streams.
 func (h *http2Conn) SetDeadline(time.Time) error      { return nil }

@@ -126,16 +126,25 @@ func (h *Handler) Tag() string {
 // DialNative opens a connection at the proxy that implements its protocol.
 func (h *Handler) DialNative(ctx context.Context, _ net.Destination) (net.Conn, error) {
 	native, ok := h.proxy.(interface {
-		DialNative(context.Context, internet.Dialer) (net.Conn, error)
+		DialNative(context.Context, internet.Dialer, *session.Outbound) (net.Conn, error)
 	})
-	if !ok || session.TimeoutOnlyFromContext(ctx) {
+	outbounds := session.OutboundsFromContext(ctx)
+	if !ok || len(outbounds) == 0 || session.TimeoutOnlyFromContext(ctx) {
 		return nil, routing.ErrNativeDialUnsupported
 	}
-	outbounds := session.OutboundsFromContext(ctx)
-	if err := h.resolveTarget(ctx, outbounds[len(outbounds)-1]); err != nil {
+	ob := outbounds[len(outbounds)-1]
+	switch ob.Target.Network {
+	case net.Network_TCP, net.Network_UDP:
+	default:
+		return nil, routing.ErrNativeDialUnsupported
+	}
+	if err := h.resolveTarget(ctx, ob); err != nil {
 		return nil, err
 	}
-	return native.DialNative(ctx, h)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return native.DialNative(ctx, h, ob)
 }
 
 func (h *Handler) resolveTarget(ctx context.Context, ob *session.Outbound) error {

@@ -31,7 +31,7 @@ func (l *Loopback) Process(ctx context.Context, link *transport.Link, _ internet
 	return nil
 }
 
-func (l *Loopback) DialNative(ctx context.Context, _ internet.Dialer) (net.Conn, error) {
+func (l *Loopback) DialNative(ctx context.Context, _ internet.Dialer, _ *session.Outbound) (net.Conn, error) {
 	ctx, destination, err := l.route(ctx)
 	if err != nil {
 		return nil, err

@@ -16,20 +16,27 @@ import (
 
 // NewOutboundStream lets the application drive an established outbound codec directly.
 func NewOutboundStream(conn net.Conn, link *transport.Link, header *buf.BufferedWriter, activity *signal.ActivityTimer, timeouts policy.Timeout, firstDelay time.Duration, network net.Network, onEmptyFirst func() error) net.Conn {
-	endpoint := &outboundStream{
-		outboundConn: outboundConn{Conn: conn, timeouts: timeouts, timer: activity},
-		reader:       buf.BufferedReader{Reader: link.Reader}, writer: link.Writer,
-		header: header, onEmptyFirst: onEmptyFirst,
-	}
-	if network == net.Network_UDP {
-		endpoint.reader.Splitter = buf.SplitFirstBytes
-		endpoint.packet = true
-	}
+	endpoint := newOutboundCodec(conn, link, timeouts, network == net.Network_UDP)
+	endpoint.timer = activity
+	endpoint.header, endpoint.onEmptyFirst = header, onEmptyFirst
 	endpoint.first = time.AfterFunc(firstDelay, endpoint.flushFirst)
-	return endpoint
+	return &framedOutbound{endpoint}
 }
 
-type outboundStream struct {
+func newOutboundCodec(conn net.Conn, link *transport.Link, timeouts policy.Timeout, packet bool) *outboundCodec {
+	reader := buf.BufferedReader{Reader: link.Reader}
+	if packet {
+		reader.Splitter = buf.SplitFirstBytes
+	}
+	return &outboundCodec{
+		outboundConn: outboundConn{Conn: conn, timeouts: timeouts},
+		reader:       reader,
+		writer:       link.Writer,
+		packet:       packet,
+	}
+}
+
+type outboundCodec struct {
 	outboundConn
 	reader       buf.BufferedReader
 	writer       buf.Writer
@@ -43,22 +50,24 @@ type outboundStream struct {
 	writeErr error
 }
 
-func (c *outboundStream) Read(p []byte) (int, error) {
+func (c *outboundCodec) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
 	c.readMu.Lock()
-	defer c.readMu.Unlock()
 	n, err := c.reader.Read(p)
+	c.readMu.Unlock()
 	c.observeRead(n, err)
 	return n, err
 }
 
-func (c *outboundStream) Write(p []byte) (int, error) {
+func (c *outboundCodec) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	c.first.Stop()
+	if c.first != nil {
+		c.first.Stop()
+	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if c.writeErr != nil {
@@ -71,8 +80,10 @@ func (c *outboundStream) Write(p []byte) (int, error) {
 		err = c.writer.WriteMultiBuffer(buf.MergeBytes(nil, p))
 	}
 	if err != nil {
-		c.writeErr = err
-		c.timer.SetTimeout(0)
+		if c.first != nil {
+			c.writeErr = err
+			c.timer.SetTimeout(0)
+		}
 		return 0, err
 	}
 	if err := c.flush(false); err != nil {
@@ -82,13 +93,13 @@ func (c *outboundStream) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (c *outboundStream) flushFirst() {
+func (c *outboundCodec) flushFirst() {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	c.flush(true)
 }
 
-func (c *outboundStream) flush(empty bool) error {
+func (c *outboundCodec) flush(empty bool) error {
 	if c.writeErr != nil {
 		return c.writeErr
 	}
@@ -106,20 +117,29 @@ func (c *outboundStream) flush(empty bool) error {
 	return c.writeErr
 }
 
-func (c *outboundStream) Close() error {
-	c.first.Stop()
-	err := c.outboundConn.Close()
-	c.readMu.Lock()
-	c.reader.Buffer = buf.ReleaseMulti(c.reader.Buffer)
-	c.readMu.Unlock()
+func (c *outboundCodec) Close() error {
+	if c.first != nil {
+		c.first.Stop()
+	}
+	err := c.closeSocket()
+	c.timer.SetTimeout(0)
+	c.releaseReadBuffer()
 	return err
 }
 
-// The codec may consume part of an authenticated frame before its socket
-// times out. Retain the legacy application deadline behavior for this stream.
-func (*outboundStream) SetDeadline(time.Time) error      { return nil }
-func (*outboundStream) SetReadDeadline(time.Time) error  { return nil }
-func (*outboundStream) SetWriteDeadline(time.Time) error { return nil }
+func (c *outboundCodec) releaseReadBuffer() {
+	c.readMu.Lock()
+	c.reader.Buffer = buf.ReleaseMulti(c.reader.Buffer)
+	c.readMu.Unlock()
+}
+
+// Framed codecs may consume part of an authenticated frame before a socket
+// timeout. Keep the legacy application deadline behavior on those streams.
+type framedOutbound struct{ *outboundCodec }
+
+func (*framedOutbound) SetDeadline(time.Time) error      { return nil }
+func (*framedOutbound) SetReadDeadline(time.Time) error  { return nil }
+func (*framedOutbound) SetWriteDeadline(time.Time) error { return nil }
 
 // WithOutboundPolicy applies the protocol's established-connection timeouts.
 // The caller owns the returned endpoint independently of its dialing context.
@@ -173,41 +193,12 @@ func (c *outboundConn) closeSocket() error {
 
 // NewOutboundDatagram connects one fixed-destination packet codec to the application.
 func NewOutboundDatagram(conn net.Conn, link *transport.Link, timeouts policy.Timeout) net.Conn {
-	packet := &outboundDatagram{
-		Conn:   conn,
-		reader: buf.BufferedReader{Reader: link.Reader, Splitter: buf.SplitFirstBytes},
-		writer: link.Writer,
-	}
-	return WithOutboundPolicy(packet, timeouts)
-}
-
-type outboundDatagram struct {
-	net.Conn
-	reader  buf.BufferedReader
-	writer  buf.Writer
-	readMu  sync.Mutex
-	writeMu sync.Mutex
-}
-
-func (c *outboundDatagram) Read(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	c.readMu.Lock()
-	defer c.readMu.Unlock()
-	return c.reader.Read(p)
-}
-
-func (c *outboundDatagram) Write(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if err := writeOutboundPacket(c.writer, p); err != nil {
-		return 0, err
-	}
-	return len(p), nil
+	endpoint := newOutboundCodec(conn, link, timeouts, true)
+	endpoint.timer = signal.CancelAfterInactivity(context.Background(), func() {
+		endpoint.closeSocket()
+		endpoint.releaseReadBuffer()
+	}, timeouts.ConnectionIdle)
+	return endpoint
 }
 
 func writeOutboundPacket(writer buf.Writer, payload []byte) error {
@@ -217,14 +208,6 @@ func writeOutboundPacket(writer buf.Writer, payload []byte) error {
 	packet := buf.NewWithSize(int32(len(payload)))
 	_, _ = packet.Write(payload)
 	return writer.WriteMultiBuffer(buf.MultiBuffer{packet})
-}
-
-func (c *outboundDatagram) Close() error {
-	err := c.Conn.Close()
-	c.readMu.Lock()
-	c.reader.Buffer = buf.ReleaseMulti(c.reader.Buffer)
-	c.readMu.Unlock()
-	return err
 }
 
 type responseReader struct {

@@ -498,21 +498,13 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 }
 
 // DialNative opens the logical endpoint for the application.
-func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 {
-		return nil, routing.ErrNativeDialUnsupported
-	}
+func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer, ob *session.Outbound) (net.Conn, error) {
 	command := protocol.RequestCommandTCP
 	if conn, handled, err := h.multiplex.Open(ctx); handled {
 		return conn, err
 	}
-	switch outbounds[len(outbounds)-1].Target.Network {
-	case net.Network_TCP:
-	case net.Network_UDP:
+	if ob.Target.Network == net.Network_UDP {
 		command = protocol.RequestCommandUDP
-	default:
-		return nil, routing.ErrNativeDialUnsupported
 	}
 	var connection net.Conn
 	_, _, err := h.process(ctx, nil, dialer, command, &connection)

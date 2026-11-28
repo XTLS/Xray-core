@@ -15,7 +15,6 @@ import (
 	"github.com/xtls/xray-core/common/task"
 	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
@@ -51,16 +50,7 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	return c.process(ctx, link, dialer, nil)
 }
 
-func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 {
-		return nil, routing.ErrNativeDialUnsupported
-	}
-	switch outbounds[len(outbounds)-1].Target.Network {
-	case net.Network_TCP, net.Network_UDP:
-	default:
-		return nil, routing.ErrNativeDialUnsupported
-	}
+func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer, _ *session.Outbound) (net.Conn, error) {
 	var conn net.Conn
 	err := c.process(ctx, nil, dialer, &conn)
 	return conn, err

@@ -16,7 +16,6 @@ import (
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
@@ -49,17 +48,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 }
 
 // DialNative opens the SOCKS connection and transfers ownership to the caller.
-func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 {
-		return nil, errors.New("target not specified.")
-	}
-	ob := outbounds[len(outbounds)-1]
-	switch ob.Target.Network {
-	case net.Network_TCP, net.Network_UDP:
-	default:
-		return nil, routing.ErrNativeDialUnsupported
-	}
+func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer, ob *session.Outbound) (net.Conn, error) {
 	conn, request, udpRequest, p, err := c.open(ctx, dialer, ob)
 	if err != nil {
 		return nil, err

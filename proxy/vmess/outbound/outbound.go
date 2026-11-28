@@ -21,7 +21,6 @@ import (
 	"github.com/xtls/xray-core/common/xudp"
 	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vmess"
@@ -89,18 +88,9 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	return err
 }
 
-func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 || session.TimeoutOnlyFromContext(ctx) {
-		return nil, routing.ErrNativeDialUnsupported
-	}
+func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer, _ *session.Outbound) (net.Conn, error) {
 	if conn, handled, err := h.multiplex.Open(ctx); handled {
 		return conn, err
-	}
-	switch outbounds[len(outbounds)-1].Target.Network {
-	case net.Network_TCP, net.Network_UDP:
-	default:
-		return nil, routing.ErrNativeDialUnsupported
 	}
 	var connection net.Conn
 	_, _, err := h.process(ctx, nil, dialer, 0, &connection)
