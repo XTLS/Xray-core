@@ -15,6 +15,8 @@ import (
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
+	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -46,6 +48,22 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 
 // Process implements OutboundHandler.Process().
 func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+	return c.process(ctx, link, dialer, nil)
+}
+
+func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
+	outbounds := session.OutboundsFromContext(ctx)
+	if len(outbounds) == 0 || outbounds[len(outbounds)-1].Target.Network != net.Network_TCP {
+		return nil, routing.ErrNativeDialUnsupported
+	}
+	var conn net.Conn
+	err := c.process(ctx, nil, dialer, &conn)
+	return conn, err
+}
+
+const firstPayloadTimeout = 100 * time.Millisecond
+
+func (c *Client) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, open *net.Conn) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -75,7 +93,11 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	}
 	errors.LogInfo(ctx, "tunneling request to ", destination, " via ", network, ":", server.Destination.NetAddr())
 
-	defer conn.Close()
+	defer func() {
+		if open == nil || *open == nil {
+			conn.Close()
+		}
+	}()
 
 	request := &protocol.RequestHeader{
 		Version: Version,
@@ -102,6 +124,12 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	}
 
 	sessionPolicy := c.policyManager.ForLevel(user.Level)
+	if open != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ctx = context.WithoutCancel(ctx)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, func() {
 		cancel()
@@ -115,15 +143,26 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	}
 
 	if request.Command == protocol.RequestCommandTCP {
+		bufferedWriter := buf.NewBufferedWriter(buf.NewWriter(conn))
+		bodyWriter, err := WriteTCPRequest(request, bufferedWriter)
+		if err != nil {
+			return errors.New("failed to write request").Base(err)
+		}
+		if open != nil {
+			context.AfterFunc(ctx, func() { conn.Close() })
+			codec, err := proxy.OpenCodecLink(ctx, cancel, bodyWriter, timer, func() (buf.Reader, error) {
+				return ReadTCPResponse(user, conn)
+			})
+			if err != nil {
+				return err
+			}
+			*open = proxy.NewOutboundStream(conn, codec, bufferedWriter, timer, sessionPolicy.Timeouts,
+				firstPayloadTimeout, nil, nil)
+			return nil
+		}
 		requestDone := func() error {
 			defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
-			bufferedWriter := buf.NewBufferedWriter(buf.NewWriter(conn))
-			bodyWriter, err := WriteTCPRequest(request, bufferedWriter)
-			if err != nil {
-				return errors.New("failed to write request").Base(err)
-			}
-
-			if err = buf.CopyOnceTimeout(link.Reader, bodyWriter, time.Millisecond*100); err != nil && err != buf.ErrNotTimeoutReader && err != buf.ErrReadTimeout {
+			if err := buf.CopyOnceTimeout(link.Reader, bodyWriter, firstPayloadTimeout); err != nil && err != buf.ErrNotTimeoutReader && err != buf.ErrReadTimeout {
 				return errors.New("failed to write A request payload").Base(err)
 			}
 

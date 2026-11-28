@@ -2,6 +2,7 @@ package trojan
 
 import (
 	"context"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
+	udp_proto "github.com/xtls/xray-core/common/protocol/udp"
 	"github.com/xtls/xray-core/common/retry"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
@@ -23,6 +25,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
+	"github.com/xtls/xray-core/transport/internet/udp"
 )
 
 func init() {
@@ -225,8 +228,7 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 	sessionPolicy = s.policyManager.ForLevel(user.Level)
 
 	if destination.Network == net.Network_UDP { // handle udp request
-		defer func() { buf.ReleaseMulti(bufferedReader.Buffer) }()
-		return s.handleUDPPayload(ctx, sessionPolicy, &PacketReader{Reader: clientReader}, conn, dispatcher)
+		return s.handleUDPPayload(ctx, sessionPolicy, &PacketReader{Reader: clientReader}, &PacketWriter{Writer: conn}, dispatcher)
 	}
 
 	ctx = log.ContextWithAccessMessage(ctx, &log.AccessMessage{
@@ -238,8 +240,66 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 	})
 
 	errors.LogInfo(ctx, "received request for ", destination)
-	defer func() { buf.ReleaseMulti(bufferedReader.Buffer) }()
-	return proxy.DispatchInboundStream(ctx, conn, sessionPolicy, dispatcher, destination, bufferedReader, buf.NewWriter(conn), nil)
+	ctx = policy.ContextWithBufferPolicy(ctx, sessionPolicy.Buffer)
+	return proxy.DispatchStream(ctx, conn, sessionPolicy.Timeouts, dispatcher, destination, clientReader, buf.NewWriter(conn))
+}
+
+func (s *Server) handleUDPPayload(ctx context.Context, sessionPolicy policy.Session, clientReader *PacketReader, clientWriter *PacketWriter, dispatcher routing.Dispatcher) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
+	defer timer.SetTimeout(0)
+
+	udpServer := udp.NewDispatcher(dispatcher, func(ctx context.Context, packet *udp_proto.Packet) {
+		payload := packet.Payload
+		if payload.UDP == nil {
+			payload.UDP = &packet.Source
+		}
+		if err := clientWriter.WriteMultiBuffer(buf.MultiBuffer{payload}); err != nil {
+			errors.LogWarningInner(ctx, err, "failed to write response")
+			cancel()
+		} else {
+			timer.Update()
+		}
+	})
+	defer udpServer.RemoveRay()
+
+	inbound := session.InboundFromContext(ctx)
+	user := inbound.User
+	var dest net.Destination
+	return task.Run(ctx, func() error {
+		for ctx.Err() == nil {
+			mb, err := clientReader.ReadMultiBuffer()
+			if err != nil {
+				if errors.Cause(err) == io.EOF {
+					return nil
+				}
+				return errors.New("unexpected EOF").Base(err)
+			}
+			if len(mb) == 0 {
+				continue
+			}
+			timer.Update()
+			destination := *mb[0].UDP
+			currentPacketCtx := ctx
+			if inbound.Source.IsValid() {
+				currentPacketCtx = log.ContextWithAccessMessage(ctx, &log.AccessMessage{
+					From:   inbound.Source,
+					To:     destination,
+					Status: log.AccessAccepted,
+					Email:  user.Email,
+				})
+			}
+			errors.LogInfo(ctx, "tunnelling request to ", destination)
+			if !dest.IsValid() {
+				dest = destination
+			}
+			for _, payload := range mb {
+				udpServer.Dispatch(currentPacketCtx, dest, payload)
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Server) fallback(ctx context.Context, err error, sessionPolicy policy.Session, connection stat.Connection, iConn stat.Connection, napfb map[string]map[string]map[string]*Fallback, first *buf.Buffer, firstLen int64, reader buf.Reader) error {

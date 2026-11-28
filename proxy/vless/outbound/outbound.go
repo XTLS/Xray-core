@@ -125,7 +125,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		handler.closeReverse = reverse.StartIntranet(rvsCtx,
 			v.GetFeature(routing.DispatcherType()).(routing.Dispatcher).DispatchLink,
 			func(ctx context.Context) (context.Context, *transport.Link, error) {
-				return handler.process(ctx, nil, dialer, protocol.RequestCommandRvs)
+				return handler.process(ctx, nil, dialer, protocol.RequestCommandRvs, nil)
 			})
 	}
 
@@ -136,7 +136,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		}
 		handler.multiplex = multiplex.NewClient(handler.ctx, muxConfig, network,
 			func(ctx context.Context) (context.Context, *transport.Link, error) {
-				return handler.process(ctx, nil, dialer, protocol.RequestCommandMux)
+				return handler.process(ctx, nil, dialer, protocol.RequestCommandMux, nil)
 			})
 	}
 
@@ -157,16 +157,24 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	if handled, err := h.multiplex.Dispatch(ctx, link); handled {
 		return err
 	}
-	_, _, err := h.process(ctx, link, dialer, 0)
+	_, _, err := h.process(ctx, link, dialer, 0, nil)
 	return err
 }
 
-func (h *Handler) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, command protocol.RequestCommand) (nativeCtx context.Context, nativeLink *transport.Link, err error) {
+func (h *Handler) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, command protocol.RequestCommand, open *net.Conn) (nativeCtx context.Context, nativeLink *transport.Link, err error) {
 	native := command != 0
-	if native {
+	if native && open == nil {
 		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: h.server.Destination}})
 	}
+	setup := ctx
+	if open != nil {
+		ctx = context.WithoutCancel(ctx)
+	}
 	ctx, cancel := context.WithCancel(ctx)
+	if open != nil {
+		stop := context.AfterFunc(setup, cancel)
+		defer stop()
+	}
 	var rawConn stat.Connection
 	var timer *signal.ActivityTimer
 	defer func() {
@@ -276,6 +284,8 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 		if target.Network == net.Network_UDP {
 			request.Command = protocol.RequestCommandUDP
 		}
+	}
+	if !native || open != nil {
 		request.Address, request.Port = target.Address, target.Port
 	}
 
@@ -385,7 +395,9 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	}
 
 	if native {
-		bufferWriter.SetFlushNext()
+		if open == nil {
+			bufferWriter.SetFlushNext()
+		}
 		if request.Command == protocol.RequestCommandRvs {
 			timer.Update()
 			if requestAddons.Flow == vless.XRV {
@@ -397,9 +409,19 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 				return nil, nil, err
 			}
 		}
-		directLink, openErr := multiplex.OpenLink(ctx, cancel, serverWriter, timer, openResponse)
+		directLink, openErr := proxy.OpenCodecLink(ctx, cancel, serverWriter, timer, openResponse)
 		if openErr != nil {
 			return nil, nil, openErr
+		}
+		if open != nil {
+			var emptyFirst func() error
+			if requestAddons.Flow == vless.XRV {
+				emptyFirst = func() error {
+					return serverWriter.WriteMultiBuffer(buf.MultiBuffer{nil})
+				}
+			}
+			*open = proxy.NewOutboundStream(iConn, directLink, bufferWriter, timer,
+				sessionPolicy.Timeouts, 500*time.Millisecond, emptyFirst, nil)
 		}
 		return ctx, directLink, nil
 	}
@@ -471,4 +493,18 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	}
 
 	return nil, nil, nil
+}
+
+// DialNative opens the logical endpoint for application TCP.
+func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
+	outbounds := session.OutboundsFromContext(ctx)
+	if len(outbounds) == 0 || outbounds[len(outbounds)-1].Target.Network != net.Network_TCP {
+		return nil, routing.ErrNativeDialUnsupported
+	}
+	if conn, handled, err := h.multiplex.OpenTCP(ctx); handled {
+		return conn, err
+	}
+	var connection net.Conn
+	_, _, err := h.process(ctx, nil, dialer, protocol.RequestCommandTCP, &connection)
+	return connection, err
 }

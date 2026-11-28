@@ -1,4 +1,4 @@
-package multiplex
+package proxy
 
 import (
 	"context"
@@ -41,12 +41,15 @@ func (r *responseReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 	return nil, r.terminal
 }
 
+func (r *responseReader) Update() { r.activity.Update() }
+
 func (r *responseReader) Interrupt() {
 	r.cancel()
 	r.activity.SetTimeout(0)
 }
 
-func OpenLink(ctx context.Context, cancel context.CancelFunc, writer buf.Writer, activity *signal.ActivityTimer, openResponse func() (buf.Reader, error)) (*transport.Link, error) {
+// OpenCodecLink delays response decoding until its owner needs the first bytes.
+func OpenCodecLink(ctx context.Context, cancel context.CancelFunc, writer buf.Writer, activity *signal.ActivityTimer, openResponse func() (buf.Reader, error)) (*transport.Link, error) {
 	if err := ctx.Err(); err != nil {
 		cancel()
 		activity.SetTimeout(0)

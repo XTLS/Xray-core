@@ -21,7 +21,7 @@ func DialTaggedOutbound(ctx context.Context, dispatcher routing.Dispatcher, dest
 	ctx = session.ContextWithContent(ctx, content)
 	ctx = session.SetForcedOutboundTagToContext(ctx, tag)
 
-	return routing.DialApplication(ctx, dispatcher, dest)
+	return routing.Dial(ctx, dispatcher, dest)
 }
 
 func init() {

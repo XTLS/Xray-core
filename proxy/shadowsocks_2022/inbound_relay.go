@@ -190,7 +190,8 @@ func (i *RelayInbound) processTCP(ctx context.Context, conn net.Conn, dispatcher
 	copy(requestHeader.Bytes()[AESBlockSize:AESBlockSize+i.method.KeySaltLength], saltCopy[:i.method.KeySaltLength])
 	requestHeader.Advance(AESBlockSize)
 
-	return proxy.DispatchInboundStream(ctx, conn, i.policyManager.ForLevel(targetDest.level), dispatcher, targetDest.destination, buf.NewReader(conn), buf.NewWriter(conn), buf.MultiBuffer{requestHeader})
+	return proxy.DispatchStream(ctx, conn, i.policyManager.ForLevel(targetDest.level).Timeouts,
+		dispatcher, targetDest.destination, buf.NewReader(conn), buf.NewWriter(conn), requestHeader)
 }
 
 func (i *RelayInbound) processUDP(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {

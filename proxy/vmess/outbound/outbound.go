@@ -21,6 +21,7 @@ import (
 	"github.com/xtls/xray-core/common/xudp"
 	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
+	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vmess"
 	"github.com/xtls/xray-core/proxy/vmess/encoding"
@@ -64,7 +65,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		poolCtx, stop := context.WithCancel(context.Background())
 		handler.stopMultiplex = stop
 		handler.multiplex = multiplex.NewClient(poolCtx, muxConfig, "", func(ctx context.Context) (context.Context, *transport.Link, error) {
-			return handler.process(ctx, nil, dialer, protocol.RequestCommandMux)
+			return handler.process(ctx, nil, dialer, protocol.RequestCommandMux, nil)
 		})
 	}
 
@@ -83,13 +84,13 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	if handled, err := h.multiplex.Dispatch(ctx, link); handled {
 		return err
 	}
-	_, _, err := h.process(ctx, link, dialer, 0)
+	_, _, err := h.process(ctx, link, dialer, 0, nil)
 	return err
 }
 
-func (h *Handler) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, command protocol.RequestCommand) (_ context.Context, _ *transport.Link, err error) {
-	native := command == protocol.RequestCommandMux
-	if native {
+func (h *Handler) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, command protocol.RequestCommand, application *net.Conn) (_ context.Context, _ *transport.Link, err error) {
+	native := command == protocol.RequestCommandMux || application != nil
+	if command == protocol.RequestCommandMux {
 		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: h.server.Destination}})
 	}
 	outbounds := session.OutboundsFromContext(ctx)
@@ -104,6 +105,9 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	var conn stat.Connection
 
 	err = retry.ExponentialBackoff(5, 200).On(func() error {
+		if application != nil && ctx.Err() != nil {
+			return nil
+		}
 		rawConn, err := dialer.Dial(ctx, rec.Destination)
 		if err != nil {
 			return err
@@ -114,6 +118,10 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	})
 	if err != nil {
 		return nil, nil, errors.New("failed to find an available destination").Base(err)
+	}
+	if application != nil && ctx.Err() != nil {
+		common.Close(conn)
+		return nil, nil, ctx.Err()
 	}
 	if !native {
 		defer conn.Close()
@@ -132,7 +140,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 		Option:  protocol.RequestOptionChunkStream,
 	}
 	switch {
-	case native || singleXUDP:
+	case command == protocol.RequestCommandMux || singleXUDP:
 		request.Command = protocol.RequestCommandMux
 	case target.Network == net.Network_UDP:
 		request.Command = protocol.RequestCommandUDP
@@ -159,7 +167,9 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 
 	clientSession := encoding.NewClientSession(ctx, int64(behaviorSeed))
 	sessionPolicy := h.policyManager.ForLevel(request.User.Level)
-	if session.TimeoutOnlyFromContext(ctx) {
+	if application != nil {
+		ctx = context.WithoutCancel(ctx)
+	} else if session.TimeoutOnlyFromContext(ctx) {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -190,11 +200,24 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 		return clientSession.DecodeResponseBody(request, reader)
 	}
 
+	if application != nil {
+		link, err := proxy.OpenCodecLink(ctx, cancel, bodyWriter, timer, openResponse)
+		if err != nil {
+			return nil, nil, err
+		}
+		var finishWrite func() error
+		if !account.NoTerminationSignal {
+			finishWrite = func() error { return bodyWriter.WriteMultiBuffer(nil) }
+		}
+		*application = proxy.NewOutboundStream(conn, link, writer, timer, sessionPolicy.Timeouts, firstPayloadTimeout, nil, finishWrite)
+		return ctx, nil, nil
+	}
+
 	if native {
 		if err := writer.SetBuffered(false); err != nil {
 			return nil, nil, err
 		}
-		physical, err := multiplex.OpenLink(ctx, cancel, bodyWriter, timer, openResponse)
+		physical, err := proxy.OpenCodecLink(ctx, cancel, bodyWriter, timer, openResponse)
 		return ctx, physical, err
 	}
 
@@ -205,7 +228,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 		if singleXUDP {
 			stream = xudp.NewPacketWriter(bodyWriter, target, xudp.GetGlobalID(ctx))
 		}
-		if err := buf.CopyOnceTimeout(link.Reader, stream, time.Millisecond*100); err != nil && err != buf.ErrNotTimeoutReader && err != buf.ErrReadTimeout {
+		if err := buf.CopyOnceTimeout(link.Reader, stream, firstPayloadTimeout); err != nil && err != buf.ErrNotTimeoutReader && err != buf.ErrReadTimeout {
 			return errors.New("failed to write first payload").Base(err)
 		}
 
@@ -241,6 +264,8 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 
 	return nil, nil, nil
 }
+
+const firstPayloadTimeout = 100 * time.Millisecond
 
 var enablePadding atomic.Bool
 

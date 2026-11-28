@@ -1,8 +1,6 @@
 package dns
 
 import (
-	"context"
-
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
@@ -24,13 +22,6 @@ type Client interface {
 
 	// LookupIP returns IP address for the given domain. IPs may contain IPv4 and/or IPv6 addresses.
 	LookupIP(domain string, option IPOption) ([]net.IP, uint32, error)
-}
-
-// ContextClient is an optional client that supports canceling a lookup's wait.
-// Shared requests may continue for other callers.
-type ContextClient interface {
-	Client
-	LookupIPContext(context.Context, string, IPOption) ([]net.IP, uint32, error)
 }
 
 // ClientType returns the type of Client interface. Can be used for implementing common.HasType.

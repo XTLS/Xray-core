@@ -25,6 +25,8 @@ import (
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
+	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -76,16 +78,9 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	ob.Name = "http"
 	ob.CanSpliceCopy = 2
 	target := ob.Target
-	targetAddr := target.NetAddr()
-
 	if target.Network == net.Network_UDP {
 		return errors.New("UDP is not supported by HTTP outbound")
 	}
-
-	server := c.server
-	dest := server.Destination
-	user := server.User
-	var conn stat.Connection
 
 	var mbuf buf.MultiBuffer
 	if reader, ok := link.Reader.(buf.TimeoutReader); ok {
@@ -102,37 +97,17 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	buf.ReleaseMulti(mbuf)
 	defer bytespool.Free(firstPayload)
 
-	header, err := fillRequestHeader(ctx, c.header)
+	conn, err := c.open(ctx, dialer, target, firstPayload)
 	if err != nil {
-		return errors.New("failed to fill out header").Base(err)
-	}
-
-	if err := retry.ExponentialBackoff(5, 100).On(func() error {
-		netConn, err := setUpHTTPTunnel(ctx, dest, targetAddr, user, dialer, header, firstPayload)
-		if netConn != nil {
-			if _, ok := netConn.(*http2Conn); !ok {
-				if _, err := netConn.Write(firstPayload); err != nil {
-					netConn.Close()
-					return err
-				}
-			}
-			conn = stat.Connection(netConn)
-		}
 		return err
-	}); err != nil {
-		return errors.New("failed to find an available destination").Base(err)
 	}
-
 	defer func() {
 		if err := conn.Close(); err != nil {
 			errors.LogInfoInner(ctx, err, "failed to closed connection")
 		}
 	}()
 
-	p := c.policyManager.ForLevel(0)
-	if user != nil {
-		p = c.policyManager.ForLevel(user.Level)
-	}
+	p := c.policy()
 
 	var newCtx context.Context
 	var newCancel context.CancelFunc
@@ -168,6 +143,68 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	}
 
 	return nil
+}
+
+// DialNative opens the HTTP CONNECT tunnel and transfers ownership to the caller.
+func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
+	outbounds := session.OutboundsFromContext(ctx)
+	if len(outbounds) == 0 || !outbounds[len(outbounds)-1].Target.IsValid() {
+		return nil, errors.New("target not specified.")
+	}
+	ob := outbounds[len(outbounds)-1]
+	if ob.Target.Network != net.Network_TCP {
+		return nil, routing.ErrNativeDialUnsupported
+	}
+	ob.Name = "http"
+	ob.CanSpliceCopy = 2
+	timeouts := c.policy().Timeouts
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Handshake)
+	defer cancel()
+	conn, err := c.open(ctx, dialer, ob.Target, nil)
+	if err != nil {
+		return nil, err
+	}
+	return proxy.WithOutboundPolicy(conn, timeouts), nil
+}
+
+func (c *Client) policy() policy.Session {
+	var level uint32
+	if user := c.server.User; user != nil {
+		level = user.Level
+	}
+	return c.policyManager.ForLevel(level)
+}
+
+func (c *Client) open(ctx context.Context, dialer internet.Dialer, target net.Destination, firstPayload []byte) (net.Conn, error) {
+	header, err := fillRequestHeader(ctx, c.header)
+	if err != nil {
+		return nil, errors.New("failed to fill out header").Base(err)
+	}
+	targetAddr := target.NetAddr()
+	var conn net.Conn
+	if err := retry.ExponentialBackoff(5, 100).On(func() error {
+		if ctx.Err() != nil {
+			return nil
+		}
+		tunnel, err := setUpHTTPTunnel(ctx, c.server.Destination, targetAddr, c.server.User, dialer, header, firstPayload)
+		if err != nil {
+			return err
+		}
+		if _, h2 := tunnel.(*http2Conn); !h2 && len(firstPayload) != 0 {
+			if _, err := tunnel.Write(firstPayload); err != nil {
+				tunnel.Close()
+				return err
+			}
+		}
+		conn = tunnel
+		return nil
+	}); err != nil {
+		return nil, errors.New("failed to find an available destination").Base(err)
+	}
+	if conn == nil {
+		return nil, ctx.Err()
+	}
+	return conn, nil
 }
 
 // fillRequestHeader will fill out the template of the headers
@@ -233,6 +270,8 @@ func setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, u
 	utils.TryDefaultHeadersWith(req.Header, "nav")
 
 	connectHTTP1 := func(rawConn net.Conn) (net.Conn, error) {
+		stop := context.AfterFunc(ctx, func() { rawConn.Close() })
+		defer stop()
 		req.Header.Set("Proxy-Connection", "Keep-Alive")
 
 		err := req.Write(rawConn)
@@ -247,11 +286,12 @@ func setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, u
 			rawConn.Close()
 			return nil, err
 		}
-		defer resp.Body.Close()
-
 		if resp.StatusCode != http.StatusOK {
 			rawConn.Close()
 			return nil, errors.New("Proxy responded with non 200 code: " + resp.Status)
+		}
+		if !stop() {
+			return nil, ctx.Err()
 		}
 		// Tunneled bytes (e.g. a server-first greeting) may arrive in the same read as the 200 response.
 		if n := reader.Buffered(); n > 0 {
@@ -262,35 +302,54 @@ func setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, u
 	}
 
 	connectHTTP2 := func(rawConn net.Conn, h2clientConn *http2.ClientConn) (net.Conn, error) {
+		// Cancellation belongs to setup until the logical stream is handed off.
+		streamCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		stop := context.AfterFunc(ctx, cancel)
+		defer stop()
 		pr, pw := io.Pipe()
+		req := req.WithContext(streamCtx)
 		req.Body = pr
 
-		var pErr error
-		var wg sync.WaitGroup
-		wg.Add(1)
-
-		go func() {
-			_, pErr = pw.Write(firstPayload)
-			wg.Done()
-		}()
+		var firstWritten chan error
+		if len(firstPayload) != 0 {
+			firstWritten = make(chan error, 1)
+			go func() {
+				_, err := pw.Write(firstPayload)
+				firstWritten <- err
+			}()
+		}
 
 		resp, err := h2clientConn.RoundTrip(req)
+		if err == nil && resp.StatusCode != http.StatusOK {
+			err = errors.New("Proxy responded with non 200 code: " + resp.Status)
+		}
 		if err != nil {
-			rawConn.Close()
+			pw.CloseWithError(err)
+		}
+		if firstWritten != nil {
+			select {
+			case writeErr := <-firstWritten:
+				if err == nil {
+					err = writeErr
+				}
+			case <-ctx.Done():
+				err = ctx.Err()
+				pw.CloseWithError(err)
+				<-firstWritten
+			}
+		}
+		if err == nil && !stop() {
+			err = ctx.Err()
+		}
+		if err != nil {
+			pw.CloseWithError(err)
+			cancel()
+			if resp != nil {
+				resp.Body.Close()
+			}
 			return nil, err
 		}
-
-		wg.Wait()
-		if pErr != nil {
-			rawConn.Close()
-			return nil, pErr
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			rawConn.Close()
-			return nil, errors.New("Proxy responded with non 200 code: " + resp.Status)
-		}
-		return newHTTP2Conn(rawConn, pw, resp.Body), nil
+		return &http2Conn{Conn: rawConn, in: pw, out: resp.Body, cancel: cancel}, nil
 	}
 
 	cachedH2Mutex.Lock()
@@ -361,18 +420,16 @@ func setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, u
 
 		return proxyConn, err
 	default:
+		rawConn.Close()
 		return nil, errors.New("negotiated unsupported application layer protocol: " + nextProto)
 	}
 }
 
-func newHTTP2Conn(c net.Conn, pipedReqBody *io.PipeWriter, respBody io.ReadCloser) net.Conn {
-	return &http2Conn{Conn: c, in: pipedReqBody, out: respBody}
-}
-
 type http2Conn struct {
 	net.Conn
-	in  *io.PipeWriter
-	out io.ReadCloser
+	in     *io.PipeWriter
+	out    io.ReadCloser
+	cancel context.CancelFunc
 }
 
 func (h *http2Conn) Read(p []byte) (n int, err error) {
@@ -384,22 +441,34 @@ func (h *http2Conn) Write(p []byte) (n int, err error) {
 }
 
 func (h *http2Conn) Close() error {
+	h.cancel()
 	h.in.Close()
 	return h.out.Close()
 }
 
+func (h *http2Conn) CloseWrite() error { return h.in.Close() }
+
+// HTTP/2 shares the carrier. A tunnel must not set deadlines on other streams.
+func (h *http2Conn) SetDeadline(time.Time) error      { return nil }
+func (h *http2Conn) SetReadDeadline(time.Time) error  { return nil }
+func (h *http2Conn) SetWriteDeadline(time.Time) error { return nil }
+
 // earlyDataConn returns the bytes read ahead together with the CONNECT response before reading from Conn.
 type earlyDataConn struct {
 	net.Conn
-	early []byte
+	readMu sync.Mutex
+	early  []byte
 }
 
 func (c *earlyDataConn) Read(p []byte) (int, error) {
+	c.readMu.Lock()
 	if len(c.early) > 0 {
 		n := copy(p, c.early)
 		c.early = c.early[n:]
+		c.readMu.Unlock()
 		return n, nil
 	}
+	c.readMu.Unlock()
 	return c.Conn.Read(p)
 }
 

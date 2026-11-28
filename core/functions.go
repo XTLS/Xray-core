@@ -40,9 +40,7 @@ func StartInstance(configFormat string, configBytes []byte) (*Instance, error) {
 }
 
 // Dial provides an easy way for upstream caller to create net.Conn through Xray.
-// It dispatches the request to the given destination by the given Xray instance.
-// Since it is under a proxy context, the LocalAddr() and RemoteAddr() in returned net.Conn
-// will not show real addresses being used for communication.
+// Connection addresses describe the selected proxy endpoint when it has a socket.
 //
 // xray:api:stable
 func Dial(ctx context.Context, v *Instance, dest net.Destination) (net.Conn, error) {
@@ -53,7 +51,7 @@ func Dial(ctx context.Context, v *Instance, dest net.Destination) (net.Conn, err
 		return nil, errors.New("routing.Dispatcher is not registered in Xray core")
 	}
 
-	return routing.DialApplication(ctx, dispatcher.(routing.Dispatcher), dest)
+	return routing.Dial(ctx, dispatcher.(routing.Dispatcher), dest)
 }
 
 // DialUDP provides a way to exchange UDP packets through Xray instance to remote servers.

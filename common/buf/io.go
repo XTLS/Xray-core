@@ -83,6 +83,24 @@ type Writer interface {
 	WriteMultiBuffer(MultiBuffer) error
 }
 
+// MuxReplyDestination supplies the physical sink of a potentially blocking
+// writer. Decorators can stay on the admission side of the Mux child.
+type MuxReplyDestination interface {
+	MuxReplyDestination() (destination Writer, decorate func(Writer) Writer)
+}
+
+// RebindMuxReply preserves the writer wrapper when Mux isolates a blocking sink.
+func RebindMuxReply(writer Writer, wrap func(Writer) Writer) (Writer, func(Writer) Writer) {
+	if owner, ok := writer.(MuxReplyDestination); ok {
+		destination, decorate := owner.MuxReplyDestination()
+		if decorate == nil {
+			return destination, wrap
+		}
+		return destination, func(writer Writer) Writer { return wrap(decorate(writer)) }
+	}
+	return nil, nil
+}
+
 // WriteAllBytes ensures all bytes are written into the given writer.
 func WriteAllBytes(writer io.Writer, payload []byte, c stats.Counter) error {
 	wc := 0

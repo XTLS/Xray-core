@@ -36,3 +36,9 @@ func (w *EndpointOverrideWriter) WriteMultiBuffer(mb MultiBuffer) error {
 	}
 	return w.Writer.WriteMultiBuffer(mb)
 }
+
+func (w *EndpointOverrideWriter) MuxReplyDestination() (Writer, func(Writer) Writer) {
+	return RebindMuxReply(w.Writer, func(writer Writer) Writer {
+		return &EndpointOverrideWriter{Writer: writer, Dest: w.Dest, OriginalDest: w.OriginalDest}
+	})
+}

@@ -133,11 +133,8 @@ func (i *Inbound) processTCP(ctx context.Context, conn net.Conn, dispatcher rout
 
 	errors.LogInfo(ctx, "tunneling request to ", dest)
 
-	var early buf.MultiBuffer
-	if len(reqHeader.EarlyData) > 0 {
-		early = buf.MergeBytes(nil, reqHeader.EarlyData)
-	}
-	return proxy.DispatchInboundStream(ctx, conn, i.policyManager.ForLevel(uint32(i.user.Level)), dispatcher, dest, reader, writer, early)
+	return proxy.DispatchStream(ctx, conn, i.policyManager.ForLevel(i.user.Level).Timeouts,
+		dispatcher, dest, reader, writer, buf.MergeBytes(nil, reqHeader.EarlyData)...)
 }
 
 func (i *Inbound) processUDP(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {
@@ -159,12 +156,7 @@ func (i *Inbound) processUDP(ctx context.Context, conn stat.Connection, dispatch
 			payloadBuf := buf.New()
 			payloadBuf.Write(decoded.Payload)
 			payloadBuf.UDP = &decoded.Destination
-			sessionItem.dispatchPacket(ctx, conn, decoded.Destination, dispatcher, i.policyManager, func(dest net.Destination, payload []byte) ([]byte, error) {
-				if err := sessionItem.EnsureServerState(i.method, i.psk); err != nil {
-					return nil, err
-				}
-				return sessionItem.EncodeServerPacket(i.method, sessionItem.SessionID, dest, payload)
-			}, payloadBuf)
+			sessionItem.dispatchPacket(ctx, conn, decoded.Destination, dispatcher, i.policyManager, i.method, payloadBuf)
 		}
 	}
 }

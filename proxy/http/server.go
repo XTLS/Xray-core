@@ -5,11 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	goerrors "errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,11 +20,9 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	http_proto "github.com/xtls/xray-core/common/protocol/http"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
 	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -95,6 +92,7 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 // Other parts are the same as the process function
 func (s *Server) ProcessWithFirstbyte(ctx context.Context, network net.Network, conn stat.Connection, dispatcher routing.Dispatcher, firstbyte ...byte) error {
 	inbound := session.InboundFromContext(ctx)
+	inbound.OnlineContext = ctx
 	inbound.Name = "http"
 	inbound.CanSpliceCopy = 2
 	inbound.User = &protocol.MemoryUser{
@@ -206,23 +204,10 @@ func (s *Server) handleConnect(ctx context.Context, _ *http.Request, buffer *buf
 
 var errWaitAnother = errors.New("keep alive")
 
-func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, client net.Conn, dest net.Destination, dispatcher routing.Dispatcher) error {
+func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, client net.Conn, dest net.Destination, dispatcher routing.Dispatcher) (result error) {
 	if !s.config.AllowTransparent && request.URL.Host == "" {
 		// RFC 2068 (HTTP/1.1) requires URL to be absolute URL in HTTP proxy.
-		response := &http.Response{
-			Status:        "Bad Request",
-			StatusCode:    400,
-			Proto:         "HTTP/1.1",
-			ProtoMajor:    1,
-			ProtoMinor:    1,
-			Header:        http.Header(make(map[string][]string)),
-			Body:          nil,
-			ContentLength: 0,
-			Close:         true,
-		}
-		response.Header.Set("Proxy-Connection", "close")
-		response.Header.Set("Connection", "close")
-		return response.Write(client)
+		return writePlainHTTPError(client, http.StatusBadRequest)
 	}
 
 	if len(request.URL.Host) > 0 {
@@ -235,9 +220,7 @@ func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, cli
 		request.Header.Set("User-Agent", "")
 	}
 
-	content := &session.Content{
-		Protocol: "http/1.1",
-	}
+	content := &session.Content{Protocol: "http/1.1"}
 
 	content.SetAttribute(":method", strings.ToUpper(request.Method))
 	content.SetAttribute(":path", request.URL.Path)
@@ -248,347 +231,142 @@ func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, cli
 
 	ctx = session.ContextWithContent(ctx, content)
 
-	return forwardPlainHTTP(ctx, request, client, func(ctx context.Context, link *transport.Link) error {
-		return dispatcher.DispatchLink(ctx, dest, link)
+	route, cancel := context.WithCancel(ctx)
+	route = session.ContextWithOutbounds(route, []*session.Outbound{{}})
+	input := buf.NewInbox(route, policy.BufferPolicyFromContext(ctx).PerConnection)
+	reader, output := io.Pipe()
+	stop := context.AfterFunc(ctx, func() {
+		client.Close()
+		output.CloseWithError(ctx.Err())
 	})
-}
+	defer stop()
 
-// The HTTP codec owns the exchange. Request.Write emits the serialized request
-// only as the route accepts it. The response parser consumes the outbound's
-// buffers directly, with separate custody from the request body.
-func forwardPlainHTTP(ctx context.Context, request *http.Request, client net.Conn, dispatch func(context.Context, *transport.Link) error) error {
-	routeCtx, cancel := context.WithCancel(ctx)
-	input := &httpRequestInput{
-		ctx: routeCtx, data: make(chan buf.MultiBuffer), interrupted: make(chan struct{}),
-	}
-	output := newHTTPResponseOutput(routeCtx)
 	request.Header.Set("Connection", "close")
-	body := &httpRequestBody{ReadCloser: request.Body, remaining: request.ContentLength}
-	if request.Body != nil && request.Body != http.NoBody {
+	body := &plainHTTPBody{ReadCloser: request.Body, remaining: request.ContentLength}
+	if request.ContentLength != 0 {
 		request.Body = body
-	} else {
-		body.consumed.Store(true)
 	}
 
 	sent := make(chan error, 1)
+	drain := false
+	defer func() {
+		reader.Close()
+		if drain {
+			select {
+			case err := <-sent:
+				if err != nil {
+					cancel()
+					result = err
+				}
+				input.Close()
+				return
+			case <-route.Done():
+			}
+		}
+		cancel()
+		if request.ContentLength != 0 && !body.consumed.Load() {
+			client.Close()
+		}
+		if err := <-sent; drain && err != nil {
+			result = err
+		}
+	}()
 	go func() {
 		writer := buf.NewBufferedWriter(input)
 		common.Must(writer.SetBuffered(false))
-		// Use net/http's header buffering. Its streamed-body path flushes
-		// these headers before reading the body, including for Expect.
-		sent <- request.Write(struct{ io.Writer }{Writer: writer})
+		err := request.Write(writer)
+		if err != nil && errors.Cause(err) != io.ErrClosedPipe {
+			output.CloseWithError(err)
+		}
+		sent <- err
 	}()
-
-	replied := make(chan error, 1)
 	go func() {
-		err := writePlainHTTPResponse(routeCtx, request, body, output, client)
-		output.Interrupt()
-		buf.ReleaseMulti(output.pending)
-		replied <- err
+		defer cancel()
+		output.CloseWithError(dispatcher.DispatchLink(route, dest, &transport.Link{Reader: input, Writer: plainHTTPReply{output}}))
 	}()
 
-	routeDone := make(chan error, 1)
-	go func() {
-		err := dispatch(routeCtx, &transport.Link{Reader: input, Writer: output})
-		routeDone <- err
-		output.Close()
-		input.Interrupt()
-	}()
-
-	uploadDone, responseDone, reusable := false, false, false
-	defer func() {
-		cancel()
-		output.Interrupt()
-		if !reusable {
-			client.Close()
-		}
-		if !uploadDone {
-			<-sent
-		}
-		if !responseDone {
-			<-replied
-		}
-	}()
-
-	for {
-		select {
-		case err := <-sent:
-			uploadDone = true
-			if err != nil && !goerrors.Is(err, io.ErrClosedPipe) {
-				return errors.New("failed to write whole request").Base(err)
-			}
-		case err := <-routeDone:
-			if err != nil {
-				return err
-			}
-		case result := <-replied:
-			responseDone = true
-			reusable = result == errWaitAnother
-			return result
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	continued := false
+	response, err := readResponseAndHandle100Continue(bufio.NewReaderSize(reader, buf.Size), request, client, &continued)
+	if err != nil {
+		errors.LogWarningInner(ctx, err, "failed to read response from ", request.Host)
+		return writePlainHTTPError(client, http.StatusServiceUnavailable)
 	}
+
+	http_proto.RemoveHopByHopHeaders(response.Header)
+	expectContinue := strings.EqualFold(strings.TrimSpace(request.Header.Get("Expect")), "100-continue")
+	acceptBody := continued || !expectContinue || request.ContentLength == 0 || body.consumed.Load()
+	response.Close = response.ContentLength < 0 || !acceptBody
+	if !response.Close {
+		response.Header.Set("Proxy-Connection", "keep-alive")
+		response.Header.Set("Connection", "keep-alive")
+		response.Header.Set("Keep-Alive", "timeout=60")
+	}
+	if err := response.Write(client); err != nil {
+		return errors.New("failed to write response").Base(err)
+	}
+	drain = acceptBody
+	if !response.Close {
+		return errWaitAnother
+	}
+	return nil
 }
 
-type httpRequestBody struct {
+type plainHTTPBody struct {
 	io.ReadCloser
 	remaining int64
 	consumed  atomic.Bool
 }
 
-func (r *httpRequestBody) Read(p []byte) (int, error) {
-	n, err := r.ReadCloser.Read(p)
-	r.remaining -= int64(n)
-	if r.remaining == 0 || err == io.EOF {
-		r.consumed.Store(true)
+func (b *plainHTTPBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.remaining -= int64(n)
+	if b.remaining == 0 || err == io.EOF {
+		b.consumed.Store(true)
 	}
 	return n, err
 }
 
-// httpRequestInput adapts the HTTP serializer to the selected outbound's
-// demand. Only the serializer has an outstanding offer.
-type httpRequestInput struct {
-	ctx         context.Context
-	data        chan buf.MultiBuffer
-	interrupted chan struct{}
-	stop        sync.Once
+type plainHTTPReply struct{ *io.PipeWriter }
 
-	mu      sync.Mutex
-	bound   bool
-	pending int64
-	primary stats.Counter
-	nested  []stats.Counter
+func (w plainHTTPReply) WriteMultiBuffer(batch buf.MultiBuffer) error {
+	return (&buf.SequentialWriter{Writer: w.PipeWriter}).WriteMultiBuffer(batch)
 }
 
-func (r *httpRequestInput) WriteMultiBuffer(packets buf.MultiBuffer) error {
-	size := int64(packets.Len())
-	r.mu.Lock()
-	if !r.bound {
-		r.pending += size
-	} else if r.primary != nil {
-		r.primary.Add(size)
-	}
-	r.mu.Unlock()
-
-	select {
-	case r.data <- packets:
-		return nil
-	case <-r.interrupted:
-	case <-r.ctx.Done():
-	}
-	buf.ReleaseMulti(packets)
-	return io.ErrClosedPipe
+func (w plainHTTPReply) MuxReplyDestination() (buf.Writer, func(buf.Writer) buf.Writer) {
+	return w, nil
 }
 
-func (r *httpRequestInput) SetUplinkCounter(counter stats.Counter) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.bound {
-		if counter != nil {
-			r.nested = append(r.nested, counter)
+func writePlainHTTPError(client io.Writer, status int) error {
+	return common.Error2(fmt.Fprintf(client, "HTTP/1.1 %d %s\r\nContent-Length: 0\r\nConnection: close\r\nProxy-Connection: close\r\n\r\n",
+		status, http.StatusText(status)))
+}
+
+// Forward provisional responses before parsing the final response.
+func readResponseAndHandle100Continue(r *bufio.Reader, req *http.Request, writer io.Writer, continued ...*bool) (*http.Response, error) {
+	for {
+		prefix, err := r.Peek(12)
+		if err != nil || !bytes.HasPrefix(prefix, []byte("HTTP/1.")) || prefix[9] != '1' {
+			return http.ReadResponse(r, req)
 		}
-		return
-	}
-	r.bound = true
-	r.primary = counter
-	if counter != nil && r.pending != 0 {
-		counter.Add(r.pending)
-	}
-	r.pending = 0
-}
-
-func (r *httpRequestInput) Interrupt() {
-	r.stop.Do(func() { close(r.interrupted) })
-}
-
-func (r *httpRequestInput) ReadMultiBuffer() (buf.MultiBuffer, error) {
-	return r.read(nil)
-}
-
-func (r *httpRequestInput) ReadMultiBufferTimeout(timeout time.Duration) (buf.MultiBuffer, error) {
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	return r.read(timer.C)
-}
-
-func (r *httpRequestInput) read(timeout <-chan time.Time) (buf.MultiBuffer, error) {
-	select {
-	case packets := <-r.data:
-		size := int64(packets.Len())
-		r.mu.Lock()
-		for _, counter := range r.nested {
-			counter.Add(size)
-		}
-		r.mu.Unlock()
-		return packets, nil
-	case <-timeout:
-		return nil, buf.ErrReadTimeout
-	case <-r.interrupted:
-	case <-r.ctx.Done():
-	}
-	return nil, io.ErrClosedPipe
-}
-
-// httpResponseOutput gives the HTTP parser custody of decoded outbound
-// buffers. Bounded response backlog keeps a multiplex carrier from waiting
-// on a downstream write while the exchange still has room for its reply.
-type httpResponseOutput struct {
-	ctx   context.Context
-	limit int32
-
-	mu     sync.Mutex
-	space  sync.Cond
-	ready  *signal.Notifier
-	closed bool
-	queued buf.MultiBuffer
-
-	pending buf.MultiBuffer // owned by the sole HTTP parser
-}
-
-func newHTTPResponseOutput(ctx context.Context) *httpResponseOutput {
-	w := &httpResponseOutput{
-		ctx: ctx, limit: policy.BufferPolicyFromContext(ctx).PerConnection, ready: signal.NewNotifier(),
-	}
-	w.space.L = &w.mu
-	return w
-}
-
-func (w *httpResponseOutput) WriteMultiBuffer(packets buf.MultiBuffer) error {
-	if packets.IsEmpty() {
-		buf.ReleaseMulti(packets)
-		return nil
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for !w.closed && w.ctx.Err() == nil && w.limit >= 0 && w.queued.Len() > w.limit {
-		w.space.Wait()
-	}
-	if w.closed || w.ctx.Err() != nil {
-		buf.ReleaseMulti(packets)
-		return io.ErrClosedPipe
-	}
-	w.queued, _ = buf.MergeMulti(w.queued, packets)
-	w.ready.Signal()
-	return nil
-}
-
-func (w *httpResponseOutput) Close() error {
-	w.finish(false)
-	return nil
-}
-
-func (w *httpResponseOutput) Interrupt() {
-	w.finish(true)
-}
-
-func (w *httpResponseOutput) finish(discard bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.closed = true
-	if discard {
-		w.queued = buf.ReleaseMulti(w.queued)
-	}
-	w.ready.Signal()
-	w.space.Broadcast()
-}
-
-func (w *httpResponseOutput) Read(p []byte) (int, error) {
-	for w.pending.IsEmpty() {
-		w.mu.Lock()
-		w.pending, w.queued = w.queued, nil
-		closed := w.closed
-		w.space.Broadcast()
-		w.mu.Unlock()
-		if !w.pending.IsEmpty() {
-			break
-		}
-		if closed {
-			return 0, io.EOF
-		}
-		select {
-		case <-w.ready.Wait():
-		case <-w.ctx.Done():
-			return 0, w.ctx.Err()
-		}
-	}
-	var n int
-	w.pending, n = buf.SplitBytes(w.pending, p)
-	return n, nil
-}
-
-func writePlainHTTPResponse(ctx context.Context, request *http.Request, body *httpRequestBody, responseSource io.Reader, writer io.Writer) error {
-	responseReader := bufio.NewReaderSize(responseSource, buf.Size)
-	response, err := readResponseAndHandle100Continue(responseReader, request, writer)
-	var result error
-	if err == nil {
-		http_proto.RemoveHopByHopHeaders(response.Header)
-		if response.ContentLength >= 0 && body.consumed.Load() {
-			response.Header.Set("Proxy-Connection", "keep-alive")
-			response.Header.Set("Connection", "keep-alive")
-			response.Header.Set("Keep-Alive", "timeout=60")
-			response.Close = false
-			result = errWaitAnother
-		} else {
-			response.Close = true
-		}
-		defer response.Body.Close()
-	} else {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		errors.LogWarningInner(ctx, err, "failed to read response from ", request.Host)
-		response = &http.Response{
-			Status:        "Service Unavailable",
-			StatusCode:    503,
-			Proto:         "HTTP/1.1",
-			ProtoMajor:    1,
-			ProtoMinor:    1,
-			Header:        http.Header(make(map[string][]string)),
-			Body:          nil,
-			ContentLength: 0,
-			Close:         true,
-		}
-		response.Header.Set("Connection", "close")
-		response.Header.Set("Proxy-Connection", "close")
-	}
-	if err := response.Write(writer); err != nil {
-		return errors.New("failed to write response").Base(err)
-	}
-	return result
-}
-
-// Sometimes, server might send 1xx response to client
-// it should not be processed by http proxy handler, just forward it to client
-func readResponseAndHandle100Continue(r *bufio.Reader, req *http.Request, writer io.Writer) (*http.Response, error) {
-	// Wait for the HTTP/1.x status prefix before inspecting the buffered response.
-	r.Peek(12)
-	peekBytes, err := r.Peek(min(56, r.Buffered()))
-	if err == nil || err == bufio.ErrBufferFull {
-		str := string(peekBytes)
-		ResponseLine := strings.Split(str, "\r\n")[0]
-		_, status, _ := strings.Cut(ResponseLine, " ")
-		// only handle 1xx response
-		if strings.HasPrefix(status, "1") {
-			ResponseHeader1xx := []byte{}
-			// read until \r\n\r\n (end of http response header)
-			for {
-				data, err := r.ReadSlice('\n')
-				if err != nil {
-					return nil, errors.New("failed to read http 1xx response").Base(err)
-				}
-				ResponseHeader1xx = append(ResponseHeader1xx, data...)
-				if len(ResponseHeader1xx) >= 4 && bytes.Equal(ResponseHeader1xx[len(ResponseHeader1xx)-4:], []byte{'\r', '\n', '\r', '\n'}) {
-					break
-				}
-				if len(ResponseHeader1xx) > 1024 {
-					return nil, errors.New("too big http 1xx response")
-				}
+		isContinue := bytes.Equal(prefix[9:12], []byte("100"))
+		var header []byte
+		for !bytes.HasSuffix(header, []byte("\r\n\r\n")) {
+			line, err := r.ReadSlice('\n')
+			if err != nil {
+				return nil, err
 			}
-			writer.Write(ResponseHeader1xx)
+			header = append(header, line...)
+			if len(header) > 1024 {
+				return nil, errors.New("too big http 1xx response")
+			}
+		}
+		if _, err := writer.Write(header); err != nil {
+			return nil, err
+		}
+		if isContinue && len(continued) != 0 {
+			*continued[0] = true
 		}
 	}
-	return http.ReadResponse(r, req)
 }
 
 func init() {

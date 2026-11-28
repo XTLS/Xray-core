@@ -253,11 +253,8 @@ func (i *MultiUserInbound) processTCP(ctx context.Context, conn net.Conn, dispat
 
 	errors.LogInfo(ctx, "tunneling request to ", dest, " for user ", user.Email)
 
-	var early buf.MultiBuffer
-	if len(reqHeader.EarlyData) > 0 {
-		early = buf.MergeBytes(nil, reqHeader.EarlyData)
-	}
-	return proxy.DispatchInboundStream(ctx, conn, i.policyManager.ForLevel(user.Level), dispatcher, dest, reader, writer, early)
+	return proxy.DispatchStream(ctx, conn, i.policyManager.ForLevel(user.Level).Timeouts,
+		dispatcher, dest, reader, writer, buf.MergeBytes(nil, reqHeader.EarlyData)...)
 }
 
 func (i *MultiUserInbound) processUDP(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {
@@ -270,7 +267,7 @@ func (i *MultiUserInbound) processUDP(ctx context.Context, conn stat.Connection,
 		}
 
 		for _, b := range mb {
-			sessionItem, decoded, user, err := i.udpCodec.DecodePacket(b.Bytes(), func(hash [AESBlockSize]byte) (*protocol.MemoryUser, []byte, bool) {
+			sessionItem, decoded, _, err := i.udpCodec.DecodePacket(b.Bytes(), func(hash [AESBlockSize]byte) (*protocol.MemoryUser, []byte, bool) {
 				u, ok := i.usersByHash.Load(hash)
 				if !ok {
 					return nil, nil, false
@@ -285,12 +282,7 @@ func (i *MultiUserInbound) processUDP(ctx context.Context, conn stat.Connection,
 			pBuf := buf.New()
 			pBuf.Write(decoded.Payload)
 			pBuf.UDP = &decoded.Destination
-			sessionItem.dispatchPacket(ctx, conn, decoded.Destination, dispatcher, i.policyManager, func(dest net.Destination, payload []byte) ([]byte, error) {
-				if err := sessionItem.EnsureServerState(i.method, user.Account.(*MemoryAccount).Key); err != nil {
-					return nil, err
-				}
-				return sessionItem.EncodeServerPacket(i.method, sessionItem.SessionID, dest, payload)
-			}, pBuf)
+			sessionItem.dispatchPacket(ctx, conn, decoded.Destination, dispatcher, i.policyManager, i.method, pBuf)
 		}
 	}
 }

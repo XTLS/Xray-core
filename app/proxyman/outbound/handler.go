@@ -19,6 +19,7 @@ import (
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/features/policy"
+	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
@@ -122,12 +123,24 @@ func (h *Handler) Tag() string {
 	return h.tag
 }
 
+// DialNative opens a connection at the proxy that implements its protocol.
+func (h *Handler) DialNative(ctx context.Context, dest net.Destination) (net.Conn, error) {
+	native, ok := h.proxy.(interface {
+		DialNative(context.Context, internet.Dialer) (net.Conn, error)
+	})
+	if !ok || session.TimeoutOnlyFromContext(ctx) ||
+		(h.senderSettings != nil && h.senderSettings.TargetStrategy.HasStrategy() &&
+			dest.Address.Family().IsDomain() && !session.SkipDNSResolveFromContext(ctx)) {
+		return nil, routing.ErrNativeDialUnsupported
+	}
+	return native.DialNative(ctx, h)
+}
+
 // Dispatch implements proxy.Outbound.Dispatch.
 func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
-	resolveTarget := h.senderSettings != nil && h.senderSettings.TargetStrategy.HasStrategy() && ob.Target.Address.Family().IsDomain()
-	if resolveTarget {
+	if h.senderSettings != nil && h.senderSettings.TargetStrategy.HasStrategy() && ob.Target.Address.Family().IsDomain() {
 		if session.SkipDNSResolveFromContext(ctx) {
 			errors.LogInfo(ctx, "bypassing targetStrategy ", h.senderSettings.TargetStrategy, " for ", ob.Target, "; preserving target domain")
 		} else {
@@ -135,12 +148,7 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 			if ob.Target.Network == net.Network_UDP && ob.OriginalTarget.Address != nil {
 				strategy = strategy.GetDynamicStrategy(ob.OriginalTarget.Address.Family())
 			}
-			ips, err := internet.LookupForIPContext(ctx, ob.Target.Address.Domain(), strategy, nil)
-			if ctx.Err() != nil {
-				common.Interrupt(link.Writer)
-				common.Interrupt(link.Reader)
-				return
-			}
+			ips, err := internet.LookupForIP(ob.Target.Address.Domain(), strategy, nil)
 			if err != nil {
 				errors.LogInfoInner(ctx, err, "failed to resolve ip for target ", ob.Target.Address.Domain())
 				if h.senderSettings.TargetStrategy.ForceIP() {
@@ -163,11 +171,6 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 		link.Writer = &buf.EndpointOverrideWriter{Writer: link.Writer, Dest: ob.Target.Address, OriginalDest: ob.OriginalTarget.Address}
 	}
 
-	if resolveTarget && ctx.Err() != nil {
-		common.Interrupt(writer)
-		common.Interrupt(reader)
-		return
-	}
 	err := h.proxy.Process(ctx, link, h)
 	var completion interface{ DeferWriterClose() bool }
 	if goerrors.As(err, &completion) && completion.DeferWriterClose() {

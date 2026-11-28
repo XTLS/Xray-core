@@ -26,6 +26,7 @@ import (
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
+	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
@@ -311,6 +312,38 @@ func isValidAddress(addr *net.IPOrDomain) bool {
 
 // Process implements proxy.Outbound.
 func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+	return h.process(ctx, link, dialer, nil)
+}
+
+func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
+	outbounds := session.OutboundsFromContext(ctx)
+	target := outbounds[len(outbounds)-1].Target
+	if h.config.Fragment != nil || h.usesDialerProxy ||
+		(target.Network == net.Network_UDP && len(h.config.Noises) != 0) ||
+		getDefaultRule(session.InboundFromContext(ctx)) != nil ||
+		(target.Network != net.Network_TCP && target.Network != net.Network_UDP) {
+		return nil, routing.ErrNativeDialUnsupported
+	}
+	for _, rule := range h.firewall {
+		if rule.action == RuleAction_Block {
+			return nil, routing.ErrNativeDialUnsupported
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var conn net.Conn
+	err := h.process(ctx, nil, dialer, &conn)
+	return conn, err
+}
+
+func (h *Handler) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, native *net.Conn) error {
+	reject := func(rule *Firewall, dest *net.Destination) error {
+		if native != nil {
+			return errors.New("Freedom firewall denied native dial: ", dest)
+		}
+		return h.blackhole(ctx, link.Reader, link.Writer, rule, dest)
+	}
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -322,7 +355,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	if !h.usesDialerProxy && len(h.firewall) > 0 {
 		rule := h.firewall[0]
 		if rule.action == RuleAction_Block && rule.network == allNetworks && len(rule.port) == 0 && rule.ip == nil {
-			return h.blackhole(ctx, link.Reader, link.Writer, rule, &ob.Target)
+			return reject(rule, &ob.Target)
 		}
 	}
 	inbound := session.InboundFromContext(ctx)
@@ -332,10 +365,6 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	}
 
 	destination := ob.Target
-	origTargetAddr := ob.OriginalTarget.Address
-	if origTargetAddr == nil {
-		origTargetAddr = ob.Target.Address
-	}
 	dialer.SetOutboundGateway(ctx, ob)
 	outGateway := ob.Gateway
 	UDPOverride := net.UDPDestination(nil, 0)
@@ -355,20 +384,14 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 		errors.LogInfo(ctx, "DNS-origin connection to ", destination, " may recursively resolve with sockopt.domainStrategy ", h.resolveStrategy)
 	}
 
-	input := link.Reader
-	output := link.Writer
-
 	var conn stat.Connection
 	var blockedDest *net.Destination
 	var blockedRule *Firewall
-	err := retry.ExponentialBackoffContext(ctx, 5, 100).On(func() error {
+	err := retry.ExponentialBackoff(5, 100).On(func() error {
 		if destination.Address.Family().IsDomain() {
 			if defaultRule != nil || len(h.firewall) > 0 {
 				if strategy := h.resolveStrategy; strategy.HasStrategy() {
-					ips, err := internet.LookupForIPContext(ctx, destination.Address.Domain(), strategy, outGateway)
-					if cancelErr := ctx.Err(); cancelErr != nil {
-						return cancelErr
-					}
+					ips, err := internet.LookupForIP(destination.Address.Domain(), strategy, outGateway)
 					if err != nil { // non-force may still dial with system DNS
 						errors.LogInfoInner(ctx, err, "failed to get IP address for domain ", destination.Address.Domain())
 						if strategy.ForceIP() {
@@ -387,9 +410,6 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 					}
 				} else {
 					addrs, err := net.DefaultResolver.LookupIPAddr(ctx, destination.Address.Domain())
-					if cancelErr := ctx.Err(); cancelErr != nil {
-						return cancelErr
-					}
 					if err != nil { // dialer may retry DNS
 						errors.LogInfoInner(ctx, err, "failed to get IP address for domain ", destination.Address.Domain())
 					}
@@ -413,9 +433,6 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 			}
 		}
 
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		rawConn, err := dialer.Dial(ctx, destination)
 		if err != nil {
 			return err
@@ -427,26 +444,25 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	if err != nil {
 		return errors.New("failed to open connection to ", destination).Base(err)
 	}
-	if err := ctx.Err(); err != nil {
-		if conn != nil {
-			conn.Close()
-		}
-		return err
-	}
 	if blockedDest != nil {
-		return h.blackhole(ctx, input, output, blockedRule, blockedDest)
+		return reject(blockedRule, blockedDest)
 	}
 	if destination.Address.Family().IsDomain() && (defaultRule != nil || len(h.firewall) > 0) {
 		// pre-check may fail or dialer may select another IP
 		remoteDest := net.DestinationFromAddr(conn.RemoteAddr())
 		if rule := h.matchRule(remoteDest.Network, remoteDest.Address, remoteDest.Port, defaultRule); rule != nil && rule.action == RuleAction_Block {
 			conn.Close()
-			return h.blackhole(ctx, input, output, rule, &remoteDest)
+			return reject(rule, &remoteDest)
 		}
 	}
 
-	defer conn.Close()
 	errors.LogInfo(ctx, "connection opened to ", destination, ", local endpoint ", conn.LocalAddr(), ", remote endpoint ", conn.RemoteAddr())
+	if native != nil {
+		*native = proxy.WithOutboundPolicy(conn, h.policy().Timeouts)
+		return nil
+	}
+	defer conn.Close()
+	input, output := link.Reader, link.Writer
 
 	var newCtx context.Context
 	var newCancel context.CancelFunc
@@ -479,7 +495,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 				writer = buf.NewWriter(conn)
 			}
 		} else {
-			writer = newPacketWriter(ctx, conn, h, defaultRule, UDPOverride, destination, outGateway)
+			writer = NewPacketWriter(conn, h, defaultRule, UDPOverride, destination, outGateway)
 			if h.config.Noises != nil {
 				errors.LogDebug(ctx, "NOISE", h.config.Noises)
 				writer = &NoisePacketWriter{
@@ -609,10 +625,6 @@ func (r *PacketReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 
 // DialDest means the dial target used in the dialer when creating conn
 func NewPacketWriter(conn net.Conn, h *Handler, defaultRule *Firewall, UDPOverride net.Destination, DialDest net.Destination, outGateway net.Address) buf.Writer {
-	return newPacketWriter(context.Background(), conn, h, defaultRule, UDPOverride, DialDest, outGateway)
-}
-
-func newPacketWriter(ctx context.Context, conn net.Conn, h *Handler, defaultRule *Firewall, UDPOverride net.Destination, DialDest net.Destination, outGateway net.Address) buf.Writer {
 	iConn := conn
 	statConn, ok := iConn.(*stat.CounterConnection)
 	if ok {
@@ -637,7 +649,6 @@ func newPacketWriter(ctx context.Context, conn net.Conn, h *Handler, defaultRule
 			UDPOverride:       UDPOverride,
 			ResolvedUDPAddr:   resolvedUDPAddr,
 			OutGateway:        outGateway,
-			ctx:               ctx,
 		}
 	}
 	return &buf.SequentialWriter{Writer: conn}
@@ -656,24 +667,14 @@ type PacketWriter struct {
 	// So, cache and keep the resolve result
 	ResolvedUDPAddr *utils.TypedSyncMap[string, net.Address]
 	OutGateway      net.Address
-	ctx             context.Context
 }
 
 func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
-	ctx := w.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	defer func() { buf.ReleaseMulti(mb) }()
 	for {
 		mb2, b := buf.SplitFirst(mb)
 		mb = mb2
 		if b == nil {
 			break
-		}
-		if err := ctx.Err(); err != nil {
-			b.Release()
-			return err
 		}
 		var n int
 		var err error
@@ -690,11 +691,7 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 				} else {
 					shouldUseSystemResolver := true
 					if strategy := w.Handler.resolveStrategy; strategy.HasStrategy() {
-						ips, err := internet.LookupForIPContext(ctx, b.UDP.Address.Domain(), strategy, w.OutGateway)
-						if cancelErr := ctx.Err(); cancelErr != nil {
-							b.Release()
-							return cancelErr
-						}
+						ips, err := internet.LookupForIP(b.UDP.Address.Domain(), strategy, w.OutGateway)
 						if err != nil {
 							// drop packet if resolve failed when forceIP
 							if strategy.ForceIP() {
@@ -707,15 +704,7 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 						}
 					}
 					if shouldUseSystemResolver {
-						if err := ctx.Err(); err != nil {
-							b.Release()
-							return err
-						}
 						udpAddr, err := net.ResolveUDPAddr("udp", b.UDP.NetAddr())
-						if cancelErr := ctx.Err(); cancelErr != nil {
-							b.Release()
-							return cancelErr
-						}
 						if err != nil {
 							b.Release()
 							continue
@@ -737,16 +726,13 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 				b.Release()
 				continue
 			}
-			if err := ctx.Err(); err != nil {
-				b.Release()
-				return err
-			}
 			n, err = w.PacketConnWrapper.WriteTo(b.Bytes(), destAddr)
 		} else {
 			n, err = w.PacketConnWrapper.Write(b.Bytes())
 		}
 		b.Release()
 		if err != nil {
+			buf.ReleaseMulti(mb)
 			return err
 		}
 		if w.Counter != nil {
@@ -799,11 +785,11 @@ func (w *NoisePacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 				noise, err = GenerateRandomBytes(crypto.RandBetween(int64(n.LengthMin),
 					int64(n.LengthMax)))
 			}
-			if err == nil {
-				err = w.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(noise)})
-			}
 			if err != nil {
-				buf.ReleaseMulti(mb)
+				return err
+			}
+			err = w.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(noise)})
+			if err != nil {
 				return err
 			}
 

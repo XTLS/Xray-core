@@ -10,6 +10,7 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/session"
+	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/transport"
 )
 
@@ -147,8 +148,8 @@ func (c *carrier) writeAndUnlock(frames buf.MultiBuffer, err error) error {
 	if err != nil || c.Closed() {
 		buf.ReleaseMulti(frames)
 	} else if len(frames) != 0 {
-		if r, ok := c.link.Reader.(*responseReader); ok {
-			r.activity.Update()
+		if activity, ok := c.link.Reader.(signal.ActivityUpdater); ok {
+			activity.Update()
 		}
 		err = c.link.Writer.WriteMultiBuffer(frames)
 	}

@@ -58,19 +58,24 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 				}
 				var conn net.Conn
 				if dispatcher != nil {
-					dnsCtx := toDnsContext(ctx, s.dohURL)
+					dnsCtx, cancelDial := context.WithCancel(toDnsContext(ctx, s.dohURL))
 					if h2c {
 						dnsCtx = session.ContextWithMitmAlpn11(dnsCtx, false) // for insurance
 						dnsCtx = session.ContextWithMitmServerName(dnsCtx, url.Hostname())
 					}
-					conn, err = routing.DialApplication(dnsCtx, dispatcher, dest)
+					stop := context.AfterFunc(ctx, cancelDial)
+					conn, err = routing.Dial(dnsCtx, dispatcher, dest)
+					stop()
 					if err != nil {
+						cancelDial()
 						return nil, err
 					}
 					if err := ctx.Err(); err != nil {
 						conn.Close()
+						cancelDial()
 						return nil, err
 					}
+					conn = &dohConnection{Conn: conn, cancel: cancelDial}
 				} else {
 					log.Record(&log.AccessMessage{
 						From:   "DNS",
@@ -95,6 +100,16 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 		},
 	}
 	return s
+}
+
+type dohConnection struct {
+	net.Conn
+	cancel context.CancelFunc
+}
+
+func (c *dohConnection) Close() error {
+	c.cancel()
+	return c.Conn.Close()
 }
 
 // Name implements Server.

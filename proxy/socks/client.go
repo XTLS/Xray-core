@@ -15,6 +15,8 @@ import (
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
+	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -45,77 +47,98 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	return c, nil
 }
 
-// Process implements proxy.Outbound.Process.
-func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+// DialNative opens the SOCKS TCP tunnel and transfers ownership to the caller.
+func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
 	outbounds := session.OutboundsFromContext(ctx)
+	if len(outbounds) == 0 {
+		return nil, errors.New("target not specified.")
+	}
 	ob := outbounds[len(outbounds)-1]
-	if !ob.Target.IsValid() {
-		return errors.New("target not specified.")
+	if ob.Target.Network != net.Network_TCP {
+		return nil, routing.ErrNativeDialUnsupported
+	}
+	conn, _, _, p, err := c.open(ctx, dialer, ob)
+	if err != nil {
+		return nil, err
+	}
+	return proxy.WithOutboundPolicy(conn, p.Timeouts), nil
+}
+
+func (c *Client) open(ctx context.Context, dialer internet.Dialer, ob *session.Outbound) (stat.Connection, *protocol.RequestHeader, *protocol.RequestHeader, policy.Session, error) {
+	var p policy.Session
+	destination := ob.Target
+	if !destination.IsValid() {
+		return nil, nil, nil, p, errors.New("target not specified.")
 	}
 	ob.Name = "socks"
 	ob.CanSpliceCopy = 2
-	// Destination of the inner request.
-	destination := ob.Target
 
-	// Outbound server.
-	server := c.server
-	dest := server.Destination
-	// Connection to the outbound server.
+	dest := c.server.Destination
 	var conn stat.Connection
-
 	if err := retry.ExponentialBackoff(5, 100).On(func() error {
-		rawConn, err := dialer.Dial(ctx, dest)
-		if err != nil {
-			return err
+		if ctx.Err() != nil {
+			return nil
 		}
-		conn = rawConn
-
-		return nil
+		var err error
+		conn, err = dialer.Dial(ctx, dest)
+		return err
 	}); err != nil {
-		return errors.New("failed to find an available destination").Base(err)
+		return nil, nil, nil, p, errors.New("failed to find an available destination").Base(err)
 	}
-
-	defer func() {
-		if err := conn.Close(); err != nil {
-			errors.LogInfoInner(ctx, err, "failed to closed connection")
-		}
-	}()
-
-	p := c.policyManager.ForLevel(0)
+	if conn == nil {
+		return nil, nil, nil, p, ctx.Err()
+	}
 
 	request := &protocol.RequestHeader{
 		Version: socks5Version,
 		Command: protocol.RequestCommandTCP,
 		Address: destination.Address,
 		Port:    destination.Port,
+		User:    c.server.User,
 	}
-
 	if destination.Network == net.Network_UDP {
 		request.Command = protocol.RequestCommandUDP
 	}
-
-	user := server.User
-	if user != nil {
-		request.User = user
-		p = c.policyManager.ForLevel(user.Level)
+	var level uint32
+	if request.User != nil {
+		level = request.User.Level
 	}
+	p = c.policyManager.ForLevel(level)
 
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	if err := conn.SetDeadline(time.Now().Add(p.Timeouts.Handshake)); err != nil {
 		errors.LogInfoInner(ctx, err, "failed to set deadline for handshake")
 	}
 	udpRequest, err := ClientHandshake(request, conn, conn)
+	if !stop() {
+		return nil, nil, nil, p, ctx.Err()
+	}
 	if err != nil {
-		return errors.New("failed to establish connection to server").Base(err)
+		conn.Close()
+		return nil, nil, nil, p, errors.New("failed to establish connection to server").Base(err)
 	}
-	if udpRequest != nil {
-		if udpRequest.Address == net.AnyIP || udpRequest.Address == net.AnyIPv6 {
-			udpRequest.Address = dest.Address
-		}
+	if udpRequest != nil && (udpRequest.Address == net.AnyIP || udpRequest.Address == net.AnyIPv6) {
+		udpRequest.Address = dest.Address
 	}
-
 	if err := conn.SetDeadline(time.Time{}); err != nil {
 		errors.LogInfoInner(ctx, err, "failed to clear deadline after handshake")
 	}
+	return conn, request, udpRequest, p, nil
+}
+
+// Process implements proxy.Outbound.Process.
+func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+	outbounds := session.OutboundsFromContext(ctx)
+	ob := outbounds[len(outbounds)-1]
+	conn, request, udpRequest, p, err := c.open(ctx, dialer, ob)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := conn.Close(); err != nil {
+			errors.LogInfoInner(ctx, err, "failed to closed connection")
+		}
+	}()
 
 	var newCtx context.Context
 	var newCancel context.CancelFunc
