@@ -53,7 +53,12 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 
 func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
 	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 || outbounds[len(outbounds)-1].Target.Network != net.Network_TCP {
+	if len(outbounds) == 0 {
+		return nil, routing.ErrNativeDialUnsupported
+	}
+	switch outbounds[len(outbounds)-1].Target.Network {
+	case net.Network_TCP, net.Network_UDP:
+	default:
 		return nil, routing.ErrNativeDialUnsupported
 	}
 	var conn net.Conn
@@ -79,7 +84,7 @@ func (c *Client) process(ctx context.Context, link *transport.Link, dialer inter
 	dest.Network = network
 	var conn stat.Connection
 
-	err := retry.ExponentialBackoff(5, 100).On(func() error {
+	err := retry.ExponentialBackoffContext(ctx, 5, 100).On(func() error {
 		rawConn, err := dialer.Dial(ctx, dest)
 		if err != nil {
 			return err
@@ -117,13 +122,25 @@ func (c *Client) process(ctx context.Context, link *transport.Link, dialer inter
 	}
 	request.User = user
 
+	sessionPolicy := c.policyManager.ForLevel(user.Level)
+	var packets *transport.Link
+	if network == net.Network_UDP {
+		packets = &transport.Link{
+			Reader: &UDPReader{Reader: conn, User: user},
+			Writer: &UDPWriter{Writer: conn, Request: request},
+		}
+		if open != nil {
+			*open = proxy.NewOutboundDatagram(conn, packets, sessionPolicy.Timeouts)
+			return nil
+		}
+	}
+
 	var newCtx context.Context
 	var newCancel context.CancelFunc
 	if session.TimeoutOnlyFromContext(ctx) {
 		newCtx, newCancel = context.WithCancel(context.Background())
 	}
 
-	sessionPolicy := c.policyManager.ForLevel(user.Level)
 	if open != nil {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -157,7 +174,7 @@ func (c *Client) process(ctx context.Context, link *transport.Link, dialer inter
 				return err
 			}
 			*open = proxy.NewOutboundStream(conn, codec, bufferedWriter, timer, sessionPolicy.Timeouts,
-				firstPayloadTimeout, nil, nil)
+				firstPayloadTimeout, net.Network_TCP, nil)
 			return nil
 		}
 		requestDone := func() error {
@@ -197,12 +214,7 @@ func (c *Client) process(ctx context.Context, link *transport.Link, dialer inter
 		requestDone := func() error {
 			defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
 
-			writer := &UDPWriter{
-				Writer:  conn,
-				Request: request,
-			}
-
-			if err := buf.Copy(link.Reader, writer, buf.UpdateActivity(timer)); err != nil {
+			if err := buf.Copy(link.Reader, packets.Writer, buf.UpdateActivity(timer)); err != nil {
 				return errors.New("failed to transport all UDP request").Base(err)
 			}
 			return nil
@@ -211,12 +223,7 @@ func (c *Client) process(ctx context.Context, link *transport.Link, dialer inter
 		responseDone := func() error {
 			defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
 
-			reader := &UDPReader{
-				Reader: conn,
-				User:   user,
-			}
-
-			if err := buf.Copy(reader, link.Writer, buf.UpdateActivity(timer)); err != nil {
+			if err := buf.Copy(packets.Reader, link.Writer, buf.UpdateActivity(timer)); err != nil {
 				return errors.New("failed to transport all UDP response").Base(err)
 			}
 			return nil

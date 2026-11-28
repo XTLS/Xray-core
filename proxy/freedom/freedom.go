@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -318,16 +319,8 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
 	outbounds := session.OutboundsFromContext(ctx)
 	target := outbounds[len(outbounds)-1].Target
-	if h.config.Fragment != nil || h.usesDialerProxy ||
-		(target.Network == net.Network_UDP && len(h.config.Noises) != 0) ||
-		getDefaultRule(session.InboundFromContext(ctx)) != nil ||
-		(target.Network != net.Network_TCP && target.Network != net.Network_UDP) {
+	if target.Network != net.Network_TCP && target.Network != net.Network_UDP {
 		return nil, routing.ErrNativeDialUnsupported
-	}
-	for _, rule := range h.firewall {
-		if rule.action == RuleAction_Block {
-			return nil, routing.ErrNativeDialUnsupported
-		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -340,7 +333,14 @@ func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer) (net.C
 func (h *Handler) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, native *net.Conn) error {
 	reject := func(rule *Firewall, dest *net.Destination) error {
 		if native != nil {
-			return errors.New("Freedom firewall denied native dial: ", dest)
+			delay := rule.blockDuration()
+			rule.log(ctx, "target blocked by a firewall rule: ", *dest, ", blackholing connection for ", delay)
+			if len(rule.reply) > 0 {
+				delay += time.Second
+			}
+			lifetime, cancel := context.WithTimeout(context.Background(), delay)
+			*native = &blockedConn{reply: bytes.NewReader(rule.reply), packet: dest.Network == net.Network_UDP, lifetime: lifetime, cancel: cancel}
+			return nil
 		}
 		return h.blackhole(ctx, link.Reader, link.Writer, rule, dest)
 	}
@@ -387,7 +387,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	var conn stat.Connection
 	var blockedDest *net.Destination
 	var blockedRule *Firewall
-	err := retry.ExponentialBackoff(5, 100).On(func() error {
+	err := retry.ExponentialBackoffContext(ctx, 5, 100).On(func() error {
 		if destination.Address.Family().IsDomain() {
 			if defaultRule != nil || len(h.firewall) > 0 {
 				if strategy := h.resolveStrategy; strategy.HasStrategy() {
@@ -458,7 +458,24 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 
 	errors.LogInfo(ctx, "connection opened to ", destination, ", local endpoint ", conn.LocalAddr(), ", remote endpoint ", conn.RemoteAddr())
 	if native != nil {
-		*native = proxy.WithOutboundPolicy(conn, h.policy().Timeouts)
+		timeouts := h.policy().Timeouts
+		fragment := destination.Network == net.Network_TCP && h.config.Fragment != nil
+		packetCodec := destination.Network == net.Network_UDP &&
+			(len(h.config.Noises) != 0 || defaultRule != nil || len(h.firewall) != 0)
+		if fragment || packetCodec {
+			paceCtx, stop := context.WithCancel(context.Background())
+			endpoint := &pacedConn{Conn: conn, stop: stop}
+			if packetCodec {
+				*native = proxy.NewOutboundDatagram(endpoint, &transport.Link{
+					Reader: NewPacketReader(conn, h, defaultRule, UDPOverride, destination),
+					Writer: h.packetWriter(ctx, conn, defaultRule, UDPOverride, destination, outGateway, paceCtx.Done()),
+				}, timeouts)
+				return nil
+			}
+			endpoint.fragment = h.fragmentWriter(ctx, conn, paceCtx.Done())
+			conn = endpoint
+		}
+		*native = proxy.WithOutboundPolicy(conn, timeouts)
 		return nil
 	}
 	defer conn.Close()
@@ -485,27 +502,12 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 		var writer buf.Writer
 		if destination.Network == net.Network_TCP {
 			if h.config.Fragment != nil {
-				errors.LogDebug(ctx, "FRAGMENT", h.config.Fragment.PacketsFrom, h.config.Fragment.PacketsTo, h.config.Fragment.LengthMin, h.config.Fragment.LengthMax,
-					h.config.Fragment.IntervalMin, h.config.Fragment.IntervalMax, h.config.Fragment.MaxSplitMin, h.config.Fragment.MaxSplitMax)
-				writer = buf.NewWriter(&FragmentWriter{
-					fragment: h.config.Fragment,
-					writer:   conn,
-				})
+				writer = buf.NewWriter(h.fragmentWriter(ctx, conn, nil))
 			} else {
 				writer = buf.NewWriter(conn)
 			}
 		} else {
-			writer = NewPacketWriter(conn, h, defaultRule, UDPOverride, destination, outGateway)
-			if h.config.Noises != nil {
-				errors.LogDebug(ctx, "NOISE", h.config.Noises)
-				writer = &NoisePacketWriter{
-					Writer:      writer,
-					noises:      h.config.Noises,
-					firstWrite:  true,
-					UDPOverride: UDPOverride,
-					remoteAddr:  net.DestinationFromAddr(conn.RemoteAddr()).Address,
-				}
-			}
+			writer = h.packetWriter(ctx, conn, defaultRule, UDPOverride, destination, outGateway, nil)
 		}
 
 		if err := buf.Copy(input, writer, buf.UpdateActivity(timer)); err != nil {
@@ -548,6 +550,51 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 
 	return nil
 }
+
+// blockedConn has no remote socket. It only delivers a configured rejection.
+type blockedConn struct {
+	mu       sync.Mutex
+	reply    *bytes.Reader
+	packet   bool
+	lifetime context.Context
+	cancel   context.CancelFunc
+}
+
+func (c *blockedConn) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	c.mu.Lock()
+	if c.lifetime.Err() == nil && c.reply.Len() != 0 {
+		n, err := c.reply.Read(p)
+		if c.packet {
+			c.reply.Reset(nil)
+		}
+		c.mu.Unlock()
+		return n, err
+	}
+	c.mu.Unlock()
+	<-c.lifetime.Done()
+	return 0, io.EOF
+}
+
+func (c *blockedConn) Write(p []byte) (int, error) {
+	if c.lifetime.Err() != nil {
+		return 0, io.ErrClosedPipe
+	}
+	return len(p), nil
+}
+
+func (c *blockedConn) Close() error {
+	c.cancel()
+	return nil
+}
+
+func (*blockedConn) LocalAddr() net.Addr              { return &net.TCPAddr{} }
+func (*blockedConn) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
+func (*blockedConn) SetDeadline(time.Time) error      { return nil }
+func (*blockedConn) SetReadDeadline(time.Time) error  { return nil }
+func (*blockedConn) SetWriteDeadline(time.Time) error { return nil }
 
 func NewPacketReader(conn net.Conn, h *Handler, defaultRule *Firewall, UDPOverride net.Destination, DialDest net.Destination) buf.Reader {
 	iConn := conn
@@ -742,12 +789,93 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	return nil
 }
 
+func (h *Handler) fragmentWriter(ctx context.Context, conn net.Conn, done <-chan struct{}) *FragmentWriter {
+	f := h.config.Fragment
+	errors.LogDebug(ctx, "FRAGMENT", f.PacketsFrom, f.PacketsTo, f.LengthMin, f.LengthMax,
+		f.IntervalMin, f.IntervalMax, f.MaxSplitMin, f.MaxSplitMax)
+	return &FragmentWriter{fragment: f, writer: conn, done: done}
+}
+
+func (h *Handler) packetWriter(ctx context.Context, conn net.Conn, defaultRule *Firewall, override, dest net.Destination, gateway net.Address, done <-chan struct{}) buf.Writer {
+	writer := NewPacketWriter(conn, h, defaultRule, override, dest, gateway)
+	if h.config.Noises == nil {
+		return writer
+	}
+	errors.LogDebug(ctx, "NOISE", h.config.Noises)
+	return &NoisePacketWriter{
+		Writer: writer, noises: h.config.Noises, firstWrite: true,
+		UDPOverride: override, remoteAddr: net.DestinationFromAddr(conn.RemoteAddr()).Address,
+		done: done,
+	}
+}
+
+type pacedConn struct {
+	net.Conn
+	stop     context.CancelFunc
+	mu       sync.Mutex
+	fragment *FragmentWriter
+}
+
+func (c *pacedConn) Close() error {
+	c.stop()
+	return c.Conn.Close()
+}
+
+func (c *pacedConn) Write(p []byte) (int, error) {
+	if c.fragment == nil {
+		return c.Conn.Write(p)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// Preserve the chunk boundaries that the linked writer uses to select packets.
+	written := 0
+	for len(p) > 0 {
+		chunk := min(len(p), buf.Size)
+		n, err := c.fragment.Write(p[:chunk])
+		written += n
+		if err != nil {
+			return written, err
+		}
+		if n != chunk {
+			return written, io.ErrShortWrite
+		}
+		p = p[chunk:]
+	}
+	return written, nil
+}
+
+// Only a native socket owner cancels pacing explicitly on close.
+func waitPacing(done <-chan struct{}, delay time.Duration) error {
+	if done == nil {
+		time.Sleep(delay)
+		return nil
+	}
+	select {
+	case <-done:
+		return io.ErrClosedPipe
+	default:
+	}
+	if delay == 0 {
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return io.ErrClosedPipe
+	case <-timer.C:
+		return nil
+	}
+}
+
 type NoisePacketWriter struct {
 	buf.Writer
 	noises      []*Noise
 	firstWrite  bool
 	UDPOverride net.Destination
 	remoteAddr  net.Address
+	done        <-chan struct{}
 }
 
 // MultiBuffer writer with Noise before first packet
@@ -786,15 +914,21 @@ func (w *NoisePacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 					int64(n.LengthMax)))
 			}
 			if err != nil {
+				buf.ReleaseMulti(mb)
 				return err
 			}
 			err = w.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(noise)})
 			if err != nil {
+				buf.ReleaseMulti(mb)
 				return err
 			}
 
 			if n.DelayMin != 0 || n.DelayMax != 0 {
-				time.Sleep(time.Duration(crypto.RandBetween(int64(n.DelayMin), int64(n.DelayMax))) * time.Millisecond)
+				delay := time.Duration(crypto.RandBetween(int64(n.DelayMin), int64(n.DelayMax))) * time.Millisecond
+				if err := waitPacing(w.done, delay); err != nil {
+					buf.ReleaseMulti(mb)
+					return err
+				}
 			}
 		}
 
@@ -806,6 +940,7 @@ type FragmentWriter struct {
 	fragment *Fragment
 	writer   io.Writer
 	count    uint64
+	done     <-chan struct{}
 }
 
 func (f *FragmentWriter) Write(b []byte) (int, error) {
@@ -843,9 +978,13 @@ func (f *FragmentWriter) Write(b []byte) (int, error) {
 				hello = append(hello, buff[:5+l]...)
 			} else {
 				_, err := f.writer.Write(buff[:5+l])
-				time.Sleep(time.Duration(crypto.RandBetween(int64(f.fragment.IntervalMin), int64(f.fragment.IntervalMax))) * time.Millisecond)
+				delay := time.Duration(crypto.RandBetween(int64(f.fragment.IntervalMin), int64(f.fragment.IntervalMax))) * time.Millisecond
+				pacingErr := waitPacing(f.done, delay)
 				if err != nil {
 					return 0, err
+				}
+				if pacingErr != nil {
+					return 0, pacingErr
 				}
 			}
 			if from == len(data) {
@@ -882,7 +1021,10 @@ func (f *FragmentWriter) Write(b []byte) (int, error) {
 		if err != nil {
 			return from, err
 		}
-		time.Sleep(time.Duration(crypto.RandBetween(int64(f.fragment.IntervalMin), int64(f.fragment.IntervalMax))) * time.Millisecond)
+		delay := time.Duration(crypto.RandBetween(int64(f.fragment.IntervalMin), int64(f.fragment.IntervalMax))) * time.Millisecond
+		if err := waitPacing(f.done, delay); err != nil {
+			return from, err
+		}
 		if from >= len(b) {
 			return from, nil
 		}

@@ -64,25 +64,32 @@ func (c *Client) Dispatch(ctx context.Context, link *transport.Link) (bool, erro
 	if c == nil {
 		return false, nil
 	}
-	pool := c.tcp
 	outbounds := session.OutboundsFromContext(ctx)
-	target := outbounds[len(outbounds)-1].Target
-	if target.Network == net.Network_UDP && c.udp != nil {
-		pool = c.udp
+	pool, err := c.poolFor(outbounds[len(outbounds)-1].Target)
+	if err != nil {
+		proxy.DropUDP(ctx, link.Reader)
+		return true, err
 	}
 	if pool == nil {
 		return false, nil
 	}
-	if target.Network == net.Network_UDP && target.Port == 443 {
+	return true, Dispatch(ctx, link, pool.Admit)
+}
+
+func (c *Client) poolFor(target net.Destination) (*Pool, error) {
+	pool := c.tcp
+	if target.Network == net.Network_UDP && c.udp != nil {
+		pool = c.udp
+	}
+	if pool != nil && target.Network == net.Network_UDP && target.Port == 443 {
 		switch c.config.GetXudpProxyUDP443() {
-		case "reject", "":
-			proxy.DropUDP(ctx, link.Reader)
-			return true, errors.New("XUDP rejected UDP/443 traffic")
+		case "", "reject":
+			return nil, errors.New("XUDP rejected UDP/443 traffic")
 		case "skip":
-			return false, nil
+			return nil, nil
 		}
 	}
-	return true, Dispatch(ctx, link, pool.Admit)
+	return pool, nil
 }
 
 type deferredWriterClose struct{}

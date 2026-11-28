@@ -21,6 +21,7 @@ import (
 	"github.com/xtls/xray-core/common/xudp"
 	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
+	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vmess"
@@ -88,6 +89,24 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	return err
 }
 
+func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
+	outbounds := session.OutboundsFromContext(ctx)
+	if len(outbounds) == 0 || session.TimeoutOnlyFromContext(ctx) {
+		return nil, routing.ErrNativeDialUnsupported
+	}
+	if conn, handled, err := h.multiplex.Open(ctx); handled {
+		return conn, err
+	}
+	switch outbounds[len(outbounds)-1].Target.Network {
+	case net.Network_TCP, net.Network_UDP:
+	default:
+		return nil, routing.ErrNativeDialUnsupported
+	}
+	var connection net.Conn
+	_, _, err := h.process(ctx, nil, dialer, 0, &connection)
+	return connection, err
+}
+
 func (h *Handler) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, command protocol.RequestCommand, application *net.Conn) (_ context.Context, _ *transport.Link, err error) {
 	native := command == protocol.RequestCommandMux || application != nil
 	if command == protocol.RequestCommandMux {
@@ -104,10 +123,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	rec := h.server
 	var conn stat.Connection
 
-	err = retry.ExponentialBackoff(5, 200).On(func() error {
-		if application != nil && ctx.Err() != nil {
-			return nil
-		}
+	err = retry.ExponentialBackoffContext(ctx, 5, 200).On(func() error {
 		rawConn, err := dialer.Dial(ctx, rec.Destination)
 		if err != nil {
 			return err
@@ -197,19 +213,23 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 		if _, err := clientSession.DecodeResponseHeader(reader); err != nil {
 			return nil, errors.New("failed to read header").Base(err)
 		}
-		return clientSession.DecodeResponseBody(request, reader)
+		body, err := clientSession.DecodeResponseBody(request, reader)
+		if err == nil && singleXUDP {
+			body = xudp.NewPacketReader(&buf.BufferedReader{Reader: body})
+		}
+		return body, err
+	}
+	streamWriter := bodyWriter
+	if singleXUDP {
+		streamWriter = xudp.NewPacketWriter(bodyWriter, target, xudp.GetGlobalID(ctx))
 	}
 
 	if application != nil {
-		link, err := proxy.OpenCodecLink(ctx, cancel, bodyWriter, timer, openResponse)
+		link, err := proxy.OpenCodecLink(ctx, cancel, streamWriter, timer, openResponse)
 		if err != nil {
 			return nil, nil, err
 		}
-		var finishWrite func() error
-		if !account.NoTerminationSignal {
-			finishWrite = func() error { return bodyWriter.WriteMultiBuffer(nil) }
-		}
-		*application = proxy.NewOutboundStream(conn, link, writer, timer, sessionPolicy.Timeouts, firstPayloadTimeout, nil, finishWrite)
+		*application = proxy.NewOutboundStream(conn, link, writer, timer, sessionPolicy.Timeouts, firstPayloadTimeout, target.Network, nil)
 		return ctx, nil, nil
 	}
 
@@ -224,11 +244,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	requestDone := func() error {
 		defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
 
-		stream := bodyWriter
-		if singleXUDP {
-			stream = xudp.NewPacketWriter(bodyWriter, target, xudp.GetGlobalID(ctx))
-		}
-		if err := buf.CopyOnceTimeout(link.Reader, stream, firstPayloadTimeout); err != nil && err != buf.ErrNotTimeoutReader && err != buf.ErrReadTimeout {
+		if err := buf.CopyOnceTimeout(link.Reader, streamWriter, firstPayloadTimeout); err != nil && err != buf.ErrNotTimeoutReader && err != buf.ErrReadTimeout {
 			return errors.New("failed to write first payload").Base(err)
 		}
 
@@ -236,7 +252,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 			return err
 		}
 
-		err := buf.Copy(link.Reader, stream, buf.UpdateActivity(timer))
+		err := buf.Copy(link.Reader, streamWriter, buf.UpdateActivity(timer))
 		if err != nil || account.NoTerminationSignal {
 			return err
 		}
@@ -249,9 +265,6 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 		bodyReader, err := openResponse()
 		if err != nil {
 			return err
-		}
-		if singleXUDP {
-			bodyReader = xudp.NewPacketReader(&buf.BufferedReader{Reader: bodyReader})
 		}
 
 		return buf.Copy(bodyReader, link.Writer, buf.UpdateActivity(timer))

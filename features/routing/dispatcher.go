@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/features"
 	"github.com/xtls/xray-core/transport"
 )
@@ -31,31 +30,13 @@ func DispatcherType() interface{} {
 // Return it before acquiring a connection or sending any data.
 var ErrNativeDialUnsupported = errors.New("native dial is unsupported for this outbound")
 
-// Dial opens an application connection through the dispatcher. Older dispatcher
-// implementations may still expose Dispatch while they adopt the dial method.
+// Dial opens an application connection through a dispatcher with direct dial support.
+// Callers that supply their own endpoints should use DispatchLink.
 func Dial(ctx context.Context, dispatcher Dispatcher, dest net.Destination) (net.Conn, error) {
 	if dialer, ok := dispatcher.(interface {
 		Dial(context.Context, net.Destination) (net.Conn, error)
 	}); ok {
 		return dialer.Dial(ctx, dest)
 	}
-	if legacy, ok := dispatcher.(interface {
-		Dispatch(context.Context, net.Destination) (*transport.Link, error)
-	}); ok {
-		link, err := legacy.Dispatch(ctx, dest)
-		if err != nil {
-			return nil, err
-		}
-		return BufferedConn(link, dest.Network), nil
-	}
 	return nil, ErrNativeDialUnsupported
-}
-
-// BufferedConn exposes an existing buffered dispatch link to an application.
-func BufferedConn(link *transport.Link, network net.Network) net.Conn {
-	output := cnc.ConnectionOutputMulti(link.Reader)
-	if network != net.Network_TCP {
-		output = cnc.ConnectionOutputMultiUDP(link.Reader)
-	}
-	return cnc.NewConnection(cnc.ConnectionInputMulti(link.Writer), output)
 }

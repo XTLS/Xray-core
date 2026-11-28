@@ -2,6 +2,7 @@ package socks
 
 import (
 	"context"
+	"io"
 	"time"
 
 	"github.com/xtls/xray-core/common"
@@ -47,21 +48,58 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	return c, nil
 }
 
-// DialNative opens the SOCKS TCP tunnel and transfers ownership to the caller.
+// DialNative opens the SOCKS connection and transfers ownership to the caller.
 func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
 	outbounds := session.OutboundsFromContext(ctx)
 	if len(outbounds) == 0 {
 		return nil, errors.New("target not specified.")
 	}
 	ob := outbounds[len(outbounds)-1]
-	if ob.Target.Network != net.Network_TCP {
+	switch ob.Target.Network {
+	case net.Network_TCP, net.Network_UDP:
+	default:
 		return nil, routing.ErrNativeDialUnsupported
 	}
-	conn, _, _, p, err := c.open(ctx, dialer, ob)
+	conn, request, udpRequest, p, err := c.open(ctx, dialer, ob)
 	if err != nil {
 		return nil, err
 	}
-	return proxy.WithOutboundPolicy(conn, p.Timeouts), nil
+	if udpRequest == nil {
+		return proxy.WithOutboundPolicy(conn, p.Timeouts), nil
+	}
+
+	packet, codec, err := openUDP(ctx, dialer, request, udpRequest)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	association := proxy.NewOutboundDatagram(&udpAssociation{Conn: packet, control: conn}, codec, p.Timeouts)
+	go func() {
+		// SOCKS keeps the UDP association open for the life of the control connection.
+		_, _ = io.Copy(io.Discard, conn)
+		_ = association.Close()
+	}()
+	return association, nil
+}
+
+type udpAssociation struct {
+	net.Conn
+	control net.Conn
+}
+
+func (c *udpAssociation) Close() error {
+	return common.ChainedClosable{c.Conn, c.control}.Close()
+}
+
+func openUDP(ctx context.Context, dialer internet.Dialer, request, relay *protocol.RequestHeader) (net.Conn, *transport.Link, error) {
+	conn, err := dialer.Dial(ctx, relay.Destination())
+	if err != nil {
+		return nil, nil, errors.New("failed to create UDP connection").Base(err)
+	}
+	return conn, &transport.Link{
+		Reader: &UDPReader{Reader: conn},
+		Writer: &UDPWriter{Writer: conn, Request: request},
+	}, nil
 }
 
 func (c *Client) open(ctx context.Context, dialer internet.Dialer, ob *session.Outbound) (stat.Connection, *protocol.RequestHeader, *protocol.RequestHeader, policy.Session, error) {
@@ -75,10 +113,7 @@ func (c *Client) open(ctx context.Context, dialer internet.Dialer, ob *session.O
 
 	dest := c.server.Destination
 	var conn stat.Connection
-	if err := retry.ExponentialBackoff(5, 100).On(func() error {
-		if ctx.Err() != nil {
-			return nil
-		}
+	if err := retry.ExponentialBackoffContext(ctx, 5, 100).On(func() error {
 		var err error
 		conn, err = dialer.Dial(ctx, dest)
 		return err
@@ -167,21 +202,19 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 			return buf.Copy(buf.NewReader(conn), link.Writer, buf.UpdateActivity(timer))
 		}
 	} else if request.Command == protocol.RequestCommandUDP {
-		udpConn, err := dialer.Dial(ctx, udpRequest.Destination())
+		udpConn, codec, err := openUDP(ctx, dialer, request, udpRequest)
 		if err != nil {
-			return errors.New("failed to create UDP connection").Base(err)
+			return err
 		}
 		defer udpConn.Close()
 		requestFunc = func() error {
 			defer timer.SetTimeout(p.Timeouts.DownlinkOnly)
-			writer := &UDPWriter{Writer: udpConn, Request: request}
-			return buf.Copy(link.Reader, writer, buf.UpdateActivity(timer))
+			return buf.Copy(link.Reader, codec.Writer, buf.UpdateActivity(timer))
 		}
 		responseFunc = func() error {
 			ob.CanSpliceCopy = 1
 			defer timer.SetTimeout(p.Timeouts.UplinkOnly)
-			reader := &UDPReader{Reader: udpConn}
-			return buf.Copy(reader, link.Writer, buf.UpdateActivity(timer))
+			return buf.Copy(codec.Reader, link.Writer, buf.UpdateActivity(timer))
 		}
 	}
 

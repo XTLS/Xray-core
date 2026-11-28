@@ -7,31 +7,43 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/features/policy"
 	"github.com/xtls/xray-core/transport"
 )
 
-// OpenTCP opens a logical stream in the configured TCP pool. The context owns
-// admission. The returned stream subsequently belongs to the caller.
-func (c *Client) OpenTCP(ctx context.Context) (net.Conn, bool, error) {
-	if c == nil || c.tcp == nil {
+// Open admits a fixed-destination application connection to a configured pool.
+// The context owns admission. The returned connection belongs to the caller.
+func (c *Client) Open(ctx context.Context) (net.Conn, bool, error) {
+	outbounds := session.OutboundsFromContext(ctx)
+	if c == nil || len(outbounds) == 0 {
 		return nil, false, nil
 	}
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 || outbounds[len(outbounds)-1].Target.Network != net.Network_TCP {
+	target := outbounds[len(outbounds)-1].Target
+	if target.Network != net.Network_TCP && target.Network != net.Network_UDP {
+		return nil, false, nil
+	}
+	pool, err := c.poolFor(target)
+	if err != nil {
+		return nil, true, err
+	}
+	if pool == nil {
 		return nil, false, nil
 	}
 	replies := buf.NewInbox(context.Background(), policy.BufferPolicyFromContext(ctx).PerConnection)
 	child := NewSession(ctx, &transport.Link{Writer: replies})
-	if err := c.tcp.Admit(ctx, child); err != nil {
+	if err := pool.Admit(ctx, child); err != nil {
 		replies.Interrupt()
 		return nil, true, err
 	}
 	stream := &applicationStream{
 		child: child, replies: replies, reader: buf.BufferedReader{Reader: replies},
 		writing: make(chan struct{}, 1),
+	}
+	if target.Network == net.Network_UDP {
+		stream.reader.Splitter = buf.SplitFirstBytes
 	}
 	stream.first = time.AfterFunc(100*time.Millisecond, func() {
 		if err := child.WriteMultiBuffer(nil); err != nil {
@@ -75,6 +87,9 @@ func (s *applicationStream) Write(p []byte) (int, error) {
 		defer func() { <-s.writing }()
 	case <-closed:
 		return 0, io.ErrClosedPipe
+	}
+	if s.child.target.Network == net.Network_UDP && len(p) > buf.Size {
+		return 0, errors.New("multiplex datagram exceeds the packet size limit: ", len(p))
 	}
 	s.first.Stop()
 	n := 0

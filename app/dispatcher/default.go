@@ -23,7 +23,7 @@ import (
 	routing_session "github.com/xtls/xray-core/features/routing/session"
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
+	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 var errSniffingTimeout = errors.New("timeout on sniffing")
@@ -144,45 +144,27 @@ func (*DefaultDispatcher) Start() error {
 // Close implements common.Closable.
 func (*DefaultDispatcher) Close() error { return nil }
 
-func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *transport.Link) {
-	opt := pipe.OptionsFromContext(ctx)
-	uplinkReader, uplinkWriter := pipe.New(opt...)
-	downlinkReader, downlinkWriter := pipe.New(opt...)
-
-	inboundLink := &transport.Link{
-		Reader: downlinkReader,
-		Writer: uplinkWriter,
+func userStats(ctx context.Context, policyManager policy.Manager) (*session.Inbound, policy.Stats) {
+	inbound := session.InboundFromContext(ctx)
+	if inbound == nil || inbound.User == nil || inbound.User.Email == "" {
+		return nil, policy.Stats{}
 	}
-
-	outboundLink := &transport.Link{
-		Reader: uplinkReader,
-		Writer: downlinkWriter,
-	}
-
-	uplink, downlink := userCounters(ctx, d.policy, d.stats)
-	if uplink != nil {
-		inboundLink.Writer = &SizeStatWriter{Counter: uplink, Writer: inboundLink.Writer}
-	}
-	if downlink != nil {
-		outboundLink.Writer = &SizeStatWriter{Counter: downlink, Writer: outboundLink.Writer}
-	}
-	return inboundLink, outboundLink
+	return inbound, policyManager.ForLevel(inbound.User.Level).Stats
 }
 
 func userCounters(ctx context.Context, policyManager policy.Manager, statsManager stats.Manager) (uplink, downlink stats.Counter) {
-	inbound := session.InboundFromContext(ctx)
-	if inbound == nil || inbound.User == nil || inbound.User.Email == "" {
+	inbound, p := userStats(ctx, policyManager)
+	if inbound == nil {
 		return
 	}
 	user := inbound.User
-	p := policyManager.ForLevel(user.Level)
-	if p.Stats.UserUplink {
+	if p.UserUplink {
 		uplink, _ = statsManager.GetOrRegisterCounter("user>>>" + user.Email + ">>>traffic>>>uplink")
 	}
-	if p.Stats.UserDownlink {
+	if p.UserDownlink {
 		downlink, _ = statsManager.GetOrRegisterCounter("user>>>" + user.Email + ">>>traffic>>>downlink")
 	}
-	if p.Stats.UserOnline {
+	if p.UserOnline {
 		if online, _ := statsManager.GetOrRegisterOnlineMap("user>>>" + user.Email + ">>>online"); online != nil {
 			ip := inbound.Source.Address.String()
 			online.AddIP(ip)
@@ -240,6 +222,9 @@ func (d *DefaultDispatcher) shouldOverride(ctx context.Context, result SniffResu
 	return false
 }
 
+// The application dial stays in one accounting scope across route reentry.
+type nativeDialKey struct{}
+
 // Dial opens the actual endpoint when the selected handler provides one.
 func (d *DefaultDispatcher) Dial(ctx context.Context, destination net.Destination) (net.Conn, error) {
 	if !destination.IsValid() {
@@ -248,14 +233,22 @@ func (d *DefaultDispatcher) Dial(ctx context.Context, destination net.Destinatio
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	ctx = dispatchContext(ctx, destination)
-	content := session.ContentFromContext(ctx)
-	inbound := session.InboundFromContext(ctx)
-	if content.SniffingRequest.Enabled || (inbound != nil && inbound.User != nil && inbound.User.Email != "") {
-		reader, writer := d.getLink(ctx)
-		go d.dispatchLink(ctx, destination, writer)
-		return routing.BufferedConn(reader, destination.Network), nil
+	nested := ctx.Value(nativeDialKey{}) != nil
+	if !nested {
+		ctx = context.WithValue(ctx, nativeDialKey{}, true)
 	}
+	ctx = dispatchContext(ctx, destination)
+	request := session.ContentFromContext(ctx).SniffingRequest
+	if request.Enabled {
+		if !request.MetadataOnly {
+			return d.dialAfterSniffing(ctx, destination, nested), nil
+		}
+		destination = d.sniffDestination(ctx, destination, nil)
+	}
+	return d.dialRoute(ctx, destination, nested)
+}
+
+func (d *DefaultDispatcher) dialRoute(ctx context.Context, destination net.Destination, nested bool) (net.Conn, error) {
 	ctx, handler, err := d.selectOutbound(ctx, destination)
 	if err != nil {
 		return nil, err
@@ -273,8 +266,16 @@ func (d *DefaultDispatcher) Dial(ctx context.Context, destination net.Destinatio
 				err = cancelErr
 			}
 			if err != nil {
-				session.SubmitOutboundErrorToOriginator(ctx, err)
+				if !nested {
+					session.SubmitOutboundErrorToOriginator(ctx, err)
+				}
 				return nil, err
+			}
+			if !nested {
+				uplink, downlink := userCounters(ctx, d.policy, d.stats)
+				if uplink != nil || downlink != nil {
+					conn = &stat.CounterConnection{Connection: conn, WriteCounter: uplink, ReadCounter: downlink}
+				}
 			}
 			return conn, nil
 		}
@@ -282,9 +283,7 @@ func (d *DefaultDispatcher) Dial(ctx context.Context, destination net.Destinatio
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	reader, writer := d.getLink(ctx)
-	go handler.Dispatch(ctx, writer)
-	return routing.BufferedConn(reader, destination.Network), nil
+	return nil, errors.New("outbound ", handler.Tag(), " requires DispatchLink").Base(routing.ErrNativeDialUnsupported)
 }
 
 // DispatchLink implements routing.Dispatcher.
@@ -313,45 +312,46 @@ func dispatchContext(ctx context.Context, destination net.Destination) context.C
 }
 
 func (d *DefaultDispatcher) dispatchLink(ctx context.Context, destination net.Destination, outbound *transport.Link) {
-	content := session.ContentFromContext(ctx)
-	sniffingRequest := content.SniffingRequest
-	if sniffingRequest.Enabled {
-		outbounds := session.OutboundsFromContext(ctx)
-		ob := outbounds[len(outbounds)-1]
-		cReader := &cachedReader{
-			reader: outbound.Reader.(buf.TimeoutReader),
-		}
+	request := session.ContentFromContext(ctx).SniffingRequest
+	if request.Enabled {
+		cReader := &cachedReader{reader: outbound.Reader.(buf.TimeoutReader)}
 		outbound.Reader = cReader
-		result, err := sniffer(ctx, cReader, sniffingRequest.MetadataOnly, destination.Network)
-		if err == nil {
-			content.Protocol = result.Protocol()
-		}
-		if err == nil && d.shouldOverride(ctx, result, sniffingRequest, destination) {
-			domain := result.Domain()
-			errors.LogInfo(ctx, "sniffed domain: ", domain)
-			destination.Address = net.ParseAddress(domain)
-			protocol := result.Protocol()
-			if resComp, ok := result.(SnifferResultComposite); ok {
-				protocol = resComp.ProtocolForDomainResult()
-			}
-			isFakeIP := false
-			if fkr0, ok := d.fdns.(dns.FakeDNSEngineRev0); ok && fkr0.IsIPInIPPool(ob.Target.Address) {
-				isFakeIP = true
-			}
-			if sniffingRequest.RouteOnly && protocol != "fakedns" && protocol != "fakedns+others" && !isFakeIP {
-				ob.RouteTarget = destination
-			} else {
-				ob.Target = destination
-			}
-		}
+		destination = d.sniffDestination(ctx, destination, cReader)
 	}
 	d.routedDispatch(ctx, outbound, destination)
 }
 
-func sniffer(ctx context.Context, cReader *cachedReader, metadataOnly bool, network net.Network) (SniffResult, error) {
-	payload := buf.NewWithSize(32767)
-	defer payload.Release()
+func (d *DefaultDispatcher) sniffDestination(ctx context.Context, destination net.Destination, reader *cachedReader) net.Destination {
+	content := session.ContentFromContext(ctx)
+	request := content.SniffingRequest
+	result, err := sniffer(ctx, reader, request.MetadataOnly, destination.Network)
+	if err != nil {
+		return destination
+	}
+	content.Protocol = result.Protocol()
+	if !d.shouldOverride(ctx, result, request, destination) {
+		return destination
+	}
+	domain := result.Domain()
+	errors.LogInfo(ctx, "sniffed domain: ", domain)
+	destination.Address = net.ParseAddress(domain)
+	wireProtocol := result.Protocol()
+	if composite, ok := result.(SnifferResultComposite); ok {
+		wireProtocol = composite.ProtocolForDomainResult()
+	}
+	outbounds := session.OutboundsFromContext(ctx)
+	outbound := outbounds[len(outbounds)-1]
+	fakeDNS, hasPool := d.fdns.(dns.FakeDNSEngineRev0)
+	isFakeIP := hasPool && fakeDNS.IsIPInIPPool(outbound.Target.Address)
+	if request.RouteOnly && wireProtocol != "fakedns" && wireProtocol != "fakedns+others" && !isFakeIP {
+		outbound.RouteTarget = destination
+	} else {
+		outbound.Target = destination
+	}
+	return destination
+}
 
+func sniffer(ctx context.Context, cReader *cachedReader, metadataOnly bool, network net.Network) (SniffResult, error) {
 	sniffer := NewSniffer(ctx)
 
 	metaresult, metadataErr := sniffer.SniffMetadata(ctx)
@@ -359,6 +359,9 @@ func sniffer(ctx context.Context, cReader *cachedReader, metadataOnly bool, netw
 	if metadataOnly {
 		return metaresult, metadataErr
 	}
+
+	payload := buf.NewWithSize(sniffPrefixLimit)
+	defer payload.Release()
 
 	contentResult, contentErr := func() (SniffResult, error) {
 		cacheDeadline := 200 * time.Millisecond

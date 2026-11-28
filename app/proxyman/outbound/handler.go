@@ -124,22 +124,21 @@ func (h *Handler) Tag() string {
 }
 
 // DialNative opens a connection at the proxy that implements its protocol.
-func (h *Handler) DialNative(ctx context.Context, dest net.Destination) (net.Conn, error) {
+func (h *Handler) DialNative(ctx context.Context, _ net.Destination) (net.Conn, error) {
 	native, ok := h.proxy.(interface {
 		DialNative(context.Context, internet.Dialer) (net.Conn, error)
 	})
-	if !ok || session.TimeoutOnlyFromContext(ctx) ||
-		(h.senderSettings != nil && h.senderSettings.TargetStrategy.HasStrategy() &&
-			dest.Address.Family().IsDomain() && !session.SkipDNSResolveFromContext(ctx)) {
+	if !ok || session.TimeoutOnlyFromContext(ctx) {
 		return nil, routing.ErrNativeDialUnsupported
+	}
+	outbounds := session.OutboundsFromContext(ctx)
+	if err := h.resolveTarget(ctx, outbounds[len(outbounds)-1]); err != nil {
+		return nil, err
 	}
 	return native.DialNative(ctx, h)
 }
 
-// Dispatch implements proxy.Outbound.Dispatch.
-func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+func (h *Handler) resolveTarget(ctx context.Context, ob *session.Outbound) error {
 	if h.senderSettings != nil && h.senderSettings.TargetStrategy.HasStrategy() && ob.Target.Address.Family().IsDomain() {
 		if session.SkipDNSResolveFromContext(ctx) {
 			errors.LogInfo(ctx, "bypassing targetStrategy ", h.senderSettings.TargetStrategy, " for ", ob.Target, "; preserving target domain")
@@ -152,11 +151,7 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 			if err != nil {
 				errors.LogInfoInner(ctx, err, "failed to resolve ip for target ", ob.Target.Address.Domain())
 				if h.senderSettings.TargetStrategy.ForceIP() {
-					err := errors.New("failed to resolve ip for target ", ob.Target.Address.Domain()).Base(err)
-					session.SubmitOutboundErrorToOriginator(ctx, err)
-					common.Interrupt(link.Writer)
-					common.Interrupt(link.Reader)
-					return
+					return errors.New("failed to resolve ip for target ", ob.Target.Address.Domain()).Base(err)
 				}
 			} else {
 				unchangedDomain := ob.Target.Address.Domain()
@@ -164,6 +159,19 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 				errors.LogInfo(ctx, "target: ", unchangedDomain, " resolved to: ", ob.Target.Address.String())
 			}
 		}
+	}
+	return nil
+}
+
+// Dispatch implements proxy.Outbound.Dispatch.
+func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
+	outbounds := session.OutboundsFromContext(ctx)
+	ob := outbounds[len(outbounds)-1]
+	if err := h.resolveTarget(ctx, ob); err != nil {
+		session.SubmitOutboundErrorToOriginator(ctx, err)
+		common.Interrupt(link.Writer)
+		common.Interrupt(link.Reader)
+		return
 	}
 	reader, writer := link.Reader, link.Writer
 	if ob.Target.Network == net.Network_UDP && ob.OriginalTarget.Address != nil && ob.OriginalTarget.Address != ob.Target.Address {

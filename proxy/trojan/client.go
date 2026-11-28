@@ -53,7 +53,12 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 
 func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
 	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 || outbounds[len(outbounds)-1].Target.Network != net.Network_TCP {
+	if len(outbounds) == 0 {
+		return nil, routing.ErrNativeDialUnsupported
+	}
+	switch outbounds[len(outbounds)-1].Target.Network {
+	case net.Network_TCP, net.Network_UDP:
+	default:
 		return nil, routing.ErrNativeDialUnsupported
 	}
 	var conn net.Conn
@@ -77,7 +82,7 @@ func (c *Client) process(ctx context.Context, link *transport.Link, dialer inter
 	server := c.server
 	var conn stat.Connection
 
-	err := retry.ExponentialBackoff(5, 100).On(func() error {
+	err := retry.ExponentialBackoffContext(ctx, 5, 100).On(func() error {
 		rawConn, err := dialer.Dial(ctx, server.Destination)
 		if err != nil {
 			return err
@@ -112,14 +117,29 @@ func (c *Client) process(ctx context.Context, link *transport.Link, dialer inter
 		Account: account,
 	}
 
+	if open != nil && network == net.Network_UDP {
+		common.Must(bufferWriter.SetBuffered(false))
+		codec := &transport.Link{
+			Reader: &PacketReader{Reader: conn},
+			Writer: &PacketWriter{Writer: connWriter, Target: destination},
+		}
+		*open = proxy.NewOutboundDatagram(conn, codec, sessionPolicy.Timeouts)
+		return nil
+	}
+
 	if open != nil {
 		timer := signal.CancelAfterInactivity(context.Background(), func() { conn.Close() }, sessionPolicy.Timeouts.ConnectionIdle)
 		sendHeader := func() error {
 			_, err := connWriter.Write(nil)
 			return err
 		}
-		*open = proxy.NewOutboundStream(conn, &transport.Link{Reader: buf.NewReader(conn), Writer: connWriter},
-			bufferWriter, timer, sessionPolicy.Timeouts, firstPayloadTimeout, sendHeader, nil)
+		decoded, err := proxy.OpenCodecLink(context.Background(), func() {}, connWriter, timer,
+			func() (buf.Reader, error) { return buf.NewReader(conn), nil })
+		if err != nil {
+			return err
+		}
+		*open = proxy.NewOutboundStream(conn, decoded,
+			bufferWriter, timer, sessionPolicy.Timeouts, firstPayloadTimeout, net.Network_TCP, sendHeader)
 		return nil
 	}
 

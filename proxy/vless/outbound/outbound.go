@@ -201,8 +201,10 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 
 	account := rec.User.Account.(*vless.MemoryAccount)
 
-	if !native && ob.Target.Network == net.Network_UDP && ob.Target.Port == 443 && account.Flow == vless.XRV {
-		proxy.DropUDP(ctx, link.Reader)
+	if ob.Target.Network == net.Network_UDP && ob.Target.Port == 443 && account.Flow == vless.XRV {
+		if link != nil {
+			proxy.DropUDP(ctx, link.Reader)
+		}
 		return nil, nil, errors.New("XTLS rejected UDP/443 traffic")
 	}
 
@@ -247,7 +249,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	}
 
 	if conn == nil {
-		if err := retry.ExponentialBackoff(5, 200).On(func() error {
+		if err := retry.ExponentialBackoffContext(setup, 5, 200).On(func() error {
 			var err error
 			conn, err = dialer.Dial(ctx, rec.Destination)
 			if err != nil {
@@ -421,7 +423,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 				}
 			}
 			*open = proxy.NewOutboundStream(iConn, directLink, bufferWriter, timer,
-				sessionPolicy.Timeouts, 500*time.Millisecond, emptyFirst, nil)
+				sessionPolicy.Timeouts, 500*time.Millisecond, target.Network, emptyFirst)
 		}
 		return ctx, directLink, nil
 	}
@@ -495,16 +497,24 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	return nil, nil, nil
 }
 
-// DialNative opens the logical endpoint for application TCP.
+// DialNative opens the logical endpoint for the application.
 func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer) (net.Conn, error) {
 	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 || outbounds[len(outbounds)-1].Target.Network != net.Network_TCP {
+	if len(outbounds) == 0 {
 		return nil, routing.ErrNativeDialUnsupported
 	}
-	if conn, handled, err := h.multiplex.OpenTCP(ctx); handled {
+	command := protocol.RequestCommandTCP
+	if conn, handled, err := h.multiplex.Open(ctx); handled {
 		return conn, err
 	}
+	switch outbounds[len(outbounds)-1].Target.Network {
+	case net.Network_TCP:
+	case net.Network_UDP:
+		command = protocol.RequestCommandUDP
+	default:
+		return nil, routing.ErrNativeDialUnsupported
+	}
 	var connection net.Conn
-	_, _, err := h.process(ctx, nil, dialer, protocol.RequestCommandTCP, &connection)
+	_, _, err := h.process(ctx, nil, dialer, command, &connection)
 	return connection, err
 }

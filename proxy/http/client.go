@@ -182,10 +182,7 @@ func (c *Client) open(ctx context.Context, dialer internet.Dialer, target net.De
 	}
 	targetAddr := target.NetAddr()
 	var conn net.Conn
-	if err := retry.ExponentialBackoff(5, 100).On(func() error {
-		if ctx.Err() != nil {
-			return nil
-		}
+	if err := retry.ExponentialBackoffContext(ctx, 5, 100).On(func() error {
 		tunnel, err := setUpHTTPTunnel(ctx, c.server.Destination, targetAddr, c.server.User, dialer, header, firstPayload)
 		if err != nil {
 			return err
