@@ -2,8 +2,10 @@ package wireguard
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,7 +16,115 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/transport"
+	"github.com/xtls/xray-core/transport/internet"
+	"golang.zx2c4.com/wireguard/device"
+	"golang.zx2c4.com/wireguard/tun"
 )
+
+type closeCountingTUN struct {
+	tun.Device
+	closes int
+}
+
+func (t *closeCountingTUN) Close() error {
+	t.closes++
+	return t.Device.Close()
+}
+
+func TestServerStartDeviceClosesOnFailure(t *testing.T) {
+	listenErr := errors.New("test listener failed")
+	for _, tc := range []struct {
+		name string
+		key  string
+	}{
+		{name: "IpcSet", key: "invalid"},
+		{name: "Up", key: strings.Repeat("01", 32)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Server{}
+			tunDevice, _, err := CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil, 1420, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Consume the initial EventUp so only the explicit Up can open the bind.
+			<-tunDevice.Events()
+			trackedTUN := &closeCountingTUN{Device: tunDevice}
+			s.tun = trackedTUN
+			b := &bind{listenFunc: func(context.Context) (net.PacketConn, error) { return nil, listenErr }}
+			dev := device.NewDevice(trackedTUN, b, device.NewLogger(device.LogLevelSilent, ""))
+			t.Cleanup(dev.Close)
+
+			s.mu.Lock()
+			err = s.startDevice(dev, "private_key="+tc.key+"\n")
+			s.mu.Unlock()
+			if tc.name == "IpcSet" {
+				var ipcErr *device.IPCError
+				if !errors.As(err, &ipcErr) {
+					t.Fatalf("startDevice error = %v, want an IPC error", err)
+				}
+			} else if !errors.Is(err, listenErr) {
+				t.Fatalf("startDevice error = %v, want %v", err, listenErr)
+			}
+			select {
+			case <-dev.Wait():
+			default:
+				t.Fatal("device is still open after startup failed")
+			}
+			if s.dev != nil || s.tun != nil {
+				t.Fatal("server retained a device or TUN after startup failed")
+			}
+			if err := s.Start(); err == nil {
+				t.Fatal("Start succeeded with the closed TUN")
+			}
+			for range 2 {
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if trackedTUN.closes != 1 {
+				t.Fatalf("TUN closed %d times, want 1", trackedTUN.closes)
+			}
+		})
+	}
+}
+
+func TestServerStartKeepsDeviceUntilClose(t *testing.T) {
+	s := &Server{
+		conf:           &DeviceConfig{SecretKey: strings.Repeat("01", 32)},
+		src:            net.UDPDestination(net.ParseAddress("127.0.0.1"), 0),
+		streamSettings: &internet.MemoryStreamConfig{},
+		users:          &sync.Map{},
+	}
+	tunDevice, _, err := CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil, 1420, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.tun = tunDevice
+	t.Cleanup(func() { s.Close() })
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	dev := s.dev
+	if dev == nil {
+		t.Fatal("Start did not retain the device")
+	}
+	select {
+	case <-dev.Wait():
+		t.Fatal("Start closed the device on success")
+	default:
+	}
+	if err := s.Start(); err != nil || s.dev != dev {
+		t.Fatalf("second Start did not reuse the running device, error = %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-dev.Wait():
+	default:
+		t.Fatal("Close did not close the device")
+	}
+}
 
 // stackConn is a TCP connection as the stack hands it over: it is its own buf.Writer.
 type stackConn struct {

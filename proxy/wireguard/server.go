@@ -252,6 +252,9 @@ func (s *Server) Start() error {
 	if s.dev != nil {
 		return nil
 	}
+	if s.tun == nil {
+		return errors.New("wireguard inbound TUN is closed")
+	}
 	if s.src.Address.Family().IsDomain() {
 		return errors.New("address is domain")
 	}
@@ -292,7 +295,6 @@ func (s *Server) Start() error {
 			})
 		},
 	}
-	dev := device.NewDevice(s.tun, bind, logger)
 	var cfg strings.Builder
 	cfg.WriteString("private_key=" + s.conf.SecretKey + "\n")
 	s.users.Range(func(key, value any) bool {
@@ -309,12 +311,21 @@ func (s *Server) Start() error {
 		}
 		return true
 	})
-	err := dev.IpcSet(cfg.String())
-	if err != nil {
+	return s.startDevice(device.NewDevice(s.tun, bind, logger), cfg.String())
+}
+
+// startDevice runs with s.mu held. The device owns the TUN and closes it on failure.
+func (s *Server) startDevice(dev *device.Device, config string) error {
+	defer func() {
+		if s.dev == nil {
+			dev.Close()
+			s.tun = nil
+		}
+	}()
+	if err := dev.IpcSet(config); err != nil {
 		return err
 	}
-	err = dev.Up()
-	if err != nil {
+	if err := dev.Up(); err != nil {
 		return err
 	}
 	s.dev = dev
