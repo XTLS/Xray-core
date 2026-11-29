@@ -20,6 +20,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	http_proto "github.com/xtls/xray-core/common/protocol/http"
 	"github.com/xtls/xray-core/common/session"
+	"github.com/xtls/xray-core/common/signal/done"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
 	"github.com/xtls/xray-core/features/routing"
@@ -234,7 +235,8 @@ func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, cli
 	route, cancel := context.WithCancel(ctx)
 	route = session.ContextWithOutbounds(route, []*session.Outbound{{}})
 	input := buf.NewInbox(route, policy.BufferPolicyFromContext(ctx).PerConnection)
-	reader, output := io.Pipe()
+	reader, pipeWriter := io.Pipe()
+	output := plainHTTPReply{PipeWriter: pipeWriter, done: done.New()}
 	stop := context.AfterFunc(ctx, func() {
 		client.Close()
 		output.CloseWithError(ctx.Err())
@@ -282,7 +284,14 @@ func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, cli
 	}()
 	go func() {
 		defer cancel()
-		output.CloseWithError(dispatcher.DispatchLink(route, dest, &transport.Link{Reader: input, Writer: plainHTTPReply{output}}))
+		if err := dispatcher.DispatchLink(route, dest, &transport.Link{Reader: input, Writer: output}); err != nil {
+			output.CloseWithError(err)
+			return
+		}
+		select {
+		case <-output.done.Wait():
+		case <-route.Done():
+		}
 	}()
 
 	continued := false
@@ -326,7 +335,19 @@ func (b *plainHTTPBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-type plainHTTPReply struct{ *io.PipeWriter }
+type plainHTTPReply struct {
+	*io.PipeWriter
+	done *done.Instance
+}
+
+func (w plainHTTPReply) Close() error {
+	return w.CloseWithError(nil)
+}
+
+func (w plainHTTPReply) CloseWithError(err error) error {
+	defer w.done.Close()
+	return w.PipeWriter.CloseWithError(err)
+}
 
 func (w plainHTTPReply) WriteMultiBuffer(batch buf.MultiBuffer) error {
 	return (&buf.SequentialWriter{Writer: w.PipeWriter}).WriteMultiBuffer(batch)

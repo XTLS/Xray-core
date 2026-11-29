@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/signal"
+	"github.com/xtls/xray-core/common/signal/done"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/features/policy"
 	"github.com/xtls/xray-core/features/routing"
@@ -29,15 +31,26 @@ func DispatchStream(ctx context.Context, conn io.Closer, timeouts policy.Timeout
 	}
 	go func() {
 		if err := buf.Copy(reader, in, buf.UpdateActivity(timer)); err != nil {
-			cancel(err)
-			return
+			// The outbound can stop reading the upload while its reply is still live.
+			if !buf.IsWriteError(err) || !errors.Is(err, io.ErrClosedPipe) {
+				cancel(err)
+				return
+			}
 		}
 		timer.SetTimeout(timeouts.DownlinkOnly)
 		in.Close()
 	}()
-	out := &streamResponse{Writer: writer, timer: timer, idle: timeouts.UplinkOnly}
+	out := &streamResponse{Writer: writer, timer: timer, idle: timeouts.UplinkOnly, done: done.New()}
 	err := task.Run(ctx, func() error {
-		return dispatcher.DispatchLink(ctx, dest, &transport.Link{Reader: in, Writer: out})
+		if err := dispatcher.DispatchLink(ctx, dest, &transport.Link{Reader: in, Writer: out}); err != nil {
+			return err
+		}
+		select {
+		case <-out.done.Wait():
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	})
 	if cause := context.Cause(ctx); cause != nil && cause != ctx.Err() {
 		return cause
@@ -49,6 +62,7 @@ type streamResponse struct {
 	buf.Writer
 	timer *signal.ActivityTimer
 	idle  time.Duration
+	done  *done.Instance
 }
 
 func (w *streamResponse) WriteMultiBuffer(batch buf.MultiBuffer) error {
@@ -57,11 +71,15 @@ func (w *streamResponse) WriteMultiBuffer(batch buf.MultiBuffer) error {
 }
 
 func (w *streamResponse) Close() error {
-	w.timer.SetTimeout(w.idle)
+	defer w.done.Close()
+	defer w.timer.SetTimeout(w.idle)
 	return common.Close(w.Writer)
 }
 
-func (w *streamResponse) Interrupt() { common.Interrupt(w.Writer) }
+func (w *streamResponse) Interrupt() {
+	defer w.done.Close()
+	common.Interrupt(w.Writer)
+}
 
 func (w *streamResponse) MuxReplyDestination() (buf.Writer, func(buf.Writer) buf.Writer) {
 	return w, nil

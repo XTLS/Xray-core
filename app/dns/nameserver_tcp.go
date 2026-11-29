@@ -144,23 +144,24 @@ func (s *TCPNameServer) exchange(parent context.Context, request *buf.Buffer) (*
 	stop := context.AfterFunc(parent, cancel)
 	defer stop()
 	x := &tcpDNSExchange{ctx: ctx, cancel: cancel}
-	if err := (&dns.TCPWriter{Writer: &x.request}).WriteMessage(request); err != nil {
-		return nil, err
-	}
 	var err error
 	if s.dispatcher != nil {
-		err = s.dispatcher.DispatchLink(ctx, *s.destination, &transport.Link{Reader: x, Writer: x})
+		// Uplink interruption must leave the reply writer alive.
+		uplink := buf.NewInbox(ctx, 0)
+		if err := (&dns.TCPWriter{Writer: uplink}).WriteMessage(request); err != nil {
+			return nil, err
+		}
+		err = s.dispatcher.DispatchLink(ctx, *s.destination, &transport.Link{Reader: uplink, Writer: x})
 		if err == nil {
 			// An outbound may finish writing after it returns from dispatch.
 			<-ctx.Done()
 		}
 	} else {
-		err = x.exchangeLocal(*s.destination)
+		err = x.exchangeLocal(*s.destination, request)
 	}
 	cancel()
 	x.Lock()
 	defer x.Unlock()
-	x.request.Close()
 	if x.record != nil || x.err != nil {
 		return x.record, x.err
 	}
@@ -175,41 +176,27 @@ func (s *TCPNameServer) exchange(parent context.Context, request *buf.Buffer) (*
 
 type tcpDNSExchange struct {
 	sync.Mutex
-	ctx     context.Context
-	cancel  context.CancelFunc
-	request buf.MultiBufferContainer
-	frame   [2 + buf.Size]byte
-	read    int
-	record  *IPRecord
-	err     error
+	ctx    context.Context
+	cancel context.CancelFunc
+	frame  [2 + buf.Size]byte
+	read   int
+	record *IPRecord
+	err    error
 }
 
-func (x *tcpDNSExchange) exchangeLocal(dest net.Destination) error {
+func (x *tcpDNSExchange) exchangeLocal(dest net.Destination, request *buf.Buffer) error {
 	conn, err := internet.DialSystem(x.ctx, dest, nil)
 	if err != nil {
+		request.Release()
 		return err
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(x.ctx, func() { conn.Close() })
 	defer stop()
-	data, _ := x.request.ReadMultiBuffer()
-	if err := buf.NewWriter(conn).WriteMultiBuffer(data); err != nil {
+	if err := (&dns.TCPWriter{Writer: buf.NewWriter(conn)}).WriteMessage(request); err != nil {
 		return err
 	}
 	return buf.Copy(buf.NewReader(conn), x)
-}
-
-func (x *tcpDNSExchange) ReadMultiBuffer() (buf.MultiBuffer, error) {
-	x.Lock()
-	if x.ctx.Err() == nil && !x.request.IsEmpty() {
-		request, err := x.request.ReadMultiBuffer()
-		x.Unlock()
-		return request, err
-	}
-	x.Unlock()
-	// Keep the request side open until the answer arrives or the route ends.
-	<-x.ctx.Done()
-	return nil, io.EOF
 }
 
 func (x *tcpDNSExchange) WriteMultiBuffer(data buf.MultiBuffer) error {
