@@ -29,8 +29,6 @@ type connEntry struct {
 	output buf.Writer
 }
 
-func (c *connEntry) Interrupt() { c.cancel() }
-
 type Dispatcher struct {
 	sync.Mutex
 	replyMu       sync.Mutex
@@ -135,7 +133,11 @@ func (v *Dispatcher) Dispatch(ctx context.Context, dest net.Destination, payload
 		entry.send(payload)
 	}
 
-	replies := replyWriter(func(packets buf.MultiBuffer) error {
+	replies := replyWriter{cancel: cancel}
+	if v.queuedReplies {
+		replies.drain = &v.replyMu
+	}
+	replies.write = func(packets buf.MultiBuffer) error {
 		v.replyMu.Lock()
 		defer v.replyMu.Unlock()
 		if ctx.Err() != nil {
@@ -152,10 +154,10 @@ func (v *Dispatcher) Dispatch(ctx context.Context, dest net.Destination, payload
 			v.callback(ctx, &udp.Packet{Payload: packet, Source: dest})
 		}
 		return nil
-	})
+	}
 	go func() {
-		defer cancel()
 		if entry.local != nil {
+			defer cancel()
 			_ = buf.Copy(buf.NewPacketReader(entry.local), replies)
 			return
 		}
@@ -163,7 +165,9 @@ func (v *Dispatcher) Dispatch(ctx context.Context, dest net.Destination, payload
 		if !v.queuedReplies {
 			writer = physicalReplyWriter{replies}
 		}
-		_ = v.dispatcher.DispatchLink(ctx, dest, &transport.Link{Reader: entry, Writer: writer})
+		if err := v.dispatcher.DispatchLink(ctx, dest, &transport.Link{Reader: entry, Writer: writer}); err != nil {
+			cancel()
+		}
 	}()
 }
 
@@ -175,9 +179,25 @@ func (c *connEntry) send(packet *buf.Buffer) {
 	}
 }
 
-type replyWriter func(buf.MultiBuffer) error
+type replyWriter struct {
+	write  func(buf.MultiBuffer) error
+	cancel context.CancelFunc
+	drain  *sync.Mutex
+}
 
-func (f replyWriter) WriteMultiBuffer(packets buf.MultiBuffer) error { return f(packets) }
+func (w replyWriter) WriteMultiBuffer(packets buf.MultiBuffer) error { return w.write(packets) }
+
+func (w replyWriter) Close() error {
+	// Finish an active callback before closing the application's packet queue.
+	if w.drain != nil {
+		w.drain.Lock()
+		defer w.drain.Unlock()
+	}
+	w.cancel()
+	return nil
+}
+
+func (w replyWriter) Interrupt() { w.cancel() }
 
 type physicalReplyWriter struct{ replyWriter }
 
