@@ -2,7 +2,6 @@ package xmc
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -256,66 +255,78 @@ func (c *serverConn) login() error {
 		return fmt.Errorf("read encrypt response: %w", err)
 	}
 
-	sharedSecret, err = rsa.DecryptPKCS1v15(rand.Reader, c.rsaPrivateKey, encryptedSharedSecret)
-	if err != nil {
-		return fmt.Errorf("decrypt shared secret: %w", err)
-	}
-	if len(sharedSecret) != 16 {
-		return fmt.Errorf("bad shared secret length: %d", len(sharedSecret))
-	}
-
-	decryptedVerifyToken, err = rsa.DecryptPKCS1v15(rand.Reader, c.rsaPrivateKey, encryptedVerifyToken)
-	if err != nil {
-		return fmt.Errorf("decrypt verify token: %w", err)
-	}
-
-	if len(decryptedVerifyToken) < 4 || !bytes.Equal(verifyToken, decryptedVerifyToken[:4]) {
+	// The order is vanilla's: handleKey runs ServerboundKeyPacket.isChallengeValid
+	// and turns a bad challenge into java.lang.IllegalStateException: Protocol
+	// error before it ever touches the secret key, so a bad challenge closes the
+	// connection unencrypted and a good one fails inside the CFB8 stream. That
+	// difference is drawn by vanilla too and the mask keeps it. The challenge is
+	// the 4 random bytes this server sent moments ago, so an oracle on it
+	// discloses nothing.
+	//
+	// The shared secret is the opposite case: it is the only secret on the wire,
+	// so it is decrypted with the session-key countermeasure and never branched
+	// on. See decryptSharedSecret.
+	decryptedVerifyToken, verifyTokenOK := decryptVerifyToken(c.rsaPrivateKey, encryptedVerifyToken)
+	if !verifyTokenOK || !challengesEqual(verifyToken, decryptedVerifyToken) {
 		return fmt.Errorf("verify token mismatch")
 	}
 
-	c.reader, err = newCryptoReader(c.reader, sharedSecret)
-	if err != nil {
-		return fmt.Errorf("new crypto reader: %w", err)
+	sharedSecret, blockCipher, sharedSecretOK := c.decryptSharedSecret(encryptedSharedSecret)
+	if !sharedSecretOK {
+		return fmt.Errorf("decrypt shared secret")
 	}
 
-	c.writer, err = newCryptoWriter(c.writer, sharedSecret)
-	if err != nil {
-		return fmt.Errorf("new crypto writer: %w", err)
-	}
+	c.reader = newCryptoReaderWithBlock(c.reader, blockCipher, sharedSecret)
+	c.writer = newCryptoWriterWithBlock(c.writer, blockCipher, sharedSecret)
 
+	// From here the connection is encrypted and every rejection is a Login
+	// Disconnect inside it, exactly like the rejections vanilla sends after a
+	// successful challenge. Nothing below branches on padding validity and the
+	// password comparison is constant time. A peer that did not send a valid
+	// secret cannot read this answer at all: it is encrypted under a random key
+	// the peer never saw.
+	var reason string
 	if c.yggdrasil != nil {
 		// Online-mode login: verify the player through the session server
 		// instead of the pre-shared password and the static profile list.
-		if !bytes.Equal(decryptedVerifyToken, verifyToken) {
+		// Vanilla's client sends the bare challenge back, and this reports an
+		// unknown player to the client rather than the API outage a second
+		// session server round trip would guess at.
+		if len(decryptedVerifyToken) != len(verifyToken) {
 			return fmt.Errorf("verify token mismatch")
 		}
 
 		serverID := minecraftServerID(string(serverId), sharedSecret, c.rsaPublicKey)
 		profile, err = c.verifyYggdrasilLogin(string(username), uuid, serverID)
 		if err != nil {
-			reason := `{"translate":"multiplayer.disconnect.unverified_username"}`
+			reason = `{"translate":"multiplayer.disconnect.unverified_username"}`
 			if !errors.Is(err, errYggdrasilNotJoined) {
 				reason = `{"translate":"multiplayer.disconnect.authservers_down"}`
 			}
-			if writeErr := writeDisconnectPacket(c.writer, c.protocol.login.clientboundLoginDisconnect, reason); writeErr != nil {
-				return fmt.Errorf("write yggdrasil disconnect: %w", writeErr)
-			}
-			return fmt.Errorf("verify yggdrasil login: %w", err)
 		}
 	} else {
 		// verify password
-		receivedPassword := decryptedVerifyToken[4:]
+		receivedPassword := decryptedVerifyToken[len(verifyToken):]
 
 		if subtle.ConstantTimeCompare(receivedPassword, []byte(c.password)) != 1 {
-			_ = writeDisconnectPacket(c.writer, c.protocol.login.clientboundLoginDisconnect, `{"translate":"multiplayer.disconnect.authservers_down"}`)
-			return fmt.Errorf("bad password")
+			// A wrong password is reported as an outage, the answer vanilla
+			// gives when the session check that would have authorised the
+			// player fails. Only a peer that already sent the right password can
+			// reach the profile check below, so the whitelist answer is never
+			// visible to a guesser.
+			reason = `{"translate":"multiplayer.disconnect.authservers_down"}`
+		} else if !found {
+			// The password is shared, the profile list is not: only a holder of
+			// the password can ever see this answer.
+			reason = `{"text":"You are not white-listed on this server!"}`
 		}
-		if !found {
-			if err = writeDisconnectPacket(c.writer, c.protocol.login.clientboundLoginDisconnect, `{"text":"You are not white-listed on this server!"}`); err != nil {
-				return fmt.Errorf("write unknown login profile disconnect: %w", err)
-			}
-			return fmt.Errorf("unknown login profile")
+	}
+
+	if reason != "" {
+		if writeErr := writeDisconnectPacket(c.writer, c.protocol.login.clientboundLoginDisconnect, reason); writeErr != nil {
+			return fmt.Errorf("write login disconnect: %w", writeErr)
 		}
+		return fmt.Errorf("authentication rejected")
 	}
 
 	// No Set Compression, which is the same wire as a vanilla server with
