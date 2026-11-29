@@ -13,28 +13,25 @@ import (
 )
 
 type pingClient struct {
-	ctx         context.Context
 	destination string
 	httpClient  *http.Client
 }
 
 func newPingClient(ctx context.Context, dispatcher routing.Dispatcher, destination string, timeout time.Duration, handler string) *pingClient {
 	return &pingClient{
-		ctx:         ctx,
 		destination: destination,
-		httpClient:  newHTTPClient(dispatcher, handler, timeout),
+		httpClient:  newHTTPClient(ctx, dispatcher, handler, timeout),
 	}
 }
 
 func newDirectPingClient(destination string, timeout time.Duration) *pingClient {
 	return &pingClient{
-		ctx:         context.Background(),
 		destination: destination,
 		httpClient:  &http.Client{Timeout: timeout},
 	}
 }
 
-func newHTTPClient(dispatcher routing.Dispatcher, handler string, timeout time.Duration) *http.Client {
+func newHTTPClient(ctxv context.Context, dispatcher routing.Dispatcher, handler string, timeout time.Duration) *http.Client {
 	tr := &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -42,7 +39,7 @@ func newHTTPClient(dispatcher routing.Dispatcher, handler string, timeout time.D
 			if err != nil {
 				return nil, err
 			}
-			return tagged.Dialer(ctx, dispatcher, dest, handler)
+			return tagged.Dialer(ctxv, dispatcher, dest, handler)
 		},
 	}
 	return &http.Client{
@@ -61,7 +58,7 @@ func (s *pingClient) MeasureDelay(httpMethod string) (time.Duration, error) {
 		panic("pingClient not initialized")
 	}
 
-	req, err := http.NewRequestWithContext(s.ctx, httpMethod, s.destination, nil)
+	req, err := http.NewRequest(httpMethod, s.destination, nil)
 	if err != nil {
 		return rttFailed, err
 	}
@@ -72,13 +69,13 @@ func (s *pingClient) MeasureDelay(httpMethod string) (time.Duration, error) {
 	if err != nil {
 		return rttFailed, err
 	}
-	defer resp.Body.Close()
 	if httpMethod == http.MethodGet {
 		_, err = io.Copy(io.Discard, resp.Body)
 		if err != nil {
 			return rttFailed, err
 		}
 	}
+	resp.Body.Close()
 
 	return time.Since(start), nil
 }

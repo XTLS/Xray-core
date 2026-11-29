@@ -15,7 +15,6 @@ import (
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 )
@@ -72,16 +71,6 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
 }
 
 func (o *Outbound) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	return o.process(ctx, link, dialer, nil)
-}
-
-func (o *Outbound) DialNative(ctx context.Context, dialer internet.Dialer, _ *session.Outbound) (net.Conn, error) {
-	var conn net.Conn
-	err := o.process(ctx, nil, dialer, &conn)
-	return conn, err
-}
-
-func (o *Outbound) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, opened *net.Conn) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -98,11 +87,7 @@ func (o *Outbound) process(ctx context.Context, link *transport.Link, dialer int
 	serverDestination.Network = network
 
 	var conn net.Conn
-	retryCtx := context.Background()
-	if opened != nil {
-		retryCtx = ctx
-	}
-	if err := retry.ExponentialBackoffContext(retryCtx, 5, 100).On(func() error {
+	if err := retry.ExponentialBackoff(5, 100).On(func() error {
 		rawConn, err := dialer.Dial(ctx, serverDestination)
 		if err != nil {
 			return err
@@ -112,32 +97,7 @@ func (o *Outbound) process(ctx context.Context, link *transport.Link, dialer int
 	}); err != nil {
 		return errors.New("failed to find an available destination").Base(err)
 	}
-	defer func() {
-		if opened == nil || *opened == nil {
-			conn.Close()
-		}
-	}()
-	var datagram transport.Link
-	if network == net.Network_UDP {
-		udpSession, err := o.udpCodec.NewClientSession()
-		if err != nil {
-			return errors.New("failed to create client udp session").Base(err)
-		}
-		datagram.Reader = &UDPReader{Reader: conn, Session: udpSession}
-		datagram.Writer = &UDPWriter{Writer: conn, Destination: destination, Session: udpSession}
-	}
-
-	sessionPolicy := o.policyManager.ForLevel(0)
-	if opened != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if network == net.Network_UDP {
-			*opened = proxy.NewOutboundDatagram(conn, &datagram, sessionPolicy.Timeouts)
-			return nil
-		}
-		ctx = context.WithoutCancel(ctx)
-	}
+	defer conn.Close()
 
 	var newCtx context.Context
 	var newCancel context.CancelFunc
@@ -145,6 +105,7 @@ func (o *Outbound) process(ctx context.Context, link *transport.Link, dialer int
 		newCtx, newCancel = context.WithCancel(context.Background())
 	}
 
+	sessionPolicy := o.policyManager.ForLevel(0)
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, func() {
 		cancel()
@@ -166,43 +127,41 @@ func (o *Outbound) process(ctx context.Context, link *transport.Link, dialer int
 			return errors.New("failed to generate client salt").Base(err)
 		}
 
-		writer := &tcpRequestWriter{start: func(payload []byte) (buf.Writer, error) {
-			return WriteTCPRequest(conn, o.method, o.pskList, destination, clientSaltSlice, payload)
-		}}
-		openResponse := func() (buf.Reader, error) {
-			return ReadTCPResponse(conn, o.method, o.finalPSK, clientSaltSlice)
-		}
-		if opened != nil {
-			context.AfterFunc(ctx, func() { conn.Close() })
-			codec, err := proxy.OpenCodecLink(ctx, cancel, writer, timer, openResponse)
-			if err != nil {
-				return err
-			}
-			*opened = proxy.NewOutboundStream(conn, codec, nil, timer, sessionPolicy.Timeouts,
-				0, net.Network_TCP, func() error { return writer.WriteMultiBuffer(nil) })
-			return nil
-		}
-
 		requestDone := func() error {
 			defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
-			var initial buf.MultiBuffer
+
+			var initialPayload []byte
+			var firstBuf *buf.Buffer
+			var remainingMB buf.MultiBuffer
 			if timeoutReader, ok := link.Reader.(buf.TimeoutReader); ok {
-				mb, err := timeoutReader.ReadMultiBufferTimeout(0)
-				if err == nil {
-					initial = mb
-				} else {
-					buf.ReleaseMulti(mb)
+				if mb, err := timeoutReader.ReadMultiBufferTimeout(0); err == nil && !mb.IsEmpty() {
+					remainingMB, firstBuf = buf.SplitFirst(mb)
+					initialPayload = firstBuf.Bytes()
 				}
 			}
-			if err := writer.WriteMultiBuffer(initial); err != nil {
-				return err
+
+			bodyWriter, err := WriteTCPRequest(conn, o.method, o.pskList, destination, clientSaltSlice, initialPayload)
+			if firstBuf != nil {
+				firstBuf.Release()
 			}
-			return buf.Copy(link.Reader, writer, buf.UpdateActivity(timer))
+			if err != nil {
+				buf.ReleaseMulti(remainingMB)
+				return errors.New("failed to write request").Base(err)
+			}
+
+			if !remainingMB.IsEmpty() {
+				if err := bodyWriter.WriteMultiBuffer(remainingMB); err != nil {
+					return err
+				}
+			}
+
+			return buf.Copy(link.Reader, bodyWriter, buf.UpdateActivity(timer))
 		}
 
 		responseDone := func() error {
 			defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
-			responseReader, err := openResponse()
+
+			responseReader, err := ReadTCPResponse(conn, o.method, o.finalPSK, clientSaltSlice)
 			if err != nil {
 				return err
 			}
@@ -219,9 +178,21 @@ func (o *Outbound) process(ctx context.Context, link *transport.Link, dialer int
 	}
 
 	if network == net.Network_UDP {
+		session, err := o.udpCodec.NewClientSession()
+		if err != nil {
+			return errors.New("failed to create client udp session").Base(err)
+		}
+
 		requestDone := func() error {
 			defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
-			if err := buf.Copy(link.Reader, datagram.Writer, buf.UpdateActivity(timer)); err != nil {
+
+			writer := &UDPWriter{
+				Writer:      conn,
+				Destination: destination,
+				Session:     session,
+			}
+
+			if err := buf.Copy(link.Reader, writer, buf.UpdateActivity(timer)); err != nil {
 				return errors.New("failed to transport all UDP request").Base(err)
 			}
 			return nil
@@ -229,7 +200,13 @@ func (o *Outbound) process(ctx context.Context, link *transport.Link, dialer int
 
 		responseDone := func() error {
 			defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
-			if err := buf.Copy(datagram.Reader, link.Writer, buf.UpdateActivity(timer)); err != nil {
+
+			reader := &UDPReader{
+				Reader:  conn,
+				Session: session,
+			}
+
+			if err := buf.Copy(reader, link.Writer, buf.UpdateActivity(timer)); err != nil {
 				return errors.New("failed to transport all UDP response").Base(err)
 			}
 			return nil
@@ -244,29 +221,4 @@ func (o *Outbound) process(ctx context.Context, link *transport.Link, dialer int
 	}
 
 	return errors.New("unsupported network: ", network)
-}
-
-// tcpRequestWriter lets the first available buffer share the request header's
-// wire write. Its caller serializes the header and subsequent body writes.
-type tcpRequestWriter struct {
-	start func([]byte) (buf.Writer, error)
-	body  buf.Writer
-}
-
-func (w *tcpRequestWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
-	if w.body == nil {
-		rest, first := buf.SplitFirst(mb)
-		var payload []byte
-		if first != nil {
-			payload = first.Bytes()
-		}
-		body, err := w.start(payload)
-		first.Release()
-		if err != nil {
-			buf.ReleaseMulti(rest)
-			return errors.New("failed to write request").Base(err)
-		}
-		w.body, mb = body, rest
-	}
-	return w.body.WriteMultiBuffer(mb)
 }

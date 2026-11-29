@@ -2,7 +2,6 @@ package routing
 
 import (
 	"context"
-	"errors"
 
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/features"
@@ -24,19 +23,4 @@ type Dispatcher interface {
 // xray:api:stable
 func DispatcherType() interface{} {
 	return (*Dispatcher)(nil)
-}
-
-// ErrNativeDialUnsupported reports that a handler needs its link-based execution.
-// Return it before acquiring a connection or sending any data.
-var ErrNativeDialUnsupported = errors.New("native dial is unsupported for this outbound")
-
-// Dial opens an application connection through a dispatcher with direct dial support.
-// Callers that supply their own endpoints should use DispatchLink.
-func Dial(ctx context.Context, dispatcher Dispatcher, dest net.Destination) (net.Conn, error) {
-	if dialer, ok := dispatcher.(interface {
-		Dial(context.Context, net.Destination) (net.Conn, error)
-	}); ok {
-		return dialer.Dial(ctx, dest)
-	}
-	return nil, ErrNativeDialUnsupported
 }

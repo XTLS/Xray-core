@@ -2,7 +2,6 @@ package inbound
 
 import (
 	"context"
-	"io"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +24,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tcp"
 	"github.com/xtls/xray-core/transport/internet/udp"
+	"github.com/xtls/xray-core/transport/pipe"
 )
 
 type worker interface {
@@ -171,28 +171,20 @@ func (w *tcpWorker) Port() net.Port {
 
 type udpConn struct {
 	lastActivityTime int64 // in seconds
-	mu               sync.Mutex
-	ready            sync.Cond
-	pending          buf.MultiBuffer
+	reader           buf.Reader
+	writer           buf.Writer
 	output           func([]byte) (int, error)
 	remote           net.Addr
 	local            net.Addr
 	done             *done.Instance
 	uplink           stats.Counter
 	downlink         stats.Counter
-	ctx              context.Context
+	inactive         bool
 	cancel           context.CancelFunc
 }
 
-func (c *udpConn) receive(packet *buf.Buffer) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.done.Done() || c.pending.Len() > 16*1024 || packet.IsEmpty() {
-		packet.Release()
-		return
-	}
-	c.pending = append(c.pending, packet)
-	c.ready.Signal()
+func (c *udpConn) setInactive() {
+	c.inactive = true
 }
 
 func (c *udpConn) updateActivity() {
@@ -201,17 +193,10 @@ func (c *udpConn) updateActivity() {
 
 // ReadMultiBuffer implements buf.Reader
 func (c *udpConn) ReadMultiBuffer() (buf.MultiBuffer, error) {
-	c.mu.Lock()
-	for len(c.pending) == 0 && !c.done.Done() {
-		c.ready.Wait()
+	mb, err := c.reader.ReadMultiBuffer()
+	if err != nil {
+		return nil, err
 	}
-	if c.done.Done() {
-		c.mu.Unlock()
-		return nil, io.EOF
-	}
-	mb := c.pending
-	c.pending = nil
-	c.mu.Unlock()
 	c.updateActivity()
 
 	if c.uplink != nil {
@@ -227,9 +212,6 @@ func (c *udpConn) Read(buf []byte) (int, error) {
 
 // Write implements io.Writer.
 func (c *udpConn) Write(buf []byte) (int, error) {
-	if c.done.Done() {
-		return 0, io.ErrClosedPipe
-	}
 	n, err := c.output(buf)
 	if c.downlink != nil {
 		c.downlink.Add(int64(n))
@@ -241,12 +223,11 @@ func (c *udpConn) Write(buf []byte) (int, error) {
 }
 
 func (c *udpConn) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.cancel()
+	if c.cancel != nil {
+		c.cancel()
+	}
 	common.Must(c.done.Close())
-	c.pending = buf.ReleaseMulti(c.pending)
-	c.ready.Broadcast()
+	common.Must(common.Close(c.writer))
 	return nil
 }
 
@@ -304,10 +285,10 @@ func (w *udpWorker) getConnection(id connID) (*udpConn, bool) {
 		return conn, true
 	}
 
-	ctx, cancel := context.WithCancel(w.ctx)
+	pReader, pWriter := pipe.New(pipe.DiscardOverflow(), pipe.WithSizeLimit(16*1024))
 	conn := &udpConn{
-		ctx:    ctx,
-		cancel: cancel,
+		reader: pReader,
+		writer: pWriter,
 		output: func(b []byte) (int, error) {
 			return w.hub.WriteTo(b, id.src)
 		},
@@ -323,7 +304,6 @@ func (w *udpWorker) getConnection(id connID) (*udpConn, bool) {
 		uplink:   w.uplinkCounter,
 		downlink: w.downlinkCounter,
 	}
-	conn.ready.L = &conn.mu
 	w.activeConn[id] = conn
 
 	conn.updateActivity()
@@ -339,14 +319,17 @@ func (w *udpWorker) callback(b *buf.Buffer, source net.Destination, originalDest
 	}
 	conn, existing := w.getConnection(id)
 
-	conn.receive(b)
+	// payload will be discarded in pipe is full.
+	conn.writer.WriteMultiBuffer(buf.MultiBuffer{b})
 
 	if !existing {
 		common.Must(w.checker.Start())
 
 		go func() {
+			ctx, cancel := context.WithCancel(w.ctx)
+			conn.cancel = cancel
 			sid := session.NewID()
-			ctx := c.ContextWithID(conn.ctx, sid)
+			ctx = c.ContextWithID(ctx, sid)
 
 			outbounds := []*session.Outbound{{}}
 			if originalDest.IsValid() {
@@ -375,16 +358,18 @@ func (w *udpWorker) callback(b *buf.Buffer, source net.Destination, originalDest
 				errors.LogInfoInner(ctx, err, "connection ends")
 			}
 			conn.Close()
-			w.removeConn(id, conn)
+			// conn not removed by checker TODO may be lock worker here is better
+			if !conn.inactive {
+				conn.setInactive()
+				w.removeConn(id)
+			}
 		}()
 	}
 }
 
-func (w *udpWorker) removeConn(id connID, expected *udpConn) {
+func (w *udpWorker) removeConn(id connID) {
 	w.Lock()
-	if w.activeConn[id] == expected {
-		delete(w.activeConn, id)
-	}
+	delete(w.activeConn, id)
 	w.Unlock()
 }
 
@@ -406,7 +391,10 @@ func (w *udpWorker) clean() error {
 
 	for addr, conn := range w.activeConn {
 		if nowSec-atomic.LoadInt64(&conn.lastActivityTime) > 2*60 {
-			delete(w.activeConn, addr)
+			if !conn.inactive {
+				conn.setInactive()
+				delete(w.activeConn, addr)
+			}
 			conn.Close()
 		}
 	}

@@ -18,7 +18,6 @@ import (
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/hysteria"
@@ -52,77 +51,22 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	}, nil
 }
 
-func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer, ob *session.Outbound) (net.Conn, error) {
-	conn, err := c.open(ctx, ob, dialer)
-	if err != nil {
-		return nil, err
-	}
-
-	timeouts := c.policyManager.ForLevel(0).Timeouts
-	if ob.Target.Network == net.Network_UDP {
-		packet, err := hysteriaUDPLink(conn, ob.Target)
-		if err != nil {
-			conn.Close()
-			return nil, err
-		}
-		return proxy.NewOutboundDatagram(conn, packet, timeouts), nil
-	}
-	setup, cancel := context.WithTimeout(ctx, timeouts.ConnectionIdle)
-	defer cancel()
-	stop := context.AfterFunc(setup, func() { conn.Close() })
-	err = WriteTCPRequest(conn, ob.Target.NetAddr())
-	if err == nil {
-		err = expectTCPResponse(conn)
-	}
-	stopped := stop()
-	if setupErr := setup.Err(); setupErr != nil {
-		if stopped {
-			conn.Close()
-		}
-		return nil, setupErr
-	}
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-	return proxy.WithOutboundPolicy(conn, timeouts), nil
-}
-
-func (c *Client) open(ctx context.Context, ob *session.Outbound, dialer internet.Dialer) (stat.Connection, error) {
+func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+	outbounds := session.OutboundsFromContext(ctx)
+	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
-		return nil, errors.New("target not specified")
+		return errors.New("target not specified")
 	}
 	ob.Name = "hysteria"
 	ob.CanSpliceCopy = 3
 	target := ob.Target
+
 	conn, err := dialer.Dial(hysteria.ContextWithDatagram(ctx, target.Network == net.Network_UDP), c.server.Destination)
 	if err != nil {
-		return nil, errors.New("failed to find an available destination").Base(err)
-	}
-	errors.LogInfo(ctx, "tunneling request to ", target, " via ", target.Network, ":", c.server.Destination.NetAddr())
-	return conn, nil
-}
-
-func expectTCPResponse(conn io.Reader) error {
-	ok, msg, err := ReadTCPResponse(conn)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return errors.New(msg)
-	}
-	return nil
-}
-
-func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
-	conn, err := c.open(ctx, ob, dialer)
-	if err != nil {
-		return err
+		return errors.New("failed to find an available destination").Base(err)
 	}
 	defer conn.Close()
-	target := ob.Target
+	errors.LogInfo(ctx, "tunneling request to ", target, " via ", target.Network, ":", c.server.Destination.NetAddr())
 
 	var newCtx context.Context
 	var newCancel context.CancelFunc
@@ -159,8 +103,12 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 
 		responseDone := func() error {
 			defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
-			if err := expectTCPResponse(conn); err != nil {
+			ok, msg, err := ReadTCPResponse(conn)
+			if err != nil {
 				return err
+			}
+			if !ok {
+				return errors.New(msg)
 			}
 			return buf.Copy(buf.NewReader(conn), link.Writer, buf.UpdateActivity(timer))
 		}
@@ -174,24 +122,39 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	}
 
 	if target.Network == net.Network_UDP {
-		packet, err := hysteriaUDPLink(conn, target)
-		if err != nil {
-			return err
+		iConn := stat.TryUnwrapStatsConn(conn)
+		_, ok := iConn.(*hysteria.InterConn)
+		if !ok {
+			return errors.New("udp requires hysteria udp transport")
 		}
 
 		requestDone := func() error {
 			defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
-			if err := buf.Copy(link.Reader, packet.Writer, buf.UpdateActivity(timer)); err != nil {
+
+			writer := &UDPWriter{
+				writer: conn,
+				addr:   target.NetAddr(),
+			}
+
+			if err := buf.Copy(link.Reader, writer, buf.UpdateActivity(timer)); err != nil {
 				return errors.New("failed to transport all UDP request").Base(err)
 			}
+
 			return nil
 		}
 
 		responseDone := func() error {
 			defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
-			if err := buf.Copy(packet.Reader, link.Writer, buf.UpdateActivity(timer)); err != nil {
+
+			reader := &UDPReader{
+				reader: conn,
+				df:     &Defragger{},
+			}
+
+			if err := buf.Copy(reader, link.Writer, buf.UpdateActivity(timer)); err != nil {
 				return errors.New("failed to transport all UDP response").Base(err)
 			}
+
 			return nil
 		}
 
@@ -204,16 +167,6 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	}
 
 	return nil
-}
-
-func hysteriaUDPLink(conn stat.Connection, target net.Destination) (*transport.Link, error) {
-	if _, ok := stat.TryUnwrapStatsConn(conn).(*hysteria.InterConn); !ok {
-		return nil, errors.New("udp requires hysteria udp transport")
-	}
-	return &transport.Link{
-		Reader: &UDPReader{reader: conn, df: &Defragger{}},
-		Writer: &UDPWriter{writer: conn, addr: target.NetAddr()},
-	}, nil
 }
 
 func init() {

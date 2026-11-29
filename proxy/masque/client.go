@@ -17,9 +17,10 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
+	"github.com/xtls/xray-core/common/signal"
+	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/wireguard"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
@@ -42,7 +43,7 @@ type Client struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	opening   chan struct{}
+	mu        sync.Mutex
 	xmux      *splithttp.XmuxManager
 	dialCtx   context.Context
 	dialer    internet.Dialer
@@ -90,7 +91,6 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 		server:        server,
 		policyManager: p,
 		remoteDNS:     remoteDNS,
-		opening:       make(chan struct{}, 1),
 		tunnels:       make(map[*tunnel]struct{}),
 	}
 	xmuxConfig := transportConfig.Xmux
@@ -100,61 +100,6 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	c.xmux = splithttp.NewXmuxManager(*xmuxConfig, c.newXmuxConn)
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	return c, nil
-}
-
-// DialNative opens the application socket directly in the authenticated CONNECT-IP tunnel.
-func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer, ob *session.Outbound) (net.Conn, error) {
-	ob.Name = "masque"
-	ob.CanSpliceCopy = 3
-
-	type result struct {
-		conn net.Conn
-		err  error
-	}
-	ready := make(chan result)
-	// The pool can finish opening its tunnel after the acquiring caller leaves.
-	go func() {
-		conn, err := c.openNative(ctx, dialer, ob.Target)
-		select {
-		case ready <- result{conn, err}:
-		case <-ctx.Done():
-			common.Close(conn)
-		}
-	}()
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case r := <-ready:
-		if err := ctx.Err(); err != nil {
-			common.Close(r.conn)
-			return nil, err
-		}
-		return r.conn, r.err
-	}
-}
-
-func (c *Client) openNative(ctx context.Context, dialer internet.Dialer, target net.Destination) (net.Conn, error) {
-	lease, tunnel, err := c.getTunnel(ctx, dialer)
-	if err != nil {
-		return nil, errors.New("failed to establish CONNECT-IP tunnel").Base(err)
-	}
-	timeouts := c.policyManager.ForLevel(0).Timeouts
-	conn, err := tunnel.tnet.DialDestination(ctx, target, timeouts.Handshake)
-	if err != nil {
-		lease.DoneRunning()
-		return nil, err
-	}
-	return proxy.WithOutboundPolicy(&leasedConn{Conn: conn, lease: lease}, timeouts), nil
-}
-
-type leasedConn struct {
-	net.Conn
-	lease *splithttp.XmuxClient
-}
-
-func (c *leasedConn) Close() error {
-	defer c.lease.DoneRunning()
-	return c.Conn.Close()
 }
 
 func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
@@ -172,18 +117,84 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	}
 	defer xmuxClient.DoneRunning()
 
-	return t.tnet.ProcessLink(ctx, link, ob.Target, c.policyManager.ForLevel(0).Timeouts)
+	var newCtx context.Context
+	var newCancel context.CancelFunc
+	if session.TimeoutOnlyFromContext(ctx) {
+		newCtx, newCancel = context.WithCancel(context.Background())
+	}
+
+	sessionPolicy := c.policyManager.ForLevel(0)
+	ctx, cancel := context.WithCancel(ctx)
+	timer := signal.CancelAfterInactivity(ctx, func() {
+		cancel()
+		if newCancel != nil {
+			newCancel()
+		}
+	}, sessionPolicy.Timeouts.ConnectionIdle)
+
+	if newCtx != nil {
+		ctx = newCtx
+	}
+
+	var reader buf.Reader
+	var writer buf.Writer
+
+	switch ob.Target.Network {
+	case net.Network_TCP:
+		var conn net.Conn
+		var err error
+		if sessionPolicy.Timeouts.Handshake != 0 {
+			timeoutCtx, timeoutCancel := context.WithTimeout(ctx, sessionPolicy.Timeouts.Handshake)
+			conn, err = t.tnet.DialContext(timeoutCtx, "tcp", ob.Target.NetAddr())
+			timeoutCancel()
+		} else {
+			conn, err = t.tnet.Dial("tcp", ob.Target.NetAddr())
+		}
+		if err != nil {
+			return errors.New("failed to create TCP connection").Base(err)
+		}
+		defer conn.Close()
+		reader = buf.NewReader(conn)
+		writer = buf.NewWriter(conn)
+	case net.Network_UDP:
+		conn, err := t.tnet.Dial("udp", ob.Target.NetAddr())
+		if err != nil {
+			return errors.New("failed to create UDP connection").Base(err)
+		}
+		defer conn.Close()
+		uc := &wireguard.UDPConnClient{
+			PacketConn: conn.(*net.PacketConnWrapper).PacketConn,
+			Dest:       conn.RemoteAddr().(*net.UDPAddr),
+		}
+		reader = uc
+		writer = uc
+	default:
+		panic(ob.Target.Network)
+	}
+
+	requestFunc := func() error {
+		defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
+		return buf.Copy(link.Reader, writer, buf.UpdateActivity(timer))
+	}
+
+	responseFunc := func() error {
+		defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
+		return buf.Copy(reader, link.Writer, buf.UpdateActivity(timer))
+	}
+
+	responseDonePost := task.OnSuccess(responseFunc, task.Close(link.Writer))
+	if err := task.Run(ctx, requestFunc, responseDonePost); err != nil {
+		common.Interrupt(link.Reader)
+		common.Interrupt(link.Writer)
+		return errors.New("connection ends").Base(err)
+	}
+
+	return nil
 }
 
 func (c *Client) getTunnel(ctx context.Context, dialer internet.Dialer) (*splithttp.XmuxClient, *tunnel, error) {
-	select {
-	case c.opening <- struct{}{}:
-		defer func() { <-c.opening }()
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
-	case <-c.ctx.Done():
-		return nil, nil, errors.New("closed")
-	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.ctx.Err() != nil {
 		return nil, nil, errors.New("closed")
 	}
@@ -208,9 +219,6 @@ func (c *Client) getTunnel(ctx context.Context, dialer internet.Dialer) (*splith
 	t := xmuxClient.XmuxConn.(*tunnel)
 	if c.ctx.Err() != nil {
 		return nil, nil, errors.New("closed")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
 	}
 	xmuxClient.AddRunning()
 	return xmuxClient, t, nil

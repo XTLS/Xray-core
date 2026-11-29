@@ -196,15 +196,33 @@ func (s *Server) processTCP(ctx context.Context, conn stat.Connection, dispatche
 
 func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {
 	udpServer := udp.NewDispatcher(dispatcher, func(ctx context.Context, packet *udp_proto.Packet) {
+		payload := packet.Payload
+		errors.LogDebug(ctx, "writing back UDP response with ", payload.Len(), " bytes")
+
 		request := protocol.RequestHeaderFromContext(ctx)
 		if request == nil {
-			packet.Payload.Release()
+			payload.Release()
 			return
 		}
-		writer := UDPWriter{Writer: conn, Request: request}
-		if err := writer.WriteMultiBuffer(buf.MultiBuffer{packet.Payload}); err != nil {
-			errors.LogWarningInner(ctx, err, "failed to write UDP response")
+
+		if payload.UDP != nil {
+			request = &protocol.RequestHeader{
+				User:    request.User,
+				Address: payload.UDP.Address,
+				Port:    payload.UDP.Port,
+			}
 		}
+
+		udpMessage, err := EncodeUDPPacket(request, payload.Bytes())
+		payload.Release()
+
+		if err != nil {
+			errors.LogWarningInner(ctx, err, "failed to write UDP response")
+			return
+		}
+
+		conn.Write(udpMessage.Bytes())
+		udpMessage.Release()
 	})
 	defer udpServer.RemoveRay()
 

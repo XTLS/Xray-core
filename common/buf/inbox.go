@@ -35,7 +35,7 @@ func NewInbox(ctx context.Context, limit int32) *Inbox {
 func (q *Inbox) WriteMultiBuffer(data MultiBuffer) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if size := int64(data.Len()); q.err == nil && q.ctx.Err() == nil && size != 0 {
+	if size := int64(data.Len()); size != 0 {
 		if !q.counted {
 			q.attempts += size
 		} else if q.counter != nil {

@@ -6,7 +6,6 @@ import (
 	proxyman "github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/routing"
@@ -21,30 +20,11 @@ type Loopback struct {
 }
 
 func (l *Loopback) Process(ctx context.Context, link *transport.Link, _ internet.Dialer) error {
-	ctx, destination, err := l.route(ctx)
-	if err != nil {
-		return err
-	}
-	if err := l.dispatcherInstance.DispatchLink(ctx, destination, link); err != nil {
-		return errors.New(ctx, "failed to process loopback connection").Base(err)
-	}
-	return nil
-}
-
-func (l *Loopback) DialNative(ctx context.Context, _ internet.Dialer, _ *session.Outbound) (net.Conn, error) {
-	ctx, destination, err := l.route(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return routing.Dial(ctx, l.dispatcherInstance, destination)
-}
-
-func (l *Loopback) route(ctx context.Context) (context.Context, net.Destination, error) {
 	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 || !outbounds[len(outbounds)-1].Target.IsValid() {
-		return ctx, net.Destination{}, errors.New("target not specified.")
-	}
 	ob := outbounds[len(outbounds)-1]
+	if !ob.Target.IsValid() {
+		return errors.New("target not specified.")
+	}
 	ob.Name = "loopback"
 	destination := ob.Target
 
@@ -63,7 +43,11 @@ func (l *Loopback) route(ctx context.Context) (context.Context, net.Destination,
 	inbound.Tag = l.inboundTag
 	ctx = session.ContextWithInbound(ctx, inbound)
 
-	return ctx, destination, nil
+	err := l.dispatcherInstance.DispatchLink(ctx, destination, link)
+	if err != nil {
+		return errors.New(ctx, "failed to process loopback connection").Base(err)
+	}
+	return nil
 }
 
 func (l *Loopback) init(config *Config, dispatcherInstance routing.Dispatcher) error {

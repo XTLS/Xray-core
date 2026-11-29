@@ -103,20 +103,6 @@ func (s *TCPNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- er
 		return
 	}
 
-	s.cacheController.exchangeStreamRequests(ctx, "dns", reqs, noResponseErrCh, func(queryCtx context.Context, req *dnsRequest) (*IPRecord, error) {
-		var rec *IPRecord
-		b, err := dns.PackMessage(req.msg)
-		if err == nil {
-			rec, err = s.exchange(queryCtx, b)
-		}
-		if err != nil {
-			errors.LogErrorInner(ctx, err, "DNS over TCP exchange failed")
-		}
-		return rec, err
-	})
-}
-
-func (c *CacheController) exchangeStreamRequests(ctx context.Context, protocol string, reqs []*dnsRequest, responseErrors chan<- error, exchange func(context.Context, *dnsRequest) (*IPRecord, error)) {
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		deadline = time.Now().Add(5 * time.Second)
@@ -124,16 +110,24 @@ func (c *CacheController) exchangeStreamRequests(ctx context.Context, protocol s
 	for _, req := range reqs {
 		go func() {
 			queryCtx := session.ContextWithContent(ctx, &session.Content{
-				Protocol:       protocol,
+				Protocol:       "dns",
 				SkipDNSResolve: true,
 			})
 			queryCtx, cancel := context.WithDeadline(queryCtx, deadline)
 			defer cancel()
-			rec, err := exchange(queryCtx, req)
+
+			var rec *IPRecord
+			request, err := dns.PackMessage(req.msg)
 			if err == nil {
-				c.updateRecord(req, rec)
-			} else if responseErrors != nil {
-				responseErrors <- err
+				rec, err = s.exchange(queryCtx, request)
+			}
+			if err == nil {
+				s.cacheController.updateRecord(req, rec)
+				return
+			}
+			errors.LogErrorInner(ctx, err, "DNS over TCP exchange failed")
+			if noResponseErrCh != nil {
+				noResponseErrCh <- err
 			}
 		}()
 	}
@@ -156,6 +150,10 @@ func (s *TCPNameServer) exchange(parent context.Context, request *buf.Buffer) (*
 	var err error
 	if s.dispatcher != nil {
 		err = s.dispatcher.DispatchLink(ctx, *s.destination, &transport.Link{Reader: x, Writer: x})
+		if err == nil {
+			// An outbound may finish writing after it returns from dispatch.
+			<-ctx.Done()
+		}
 	} else {
 		err = x.exchangeLocal(*s.destination)
 	}

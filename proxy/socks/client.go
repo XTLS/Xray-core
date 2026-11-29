@@ -2,7 +2,6 @@ package socks
 
 import (
 	"context"
-	"io"
 	"time"
 
 	"github.com/xtls/xray-core/common"
@@ -16,7 +15,6 @@ import (
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -47,122 +45,77 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	return c, nil
 }
 
-// DialNative opens the SOCKS connection and transfers ownership to the caller.
-func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer, ob *session.Outbound) (net.Conn, error) {
-	conn, request, udpRequest, p, err := c.open(ctx, dialer, ob)
-	if err != nil {
-		return nil, err
-	}
-	if udpRequest == nil {
-		return proxy.WithOutboundPolicy(conn, p.Timeouts), nil
-	}
-
-	packet, codec, err := openUDP(ctx, dialer, request, udpRequest)
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-	association := proxy.NewOutboundDatagram(&udpAssociation{Conn: packet, control: conn}, codec, p.Timeouts)
-	go func() {
-		// SOCKS keeps the UDP association open for the life of the control connection.
-		_, _ = io.Copy(io.Discard, conn)
-		_ = association.Close()
-	}()
-	return association, nil
-}
-
-type udpAssociation struct {
-	net.Conn
-	control net.Conn
-}
-
-func (c *udpAssociation) Close() error {
-	return common.ChainedClosable{c.Conn, c.control}.Close()
-}
-
-func openUDP(ctx context.Context, dialer internet.Dialer, request, relay *protocol.RequestHeader) (net.Conn, *transport.Link, error) {
-	conn, err := dialer.Dial(ctx, relay.Destination())
-	if err != nil {
-		return nil, nil, errors.New("failed to create UDP connection").Base(err)
-	}
-	return conn, &transport.Link{
-		Reader: &UDPReader{Reader: conn},
-		Writer: &UDPWriter{Writer: conn, Request: request},
-	}, nil
-}
-
-func (c *Client) open(ctx context.Context, dialer internet.Dialer, ob *session.Outbound) (stat.Connection, *protocol.RequestHeader, *protocol.RequestHeader, policy.Session, error) {
-	var p policy.Session
-	destination := ob.Target
-	if !destination.IsValid() {
-		return nil, nil, nil, p, errors.New("target not specified.")
+// Process implements proxy.Outbound.Process.
+func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+	outbounds := session.OutboundsFromContext(ctx)
+	ob := outbounds[len(outbounds)-1]
+	if !ob.Target.IsValid() {
+		return errors.New("target not specified.")
 	}
 	ob.Name = "socks"
 	ob.CanSpliceCopy = 2
+	// Destination of the inner request.
+	destination := ob.Target
 
-	dest := c.server.Destination
+	// Outbound server.
+	server := c.server
+	dest := server.Destination
+	// Connection to the outbound server.
 	var conn stat.Connection
-	if err := retry.ExponentialBackoffContext(ctx, 5, 100).On(func() error {
-		var err error
-		conn, err = dialer.Dial(ctx, dest)
-		return err
+
+	if err := retry.ExponentialBackoff(5, 100).On(func() error {
+		rawConn, err := dialer.Dial(ctx, dest)
+		if err != nil {
+			return err
+		}
+		conn = rawConn
+
+		return nil
 	}); err != nil {
-		return nil, nil, nil, p, errors.New("failed to find an available destination").Base(err)
+		return errors.New("failed to find an available destination").Base(err)
 	}
-	if conn == nil {
-		return nil, nil, nil, p, ctx.Err()
-	}
+
+	defer func() {
+		if err := conn.Close(); err != nil {
+			errors.LogInfoInner(ctx, err, "failed to closed connection")
+		}
+	}()
+
+	p := c.policyManager.ForLevel(0)
 
 	request := &protocol.RequestHeader{
 		Version: socks5Version,
 		Command: protocol.RequestCommandTCP,
 		Address: destination.Address,
 		Port:    destination.Port,
-		User:    c.server.User,
 	}
+
 	if destination.Network == net.Network_UDP {
 		request.Command = protocol.RequestCommandUDP
 	}
-	var level uint32
-	if request.User != nil {
-		level = request.User.Level
-	}
-	p = c.policyManager.ForLevel(level)
 
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	user := server.User
+	if user != nil {
+		request.User = user
+		p = c.policyManager.ForLevel(user.Level)
+	}
+
 	if err := conn.SetDeadline(time.Now().Add(p.Timeouts.Handshake)); err != nil {
 		errors.LogInfoInner(ctx, err, "failed to set deadline for handshake")
 	}
 	udpRequest, err := ClientHandshake(request, conn, conn)
-	if !stop() {
-		return nil, nil, nil, p, ctx.Err()
-	}
 	if err != nil {
-		conn.Close()
-		return nil, nil, nil, p, errors.New("failed to establish connection to server").Base(err)
+		return errors.New("failed to establish connection to server").Base(err)
 	}
-	if udpRequest != nil && (udpRequest.Address == net.AnyIP || udpRequest.Address == net.AnyIPv6) {
-		udpRequest.Address = dest.Address
+	if udpRequest != nil {
+		if udpRequest.Address == net.AnyIP || udpRequest.Address == net.AnyIPv6 {
+			udpRequest.Address = dest.Address
+		}
 	}
+
 	if err := conn.SetDeadline(time.Time{}); err != nil {
 		errors.LogInfoInner(ctx, err, "failed to clear deadline after handshake")
 	}
-	return conn, request, udpRequest, p, nil
-}
-
-// Process implements proxy.Outbound.Process.
-func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
-	conn, request, udpRequest, p, err := c.open(ctx, dialer, ob)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := conn.Close(); err != nil {
-			errors.LogInfoInner(ctx, err, "failed to closed connection")
-		}
-	}()
 
 	var newCtx context.Context
 	var newCancel context.CancelFunc
@@ -191,19 +144,21 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 			return buf.Copy(buf.NewReader(conn), link.Writer, buf.UpdateActivity(timer))
 		}
 	} else if request.Command == protocol.RequestCommandUDP {
-		udpConn, codec, err := openUDP(ctx, dialer, request, udpRequest)
+		udpConn, err := dialer.Dial(ctx, udpRequest.Destination())
 		if err != nil {
-			return err
+			return errors.New("failed to create UDP connection").Base(err)
 		}
 		defer udpConn.Close()
 		requestFunc = func() error {
 			defer timer.SetTimeout(p.Timeouts.DownlinkOnly)
-			return buf.Copy(link.Reader, codec.Writer, buf.UpdateActivity(timer))
+			writer := &UDPWriter{Writer: udpConn, Request: request}
+			return buf.Copy(link.Reader, writer, buf.UpdateActivity(timer))
 		}
 		responseFunc = func() error {
 			ob.CanSpliceCopy = 1
 			defer timer.SetTimeout(p.Timeouts.UplinkOnly)
-			return buf.Copy(codec.Reader, link.Writer, buf.UpdateActivity(timer))
+			reader := &UDPReader{Reader: udpConn}
+			return buf.Copy(reader, link.Writer, buf.UpdateActivity(timer))
 		}
 	}
 

@@ -15,7 +15,6 @@ import (
 	"github.com/xtls/xray-core/common/task"
 	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -47,18 +46,6 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 
 // Process implements OutboundHandler.Process().
 func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	return c.process(ctx, link, dialer, nil)
-}
-
-func (c *Client) DialNative(ctx context.Context, dialer internet.Dialer, _ *session.Outbound) (net.Conn, error) {
-	var conn net.Conn
-	err := c.process(ctx, nil, dialer, &conn)
-	return conn, err
-}
-
-const firstPayloadTimeout = 100 * time.Millisecond
-
-func (c *Client) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, open *net.Conn) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -72,7 +59,7 @@ func (c *Client) process(ctx context.Context, link *transport.Link, dialer inter
 	server := c.server
 	var conn stat.Connection
 
-	err := retry.ExponentialBackoffContext(ctx, 5, 100).On(func() error {
+	err := retry.ExponentialBackoff(5, 100).On(func() error {
 		rawConn, err := dialer.Dial(ctx, server.Destination)
 		if err != nil {
 			return err
@@ -86,51 +73,12 @@ func (c *Client) process(ctx context.Context, link *transport.Link, dialer inter
 	}
 	errors.LogInfo(ctx, "tunneling request to ", destination, " via ", server.Destination.NetAddr())
 
-	defer func() {
-		if open == nil || *open == nil {
-			conn.Close()
-		}
-	}()
+	defer conn.Close()
 
 	user := server.User
 	account, ok := user.Account.(*MemoryAccount)
 	if !ok {
 		return errors.New("user account is not valid")
-	}
-
-	sessionPolicy := c.policyManager.ForLevel(user.Level)
-	bufferWriter := buf.NewBufferedWriter(buf.NewWriter(conn))
-
-	connWriter := &ConnWriter{
-		Writer:  bufferWriter,
-		Target:  destination,
-		Account: account,
-	}
-
-	if open != nil && network == net.Network_UDP {
-		common.Must(bufferWriter.SetBuffered(false))
-		codec := &transport.Link{
-			Reader: &PacketReader{Reader: conn},
-			Writer: &PacketWriter{Writer: connWriter, Target: destination},
-		}
-		*open = proxy.NewOutboundDatagram(conn, codec, sessionPolicy.Timeouts)
-		return nil
-	}
-
-	if open != nil {
-		timer := signal.CancelAfterInactivity(context.Background(), func() { conn.Close() }, sessionPolicy.Timeouts.ConnectionIdle)
-		sendHeader := func() error {
-			_, err := connWriter.Write(nil)
-			return err
-		}
-		decoded, err := proxy.OpenCodecLink(context.Background(), func() {}, connWriter, timer,
-			func() (buf.Reader, error) { return buf.NewReader(conn), nil })
-		if err != nil {
-			return err
-		}
-		*open = proxy.NewOutboundStream(conn, decoded,
-			bufferWriter, timer, sessionPolicy.Timeouts, firstPayloadTimeout, net.Network_TCP, sendHeader)
-		return nil
 	}
 
 	var newCtx context.Context
@@ -139,6 +87,7 @@ func (c *Client) process(ctx context.Context, link *transport.Link, dialer inter
 		newCtx, newCancel = context.WithCancel(context.Background())
 	}
 
+	sessionPolicy := c.policyManager.ForLevel(user.Level)
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, func() {
 		cancel()
@@ -150,6 +99,14 @@ func (c *Client) process(ctx context.Context, link *transport.Link, dialer inter
 	postRequest := func() error {
 		defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
 
+		bufferWriter := buf.NewBufferedWriter(buf.NewWriter(conn))
+
+		connWriter := &ConnWriter{
+			Writer:  bufferWriter,
+			Target:  destination,
+			Account: account,
+		}
+
 		var bodyWriter buf.Writer
 		if destination.Network == net.Network_UDP {
 			bodyWriter = &PacketWriter{Writer: connWriter, Target: destination}
@@ -158,7 +115,7 @@ func (c *Client) process(ctx context.Context, link *transport.Link, dialer inter
 		}
 
 		// write some request payload to buffer
-		if err = buf.CopyOnceTimeout(link.Reader, bodyWriter, firstPayloadTimeout); err != nil && err != buf.ErrNotTimeoutReader && err != buf.ErrReadTimeout {
+		if err = buf.CopyOnceTimeout(link.Reader, bodyWriter, time.Millisecond*100); err != nil && err != buf.ErrNotTimeoutReader && err != buf.ErrReadTimeout {
 			return errors.New("failed to write A request payload").Base(err)
 		}
 

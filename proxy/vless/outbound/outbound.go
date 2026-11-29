@@ -125,7 +125,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		handler.closeReverse = reverse.StartIntranet(rvsCtx,
 			v.GetFeature(routing.DispatcherType()).(routing.Dispatcher).DispatchLink,
 			func(ctx context.Context) (context.Context, *transport.Link, error) {
-				return handler.process(ctx, nil, dialer, protocol.RequestCommandRvs, nil)
+				return handler.process(ctx, nil, dialer, protocol.RequestCommandRvs)
 			})
 	}
 
@@ -136,7 +136,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		}
 		handler.multiplex = multiplex.NewClient(handler.ctx, muxConfig, network,
 			func(ctx context.Context) (context.Context, *transport.Link, error) {
-				return handler.process(ctx, nil, dialer, protocol.RequestCommandMux, nil)
+				return handler.process(ctx, nil, dialer, protocol.RequestCommandMux)
 			})
 	}
 
@@ -157,24 +157,16 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	if handled, err := h.multiplex.Dispatch(ctx, link); handled {
 		return err
 	}
-	_, _, err := h.process(ctx, link, dialer, 0, nil)
+	_, _, err := h.process(ctx, link, dialer, 0)
 	return err
 }
 
-func (h *Handler) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, command protocol.RequestCommand, open *net.Conn) (nativeCtx context.Context, nativeLink *transport.Link, err error) {
+func (h *Handler) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, command protocol.RequestCommand) (nativeCtx context.Context, nativeLink *transport.Link, err error) {
 	native := command != 0
-	if native && open == nil {
+	if native {
 		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: h.server.Destination}})
 	}
-	setup := ctx
-	if open != nil {
-		ctx = context.WithoutCancel(ctx)
-	}
 	ctx, cancel := context.WithCancel(ctx)
-	if open != nil {
-		stop := context.AfterFunc(setup, cancel)
-		defer stop()
-	}
 	var rawConn stat.Connection
 	var timer *signal.ActivityTimer
 	defer func() {
@@ -201,10 +193,8 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 
 	account := rec.User.Account.(*vless.MemoryAccount)
 
-	if ob.Target.Network == net.Network_UDP && ob.Target.Port == 443 && account.Flow == vless.XRV {
-		if link != nil {
-			proxy.DropUDP(ctx, link.Reader)
-		}
+	if !native && ob.Target.Network == net.Network_UDP && ob.Target.Port == 443 && account.Flow == vless.XRV {
+		proxy.DropUDP(ctx, link.Reader)
 		return nil, nil, errors.New("XTLS rejected UDP/443 traffic")
 	}
 
@@ -249,7 +239,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	}
 
 	if conn == nil {
-		if err := retry.ExponentialBackoffContext(setup, 5, 200).On(func() error {
+		if err := retry.ExponentialBackoff(5, 200).On(func() error {
 			var err error
 			conn, err = dialer.Dial(ctx, rec.Destination)
 			if err != nil {
@@ -286,8 +276,6 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 		if target.Network == net.Network_UDP {
 			request.Command = protocol.RequestCommandUDP
 		}
-	}
-	if !native || open != nil {
 		request.Address, request.Port = target.Address, target.Port
 	}
 
@@ -397,9 +385,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	}
 
 	if native {
-		if open == nil {
-			bufferWriter.SetFlushNext()
-		}
+		bufferWriter.SetFlushNext()
 		if request.Command == protocol.RequestCommandRvs {
 			timer.Update()
 			if requestAddons.Flow == vless.XRV {
@@ -411,19 +397,9 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 				return nil, nil, err
 			}
 		}
-		directLink, openErr := proxy.OpenCodecLink(ctx, cancel, serverWriter, timer, openResponse)
+		directLink, openErr := multiplex.OpenLink(ctx, cancel, serverWriter, timer, openResponse)
 		if openErr != nil {
 			return nil, nil, openErr
-		}
-		if open != nil {
-			var emptyFirst func() error
-			if requestAddons.Flow == vless.XRV {
-				emptyFirst = func() error {
-					return serverWriter.WriteMultiBuffer(buf.MultiBuffer{nil})
-				}
-			}
-			*open = proxy.NewOutboundStream(iConn, directLink, bufferWriter, timer,
-				sessionPolicy.Timeouts, 500*time.Millisecond, target.Network, emptyFirst)
 		}
 		return ctx, directLink, nil
 	}
@@ -495,18 +471,4 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	}
 
 	return nil, nil, nil
-}
-
-// DialNative opens the logical endpoint for the application.
-func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer, ob *session.Outbound) (net.Conn, error) {
-	command := protocol.RequestCommandTCP
-	if conn, handled, err := h.multiplex.Open(ctx); handled {
-		return conn, err
-	}
-	if ob.Target.Network == net.Network_UDP {
-		command = protocol.RequestCommandUDP
-	}
-	var connection net.Conn
-	_, _, err := h.process(ctx, nil, dialer, command, &connection)
-	return connection, err
 }

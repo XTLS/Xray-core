@@ -26,7 +26,6 @@ import (
 	"github.com/xtls/xray-core/features/dns"
 	"github.com/xtls/xray-core/features/policy"
 	"github.com/xtls/xray-core/features/stats"
-	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"golang.zx2c4.com/wireguard/device"
@@ -205,108 +204,83 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 	}, nil
 }
 
-func (h *Handler) prepare(ctx context.Context, ob *session.Outbound, dialer internet.Dialer) error {
+// Process implements proxy.Outbound.Process.
+func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+	outbounds := session.OutboundsFromContext(ctx)
+	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
 		return errors.New("target not specified")
 	}
 	ob.Name = "wireguard"
 	ob.CanSpliceCopy = 3
 	dialer.SetOutboundGateway(ctx, ob)
-	return h.up(ctx)
-}
 
-// DialDestination opens a socket in the tunnel's netstack.
-func (tnet *Net) DialDestination(ctx context.Context, target net.Destination, timeout time.Duration) (net.Conn, error) {
-	if target.Network == net.Network_TCP && timeout != 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
-	conn, err := tnet.DialContext(ctx, target.Network.SystemString(), target.NetAddr())
-	if err != nil {
-		return nil, errors.New("failed to create ", target.Network, " connection").Base(err)
-	}
-	return conn, nil
-}
-
-// DialNative opens the application socket directly in the configured WireGuard stack.
-func (h *Handler) DialNative(ctx context.Context, dialer internet.Dialer, ob *session.Outbound) (net.Conn, error) {
-	if err := h.prepare(ctx, ob, dialer); err != nil {
-		return nil, err
-	}
-	timeouts := h.p.ForLevel(0).Timeouts
-	conn, err := h.tnet.DialDestination(ctx, ob.Target, timeouts.Handshake)
-	if err != nil {
-		return nil, err
-	}
-	return proxy.WithOutboundPolicy(conn, timeouts), nil
-}
-
-// Process implements proxy.Outbound.Process.
-func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
-	if err := h.prepare(ctx, ob, dialer); err != nil {
+	if err := h.up(ctx); err != nil {
 		return err
 	}
 
-	return h.tnet.ProcessLink(ctx, link, ob.Target, h.p.ForLevel(0).Timeouts)
-}
-
-// ProcessLink transfers an established link through the tunnel's netstack.
-func (tnet *Net) ProcessLink(ctx context.Context, link *transport.Link, target net.Destination, timeouts policy.Timeout) error {
 	var newCtx context.Context
 	var newCancel context.CancelFunc
 	if session.TimeoutOnlyFromContext(ctx) {
 		newCtx, newCancel = context.WithCancel(context.Background())
 	}
 
+	sessionPolicy := h.p.ForLevel(0)
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, func() {
 		cancel()
 		if newCancel != nil {
 			newCancel()
 		}
-	}, timeouts.ConnectionIdle)
+	}, sessionPolicy.Timeouts.ConnectionIdle)
 
 	if newCtx != nil {
 		ctx = newCtx
 	}
 
-	switch target.Network {
-	case net.Network_TCP, net.Network_UDP:
-	default:
-		panic(target.Network)
-	}
-	dialCtx := ctx
-	if target.Network != net.Network_TCP || timeouts.Handshake == 0 {
-		dialCtx = context.Background()
-	}
-	conn, err := tnet.DialDestination(dialCtx, target, timeouts.Handshake)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-
 	var reader buf.Reader
 	var writer buf.Writer
-	if target.Network == net.Network_UDP {
+
+	switch ob.Target.Network {
+	case net.Network_TCP:
+		var conn net.Conn
+		var err error
+		if sessionPolicy.Timeouts.Handshake != 0 {
+			timeoutCtx, timeoutCancel := context.WithTimeout(ctx, sessionPolicy.Timeouts.Handshake)
+			conn, err = h.tnet.DialContext(timeoutCtx, "tcp", ob.Target.NetAddr())
+			timeoutCancel()
+		} else {
+			conn, err = h.tnet.Dial("tcp", ob.Target.NetAddr())
+		}
+		if err != nil {
+			return errors.New("failed to create TCP connection").Base(err)
+		}
+		defer conn.Close()
+		reader = buf.NewReader(conn)
+		writer = buf.NewWriter(conn)
+	case net.Network_UDP:
+		conn, err := h.tnet.Dial("udp", ob.Target.NetAddr())
+		if err != nil {
+			return errors.New("failed to create UDP connection").Base(err)
+		}
+		defer conn.Close()
 		c := &UDPConnClient{
 			PacketConn: conn.(*net.PacketConnWrapper).PacketConn,
 			Dest:       conn.RemoteAddr().(*net.UDPAddr),
 		}
-		reader, writer = c, c
-	} else {
-		reader, writer = buf.NewReader(conn), buf.NewWriter(conn)
+		reader = c
+		writer = c
+	default:
+		panic(ob.Target.Network)
 	}
 
 	requestFunc := func() error {
-		defer timer.SetTimeout(timeouts.DownlinkOnly)
+		defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
 		return buf.Copy(link.Reader, writer, buf.UpdateActivity(timer))
 	}
 
 	responseFunc := func() error {
-		defer timer.SetTimeout(timeouts.UplinkOnly)
+		defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
 		return buf.Copy(reader, link.Writer, buf.UpdateActivity(timer))
 	}
 

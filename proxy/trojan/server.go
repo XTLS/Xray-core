@@ -249,13 +249,13 @@ func (s *Server) handleUDPPayload(ctx context.Context, sessionPolicy policy.Sess
 	defer cancel()
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 	defer timer.SetTimeout(0)
-
 	udpServer := udp.NewDispatcher(dispatcher, func(ctx context.Context, packet *udp_proto.Packet) {
-		payload := packet.Payload
-		if payload.UDP == nil {
-			payload.UDP = &packet.Source
+		udpPayload := packet.Payload
+		if udpPayload.UDP == nil {
+			udpPayload.UDP = &packet.Source
 		}
-		if err := clientWriter.WriteMultiBuffer(buf.MultiBuffer{payload}); err != nil {
+
+		if err := clientWriter.WriteMultiBuffer(buf.MultiBuffer{udpPayload}); err != nil {
 			errors.LogWarningInner(ctx, err, "failed to write response")
 			cancel()
 		} else {
@@ -266,40 +266,58 @@ func (s *Server) handleUDPPayload(ctx context.Context, sessionPolicy policy.Sess
 
 	inbound := session.InboundFromContext(ctx)
 	user := inbound.User
-	var dest net.Destination
-	return task.Run(ctx, func() error {
-		for ctx.Err() == nil {
-			mb, err := clientReader.ReadMultiBuffer()
-			if err != nil {
-				if errors.Cause(err) == io.EOF {
+
+	var dest *net.Destination
+
+	requestDone := func() error {
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			default:
+				mb, err := clientReader.ReadMultiBuffer()
+				if err != nil {
+					if errors.Cause(err) != io.EOF {
+						return errors.New("unexpected EOF").Base(err)
+					}
 					return nil
 				}
-				return errors.New("unexpected EOF").Base(err)
-			}
-			if len(mb) == 0 {
-				continue
-			}
-			timer.Update()
-			destination := *mb[0].UDP
-			currentPacketCtx := ctx
-			if inbound.Source.IsValid() {
-				currentPacketCtx = log.ContextWithAccessMessage(ctx, &log.AccessMessage{
-					From:   inbound.Source,
-					To:     destination,
-					Status: log.AccessAccepted,
-					Email:  user.Email,
-				})
-			}
-			errors.LogInfo(ctx, "tunnelling request to ", destination)
-			if !dest.IsValid() {
-				dest = destination
-			}
-			for _, payload := range mb {
-				udpServer.Dispatch(currentPacketCtx, dest, payload)
+
+				mb2, b := buf.SplitFirst(mb)
+				if b == nil {
+					continue
+				}
+				timer.Update()
+				destination := *b.UDP
+
+				currentPacketCtx := ctx
+				if inbound.Source.IsValid() {
+					currentPacketCtx = log.ContextWithAccessMessage(ctx, &log.AccessMessage{
+						From:   inbound.Source,
+						To:     destination,
+						Status: log.AccessAccepted,
+						Reason: "",
+						Email:  user.Email,
+					})
+				}
+				errors.LogInfo(ctx, "tunnelling request to ", destination)
+
+				if dest == nil {
+					dest = &destination
+				}
+
+				udpServer.Dispatch(currentPacketCtx, *dest, b) // first packet
+				for _, payload := range mb2 {
+					udpServer.Dispatch(currentPacketCtx, *dest, payload)
+				}
 			}
 		}
-		return nil
-	})
+	}
+
+	if err := task.Run(ctx, requestDone); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (s *Server) fallback(ctx context.Context, err error, sessionPolicy policy.Session, connection stat.Connection, iConn stat.Connection, napfb map[string]map[string]map[string]*Fallback, first *buf.Buffer, firstLen int64, reader buf.Reader) error {

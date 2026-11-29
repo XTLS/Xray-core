@@ -101,15 +101,29 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {
 	udpServer := udp.NewDispatcher(dispatcher, func(ctx context.Context, packet *udp_proto.Packet) {
 		request := protocol.RequestHeaderFromContext(ctx)
+		payload := packet.Payload
 		if request == nil {
-			packet.Payload.Release()
+			payload.Release()
 			return
 		}
 
-		writer := UDPWriter{Writer: conn, Request: request}
-		if err := writer.WriteMultiBuffer(buf.MultiBuffer{packet.Payload}); err != nil {
-			errors.LogWarningInner(ctx, err, "failed to write UDP response")
+		if payload.UDP != nil {
+			request = &protocol.RequestHeader{
+				User:    request.User,
+				Address: payload.UDP.Address,
+				Port:    payload.UDP.Port,
+			}
 		}
+
+		data, err := EncodeUDPPacket(request, payload.Bytes())
+		payload.Release()
+		if err != nil {
+			errors.LogWarningInner(ctx, err, "failed to encode UDP packet")
+			return
+		}
+
+		conn.Write(data.Bytes())
+		data.Release()
 	})
 	defer udpServer.RemoveRay()
 
