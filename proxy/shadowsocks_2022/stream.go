@@ -8,6 +8,7 @@ import (
 	"math"
 	mrand "math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/common/antireplay"
@@ -462,7 +463,7 @@ type ServerStreamWriter struct {
 	method       *CipherMethod
 	psk          []byte
 	clientSalt   []byte
-	streamWriter *StreamWriter
+	streamWriter atomic.Pointer[StreamWriter]
 }
 
 func NewServerStreamWriter(w io.Writer, method *CipherMethod, psk []byte, clientSalt []byte) *ServerStreamWriter {
@@ -522,9 +523,10 @@ func (s *ServerStreamWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		return nil
 	}
 
-	if s.streamWriter == nil {
+	sw := s.streamWriter.Load()
+	if sw == nil {
 		s.mu.Lock()
-		if s.streamWriter == nil {
+		if sw = s.streamWriter.Load(); sw == nil {
 			firstBuf := mb[0]
 			firstBytes := firstBuf.Bytes()
 			chunkSize := len(firstBytes)
@@ -532,13 +534,14 @@ func (s *ServerStreamWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 				chunkSize = MaxPacketSize
 			}
 			firstPayload := firstBytes[:chunkSize]
-			sw, err := s.sendHeaderWithFirstPayload(firstPayload)
+			var err error
+			sw, err = s.sendHeaderWithFirstPayload(firstPayload)
 			if err != nil {
 				s.mu.Unlock()
 				buf.ReleaseMulti(mb)
 				return err
 			}
-			s.streamWriter = sw
+			s.streamWriter.Store(sw)
 
 			firstBuf.Advance(int32(chunkSize))
 			if firstBuf.IsEmpty() {
@@ -552,25 +555,27 @@ func (s *ServerStreamWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		}
 	}
 
-	return s.streamWriter.WriteMultiBuffer(mb)
+	return sw.WriteMultiBuffer(mb)
 }
 
 func (s *ServerStreamWriter) Write(p []byte) (int, error) {
 	n := len(p)
-	if s.streamWriter == nil {
+	sw := s.streamWriter.Load()
+	if sw == nil {
 		s.mu.Lock()
-		if s.streamWriter == nil {
+		if sw = s.streamWriter.Load(); sw == nil {
 			chunkSize := len(p)
 			if chunkSize > MaxPacketSize {
 				chunkSize = MaxPacketSize
 			}
 			firstPayload := p[:chunkSize]
-			sw, err := s.sendHeaderWithFirstPayload(firstPayload)
+			var err error
+			sw, err = s.sendHeaderWithFirstPayload(firstPayload)
 			if err != nil {
 				s.mu.Unlock()
 				return 0, err
 			}
-			s.streamWriter = sw
+			s.streamWriter.Store(sw)
 			p = p[chunkSize:]
 		}
 		s.mu.Unlock()
@@ -579,20 +584,20 @@ func (s *ServerStreamWriter) Write(p []byte) (int, error) {
 		}
 	}
 
-	_, err := s.streamWriter.Write(p)
+	_, err := sw.Write(p)
 	return n, err
 }
 
 func (s *ServerStreamWriter) Close() error {
-	if s.streamWriter == nil {
+	if s.streamWriter.Load() == nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.streamWriter == nil {
+		if s.streamWriter.Load() == nil {
 			sw, err := s.sendHeaderWithFirstPayload(nil)
 			if err != nil {
 				return err
 			}
-			s.streamWriter = sw
+			s.streamWriter.Store(sw)
 		}
 	}
 	return nil
