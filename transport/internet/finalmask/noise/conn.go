@@ -16,6 +16,19 @@ import (
 
 const asciiLetters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
+// maxTrackedAddrs caps the per-connection address table so a long running
+// socket can't grow its bookkeeping without bound.
+const maxTrackedAddrs = 4096
+
+// foreverDeadline keeps an address in "once per address" mode (resetMax <= 0).
+const foreverDeadline = 100 * 365 * 24 * time.Hour
+
+// trackedAddr remembers the insertion order of the tracked addresses, so
+// dropping the oldest one never has to scan the whole map.
+type trackedAddr struct {
+	addr string
+}
+
 type noiseConn struct {
 	net.PacketConn
 	config  *Config
@@ -24,13 +37,26 @@ type noiseConn struct {
 	m       map[string]time.Time
 	mu      sync.Mutex
 	counter atomic.Uint32
+	server  bool
+
+	ring []trackedAddr
+	head int
 }
 
 func NewConnClient(c *Config, raw net.PacketConn) (net.PacketConn, error) {
+	return newConn(c, raw, false)
+}
+
+func NewConnServer(c *Config, raw net.PacketConn) (net.PacketConn, error) {
+	return newConn(c, raw, true)
+}
+
+func newConn(c *Config, raw net.PacketConn, server bool) (net.PacketConn, error) {
 	conn := &noiseConn{
 		PacketConn: raw,
 		config:     c,
 		m:          make(map[string]time.Time),
+		server:     server,
 	}
 	if c.Script != "" {
 		engine, err := c.engine()
@@ -40,10 +66,6 @@ func NewConnClient(c *Config, raw net.PacketConn) (net.PacketConn, error) {
 		conn.script = engine
 	}
 	return conn, nil
-}
-
-func NewConnServer(c *Config, raw net.PacketConn) (net.PacketConn, error) {
-	return NewConnClient(c, raw)
 }
 
 func (c *noiseConn) buildPacket(item *Item) []byte {
@@ -102,17 +124,59 @@ func (c *noiseConn) buildSegment(seg *Segment) []byte {
 	}
 }
 
+// shouldNoise reports whether the first packet sent to addr must be preceded by
+// noise. A server stays silent unless applyOnServer is set; an address is
+// noised again only once its reset window expired.
+func (c *noiseConn) shouldNoise(addr string, now time.Time) bool {
+	if c.server && !c.config.ApplyOnServer {
+		return false
+	}
+	deadline, ok := c.m[addr]
+	if !ok {
+		return true
+	}
+	return now.After(deadline)
+}
+
+// mark starts the reset window of addr.
+func (c *noiseConn) mark(addr string, now time.Time) {
+	min, max := c.config.ResetMin, c.config.ResetMax
+	if max < min {
+		max = min
+	}
+	deadline := now.Add(foreverDeadline)
+	if max > 0 {
+		deadline = now.Add(time.Duration(crypto.RandBetween(min, max)) * time.Second)
+	}
+	if _, ok := c.m[addr]; ok {
+		c.m[addr] = deadline
+		return
+	}
+	if len(c.ring) < maxTrackedAddrs {
+		c.ring = append(c.ring, trackedAddr{addr: addr})
+	} else {
+		delete(c.m, c.ring[c.head].addr)
+		c.ring[c.head] = trackedAddr{addr: addr}
+		c.head = (c.head + 1) % maxTrackedAddrs
+	}
+	c.m[addr] = deadline
+}
+
 func (c *noiseConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	t := c.m[addr.String()]
-
-	if t.IsZero() || (c.config.ResetMax > 0 && time.Now().After(t)) {
-		c.sendNoise(addr)
+	// A silent server and a mask without rules have nothing to do.
+	if (c.server && !c.config.ApplyOnServer) || (len(c.config.Items) == 0 && c.script == nil) {
+		return c.PacketConn.WriteTo(p, addr)
 	}
 
-	c.m[addr.String()] = time.Now().Add(time.Duration(crypto.RandBetween(c.config.ResetMin, c.config.ResetMax)) * time.Second)
+	key := addr.String()
+	now := time.Now()
+
+	c.mu.Lock()
+	if c.shouldNoise(key, now) {
+		c.sendNoise(addr)
+	}
+	c.mark(key, now)
+	c.mu.Unlock()
 
 	return c.PacketConn.WriteTo(p, addr)
 }
@@ -121,18 +185,47 @@ func (c *noiseConn) sendNoise(addr net.Addr) {
 	if c.script != nil {
 		packets, err := c.script.packets(addr.String(), c.noise[:0])
 		if err != nil {
-			errors.LogWarningInner(context.Background(), err, "the noise script produced no packets")
+			errors.LogWarningInner(context.Background(), err, "noise script produced no packets")
 			return
 		}
 		c.noise = packets
 		for _, packet := range packets {
-			c.PacketConn.WriteTo(packet.packet, addr)
-			time.Sleep(packet.delay)
+			_, _ = c.PacketConn.WriteTo(packet.packet, addr)
+			if packet.delay > 0 {
+				time.Sleep(packet.delay)
+			}
 		}
 		return
 	}
 	for _, item := range c.config.Items {
-		c.PacketConn.WriteTo(c.buildPacket(item), addr)
-		time.Sleep(time.Duration(crypto.RandBetween(item.DelayMin, item.DelayMax)) * time.Millisecond)
+		pkt := c.buildPacket(item)
+		if len(pkt) == 0 {
+			continue
+		}
+		_, _ = c.PacketConn.WriteTo(pkt, addr)
+		d := time.Duration(crypto.RandBetween(item.DelayMin, item.DelayMax)) * time.Millisecond
+		if d > 0 {
+			time.Sleep(d)
+		}
 	}
+}
+
+func (c *noiseConn) Close() error {
+	return c.PacketConn.Close()
+}
+
+func (c *noiseConn) LocalAddr() net.Addr {
+	return c.PacketConn.LocalAddr()
+}
+
+func (c *noiseConn) SetDeadline(t time.Time) error {
+	return c.PacketConn.SetDeadline(t)
+}
+
+func (c *noiseConn) SetReadDeadline(t time.Time) error {
+	return c.PacketConn.SetReadDeadline(t)
+}
+
+func (c *noiseConn) SetWriteDeadline(t time.Time) error {
+	return c.PacketConn.SetWriteDeadline(t)
 }

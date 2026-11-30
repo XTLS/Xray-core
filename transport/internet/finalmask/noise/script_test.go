@@ -452,7 +452,7 @@ func TestScriptOnServerConn(t *testing.T) {
 	script := `local noise = require("xray.finalmask.noise")
 function HandleNoise(plan, address) plan:Add("n") end`
 	raw := &fakePacketConn{}
-	conn, err := NewConnServer(&Config{Script: writeScript(t, script)}, raw)
+	conn, err := NewConnServer(&Config{Script: writeScript(t, script), ApplyOnServer: true}, raw)
 	require.NoError(t, err)
 	_, err = conn.WriteTo([]byte("p"), &net.UDPAddr{Port: 1})
 	require.NoError(t, err)
@@ -722,4 +722,15 @@ func TestPacketsWithoutAPlan(t *testing.T) {
 	_, err = (&scriptEngine{pool: pool}).packets("192.0.2.1:443", nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "no plan")
+}
+
+func TestScriptServerSilentByDefault(t *testing.T) {
+	script := `local noise = require("xray.finalmask.noise")
+function HandleNoise(plan, address) plan:Add("n") end`
+	raw := &fakePacketConn{}
+	conn, err := NewConnServer(&Config{Script: writeScript(t, script)}, raw)
+	require.NoError(t, err)
+	_, err = conn.WriteTo([]byte("p"), &net.UDPAddr{Port: 1})
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{[]byte("p")}, raw.packets())
 }

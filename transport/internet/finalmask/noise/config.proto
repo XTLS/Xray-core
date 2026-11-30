@@ -38,4 +38,7 @@ message Config {
     int64 reset_max = 2;
     repeated Item items = 3;
     string script = 4;
+    // apply_on_server sends noise from the server side too. It defaults to
+    // false: a server only answers with noise when this is explicitly on.
+    bool apply_on_server = 5;
 }

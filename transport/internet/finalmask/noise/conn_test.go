@@ -36,18 +36,18 @@ func (c *fakePacketConn) SetDeadline(time.Time) error              { return nil 
 func (c *fakePacketConn) SetReadDeadline(time.Time) error          { return nil }
 func (c *fakePacketConn) SetWriteDeadline(time.Time) error         { return nil }
 
-func newConn() *noiseConn {
+func newTestConn() *noiseConn {
 	return &noiseConn{PacketConn: &fakePacketConn{}, config: &Config{}, m: make(map[string]time.Time)}
 }
 
 func TestBuildSegmentBytes(t *testing.T) {
-	c := newConn()
+	c := newTestConn()
 	got := c.buildSegment(&Segment{Kind: Segment_BYTES, Bytes: []byte{0x0d, 0x0a, 0x0d, 0x0a}})
 	require.Equal(t, []byte{0x0d, 0x0a, 0x0d, 0x0a}, got)
 }
 
 func TestBuildSegmentTimestamp(t *testing.T) {
-	c := newConn()
+	c := newTestConn()
 	before := time.Now().Unix()
 	got := c.buildSegment(&Segment{Kind: Segment_TIMESTAMP})
 	require.Len(t, got, 4)
@@ -57,7 +57,7 @@ func TestBuildSegmentTimestamp(t *testing.T) {
 }
 
 func TestBuildSegmentCounter(t *testing.T) {
-	c := newConn()
+	c := newTestConn()
 	first := binary.BigEndian.Uint32(c.buildSegment(&Segment{Kind: Segment_COUNTER}))
 	second := binary.BigEndian.Uint32(c.buildSegment(&Segment{Kind: Segment_COUNTER}))
 	require.Equal(t, uint32(1), first)
@@ -65,7 +65,7 @@ func TestBuildSegmentCounter(t *testing.T) {
 }
 
 func TestBuildSegmentNonce(t *testing.T) {
-	c := newConn()
+	c := newTestConn()
 	a := c.buildSegment(&Segment{Kind: Segment_NONCE})
 	b := c.buildSegment(&Segment{Kind: Segment_NONCE})
 	require.Len(t, a, 8)
@@ -74,7 +74,7 @@ func TestBuildSegmentNonce(t *testing.T) {
 }
 
 func TestBuildSegmentRandomSizes(t *testing.T) {
-	c := newConn()
+	c := newTestConn()
 	for range 200 {
 		require.Len(t, c.buildSegment(&Segment{Kind: Segment_RANDOM, MinSize: 24, MaxSize: 24}), 24)
 
@@ -92,7 +92,7 @@ func TestBuildSegmentRandomSizes(t *testing.T) {
 }
 
 func TestBuildPacketComposite(t *testing.T) {
-	c := newConn()
+	c := newTestConn()
 	item := &Item{Segments: []*Segment{
 		{Kind: Segment_BYTES, Bytes: []byte{0x0d, 0x0a, 0x0d, 0x0a}},
 		{Kind: Segment_TIMESTAMP},
@@ -104,7 +104,7 @@ func TestBuildPacketComposite(t *testing.T) {
 }
 
 func TestBuildPacketLegacy(t *testing.T) {
-	c := newConn()
+	c := newTestConn()
 	require.Equal(t, []byte{1, 2, 3}, c.buildPacket(&Item{Packet: []byte{1, 2, 3}}))
 	require.Len(t, c.buildPacket(&Item{RandMin: 16, RandMax: 17}), 16)
 }
@@ -134,4 +134,124 @@ func TestWriteToSendsNoiseThenPayload(t *testing.T) {
 	_, err = c.WriteTo(payload, addr)
 	require.NoError(t, err)
 	require.Len(t, raw.packets(), 4)
+}
+
+func newNoiseItem() *Item {
+	return &Item{Segments: []*Segment{{Kind: Segment_BYTES, Bytes: []byte{0x0d, 0x0a, 0x0d, 0x0a}}}}
+}
+
+func TestServerIsSilentByDefault(t *testing.T) {
+	raw := &fakePacketConn{}
+	conn, err := NewConnServer(&Config{Items: []*Item{newNoiseItem()}}, raw)
+	require.NoError(t, err)
+
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 51820}
+	_, err = conn.WriteTo([]byte("payload"), addr)
+	require.NoError(t, err)
+
+	sent := raw.packets()
+	require.Len(t, sent, 1)
+	require.Equal(t, []byte("payload"), sent[0])
+}
+
+func TestServerAppliesNoiseWhenEnabled(t *testing.T) {
+	raw := &fakePacketConn{}
+	conn, err := NewConnServer(&Config{Items: []*Item{newNoiseItem()}, ApplyOnServer: true}, raw)
+	require.NoError(t, err)
+
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 51820}
+	_, err = conn.WriteTo([]byte("payload"), addr)
+	require.NoError(t, err)
+
+	sent := raw.packets()
+	require.Len(t, sent, 2)
+	require.Equal(t, []byte{0x0d, 0x0a, 0x0d, 0x0a}, sent[0])
+	require.Equal(t, []byte("payload"), sent[1])
+}
+
+func TestNoiseOncePerAddress(t *testing.T) {
+	raw := &fakePacketConn{}
+	conn, err := NewConnClient(&Config{Items: []*Item{newNoiseItem()}}, raw)
+	require.NoError(t, err)
+
+	addrA := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1000}
+	addrB := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1001}
+	for _, addr := range []*net.UDPAddr{addrA, addrA, addrB} {
+		_, err = conn.WriteTo([]byte("payload"), addr)
+		require.NoError(t, err)
+	}
+
+	// A gets noise once, B gets noise once: 2 noise packets + 3 payloads.
+	sent := raw.packets()
+	require.Len(t, sent, 5)
+}
+
+func TestNoiseAfterResetWindow(t *testing.T) {
+	raw := &fakePacketConn{}
+	conn, err := NewConnClient(&Config{ResetMin: 1, ResetMax: 1, Items: []*Item{newNoiseItem()}}, raw)
+	require.NoError(t, err)
+
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}
+	_, err = conn.WriteTo([]byte("one"), addr)
+	require.NoError(t, err)
+	_, err = conn.WriteTo([]byte("two"), addr)
+	require.NoError(t, err)
+	require.Len(t, raw.packets(), 3)
+
+	// pretend the reset window expired
+	nc := conn.(*noiseConn)
+	nc.mu.Lock()
+	nc.m[addr.String()] = time.Now().Add(-time.Second)
+	nc.mu.Unlock()
+
+	_, err = conn.WriteTo([]byte("three"), addr)
+	require.NoError(t, err)
+	require.Len(t, raw.packets(), 5)
+}
+
+func TestTrackedAddrsCap(t *testing.T) {
+	raw := &fakePacketConn{}
+	conn, err := NewConnClient(&Config{ResetMin: 60, ResetMax: 60, Items: []*Item{newNoiseItem()}}, raw)
+	require.NoError(t, err)
+	nc := conn.(*noiseConn)
+
+	for i := 0; i < maxTrackedAddrs*2; i++ {
+		addr := &net.UDPAddr{IP: net.IPv4(10, byte(i>>16), byte(i>>8), byte(i)), Port: 1000}
+		_, err = conn.WriteTo([]byte("x"), addr)
+		require.NoError(t, err)
+	}
+
+	nc.mu.Lock()
+	tracked := len(nc.m)
+	nc.mu.Unlock()
+	require.LessOrEqual(t, tracked, maxTrackedAddrs)
+	require.Equal(t, maxTrackedAddrs, tracked)
+}
+
+func TestNoNoiseWithoutRules(t *testing.T) {
+	raw := &fakePacketConn{}
+	conn, err := NewConnClient(&Config{}, raw)
+	require.NoError(t, err)
+
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}
+	_, err = conn.WriteTo([]byte("payload"), addr)
+	require.NoError(t, err)
+	require.Len(t, raw.packets(), 1)
+}
+
+func TestServerDoesNotTrackAddresses(t *testing.T) {
+	raw := &fakePacketConn{}
+	conn, err := NewConnServer(&Config{Items: []*Item{newNoiseItem()}}, raw)
+	require.NoError(t, err)
+	nc := conn.(*noiseConn)
+
+	for i := 0; i < 100; i++ {
+		_, err = conn.WriteTo([]byte("x"), &net.UDPAddr{IP: net.IPv4(10, 0, 0, byte(i)), Port: 1})
+		require.NoError(t, err)
+	}
+	nc.mu.Lock()
+	tracked := len(nc.m)
+	nc.mu.Unlock()
+	require.Zero(t, tracked)
+	require.Len(t, raw.packets(), 100)
 }

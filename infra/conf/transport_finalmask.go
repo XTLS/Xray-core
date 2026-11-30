@@ -360,9 +360,10 @@ type NoiseItem struct {
 }
 
 type NoiseMask struct {
-	Reset  Int32Range  `json:"reset"`
-	Noise  []NoiseItem `json:"noise"`
-	Script string      `json:"script"`
+	Reset         Int32Range  `json:"reset"`
+	Noise         []NoiseItem `json:"noise"`
+	Script        string      `json:"script"`
+	ApplyOnServer bool        `json:"applyOnServer"`
 }
 
 func (c *NoiseMask) Build() (proto.Message, error) {
@@ -374,9 +375,10 @@ func (c *NoiseMask) Build() (proto.Message, error) {
 			return nil, errors.New("failed to compile the noise script").Base(err)
 		}
 		return &noise.Config{
-			ResetMin: int64(c.Reset.From),
-			ResetMax: int64(c.Reset.To),
-			Script:   c.Script,
+			ResetMin:      int64(c.Reset.From),
+			ResetMax:      int64(c.Reset.To),
+			Script:        c.Script,
+			ApplyOnServer: c.ApplyOnServer,
 		}, nil
 	}
 
@@ -423,9 +425,10 @@ func (c *NoiseMask) Build() (proto.Message, error) {
 	}
 
 	return &noise.Config{
-		ResetMin: int64(c.Reset.From),
-		ResetMax: int64(c.Reset.To),
-		Items:    noiseSlice,
+		ResetMin:      int64(c.Reset.From),
+		ResetMax:      int64(c.Reset.To),
+		Items:         noiseSlice,
+		ApplyOnServer: c.ApplyOnServer,
 	}, nil
 }
 
