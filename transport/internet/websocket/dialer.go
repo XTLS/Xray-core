@@ -176,7 +176,7 @@ func (d *delayDialConn) LocalAddr() net.Addr {
 	if conn == nil {
 		return nil
 	}
-	return (conn.(net.Conn)).LocalAddr()
+	return conn.(net.Conn).LocalAddr()
 }
 
 // RemoteAddr returns nil until the deferred WebSocket dial has completed.
@@ -186,7 +186,7 @@ func (d *delayDialConn) RemoteAddr() net.Addr {
 	if conn == nil {
 		return nil
 	}
-	return (conn.(net.Conn)).RemoteAddr()
+	return conn.(net.Conn).RemoteAddr()
 }
 
 func (d *delayDialConn) Write(b []byte) (int, error) {
@@ -216,7 +216,7 @@ func (d *delayDialConn) Write(b []byte) (int, error) {
 			return len(ed), nil
 		}
 	}
-	return (conn.(net.Conn)).Write(b)
+	return conn.(net.Conn).Write(b)
 }
 
 func (d *delayDialConn) Read(b []byte) (int, error) {
@@ -232,7 +232,7 @@ func (d *delayDialConn) Read(b []byte) (int, error) {
 		}
 		conn = d.conn.Load()
 	}
-	return (conn.(net.Conn)).Read(b)
+	return conn.(net.Conn).Read(b)
 }
 
 func (d *delayDialConn) SetDeadline(t time.Time) error {
@@ -244,7 +244,7 @@ func (d *delayDialConn) SetDeadline(t time.Time) error {
 		d.setDelayedDeadline(t, d.SetDeadline)
 		return nil
 	}
-	return (conn.(net.Conn)).SetDeadline(t)
+	return conn.(net.Conn).SetDeadline(t)
 }
 
 func (d *delayDialConn) SetReadDeadline(t time.Time) error {
@@ -256,7 +256,7 @@ func (d *delayDialConn) SetReadDeadline(t time.Time) error {
 		d.setDelayedDeadline(t, d.SetReadDeadline)
 		return nil
 	}
-	return (conn.(net.Conn)).SetReadDeadline(t)
+	return conn.(net.Conn).SetReadDeadline(t)
 }
 
 func (d *delayDialConn) SetWriteDeadline(t time.Time) error {
@@ -268,7 +268,7 @@ func (d *delayDialConn) SetWriteDeadline(t time.Time) error {
 		d.setDelayedDeadline(t, d.SetWriteDeadline)
 		return nil
 	}
-	return (conn.(net.Conn)).SetWriteDeadline(t)
+	return conn.(net.Conn).SetWriteDeadline(t)
 }
 
 func (d *delayDialConn) setDelayedDeadline(t time.Time, f func(time.Time) error) {
@@ -291,5 +291,5 @@ func (d *delayDialConn) Close() error {
 	if conn == nil {
 		return nil
 	}
-	return (conn.(net.Conn)).Close()
+	return conn.(net.Conn).Close()
 }
