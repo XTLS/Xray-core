@@ -62,6 +62,14 @@ message FirewallConfig {
   Reply reply = 7;
 }
 
+message Turn {
+  // host:port, turn:host:port or turn:host:port?transport=udp
+  string server = 1;
+  string username = 2;
+  string password = 3;
+  string realm = 4;
+}
+
 message Config {
   reserved 6;
   xray.transport.internet.DomainStrategy domain_strategy = 1;
@@ -70,4 +78,5 @@ message Config {
   Fragment fragment = 5;
   repeated Noise noises = 7;
   repeated FirewallConfig firewall = 8;
+  Turn turn = 9;
 }

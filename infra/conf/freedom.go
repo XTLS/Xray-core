@@ -29,6 +29,27 @@ type FreedomConfig struct {
 	IPsBlocked     *StringList              `json:"ipsBlocked"`
 	Firewall       []*FreedomFirewallConfig `json:"firewall"`
 	FinalRules     []*FreedomFirewallConfig `json:"finalRules"`
+	Turn           *TurnConfig              `json:"turn"`
+}
+
+// TurnConfig is the "turn" setting of freedom.
+type TurnConfig struct {
+	Server   string `json:"server"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Realm    string `json:"realm"`
+}
+
+func (c *TurnConfig) Build() *freedom.Turn {
+	if c == nil {
+		return nil
+	}
+	return &freedom.Turn{
+		Server:   c.Server,
+		Username: c.Username,
+		Password: c.Password,
+		Realm:    c.Realm,
+	}
 }
 
 type Fragment struct {
@@ -87,6 +108,7 @@ func (c *FreedomConfig) Build() (proto.Message, error) {
 	}
 
 	config := new(freedom.Config)
+	config.Turn = c.Turn.Build()
 	targetStrategy := c.TargetStrategy
 	if targetStrategy == "" {
 		targetStrategy = c.DomainStrategy
