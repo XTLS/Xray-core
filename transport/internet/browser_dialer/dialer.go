@@ -102,10 +102,6 @@ type webSocketExtra struct {
 }
 
 func DialWS(uri string, ed []byte) (*websocket.Conn, error) {
-	return DialWSContext(context.Background(), uri, ed)
-}
-
-func DialWSContext(ctx context.Context, uri string, ed []byte) (*websocket.Conn, error) {
 	task := task{
 		Method:         "WS",
 		URL:            uri,
@@ -116,7 +112,7 @@ func DialWSContext(ctx context.Context, uri string, ed []byte) (*websocket.Conn,
 		Protocol: base64.RawURLEncoding.EncodeToString(ed),
 	}
 
-	return dialTaskContext(ctx, task)
+	return dialTask(task)
 }
 
 type httpExtra struct {
@@ -196,37 +192,26 @@ func dialWithBody(method string, uri string, headers http.Header, cookies []*htt
 }
 
 func dialTask(task task) (*websocket.Conn, error) {
-	return dialTaskContext(context.Background(), task)
-}
-
-func dialTaskContext(ctx context.Context, task task) (*websocket.Conn, error) {
 	data, err := json.Marshal(task)
 	if err != nil {
 		return nil, err
 	}
 
+	var conn *websocket.Conn
 	for {
-		var conn *websocket.Conn
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case conn = <-conns:
-		}
-		stop := context.AfterFunc(ctx, func() { conn.Close() })
+		conn = <-conns
 		if conn.WriteMessage(websocket.TextMessage, data) != nil {
-			stop()
 			conn.Close()
-			continue
+		} else {
+			break
 		}
-		err := CheckOK(conn)
-		if !stop() {
-			return nil, ctx.Err()
-		}
-		if err != nil {
-			return nil, err
-		}
-		return conn, nil
 	}
+	err = CheckOK(conn)
+	if err != nil {
+		return nil, err
+	}
+
+	return conn, nil
 }
 
 func CheckOK(conn *websocket.Conn) error {
