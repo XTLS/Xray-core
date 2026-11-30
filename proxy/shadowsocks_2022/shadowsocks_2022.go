@@ -2,109 +2,119 @@ package shadowsocks_2022
 
 import (
 	"context"
+	"reflect"
+	"time"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
+	udp_proto "github.com/xtls/xray-core/common/protocol/udp"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/features/policy"
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/stat"
+	"github.com/xtls/xray-core/transport/internet/udp"
 )
 
-func (s *ServerUDPSession) UpdateConn(conn stat.Connection) {
-	s.currentConn.Store(conn)
-	s.timer.Update()
-}
+type udpSessionPeer struct{ conn stat.Connection }
 
-func (s *ServerUDPSession) WriteToClient(b []byte) error {
-	connVal := s.currentConn.Load()
-	if connVal == nil {
-		return errors.New("client connection closed")
-	}
-	conn, ok := connVal.(stat.Connection)
-	if !ok || conn == nil {
-		return errors.New("client connection closed")
-	}
-	_, err := conn.Write(b)
-	return err
-}
-
-func (s *ServerUDPSession) Close() {
-	if s.timer != nil {
-		s.timer.SetTimeout(0)
-	}
-	if link := s.link.Load(); link != nil {
-		common.Interrupt(link.Reader)
-		common.Interrupt(link.Writer)
-	}
-}
-
-func (s *ServerUDPSession) EnsureLink(
-	ctx context.Context,
-	conn stat.Connection,
-	dest net.Destination,
-	dispatcher routing.Dispatcher,
-	policyManager policy.Manager,
-	responseEncoder func(dest net.Destination, payload []byte) ([]byte, error),
-) (*transport.Link, error) {
+func (s *ServerUDPSession) dispatchPacket(ctx context.Context, conn stat.Connection, dest net.Destination,
+	dispatcher routing.Dispatcher, pm policy.Manager, method *CipherMethod, packet *buf.Buffer,
+) {
 	s.Lock()
-	defer s.Unlock()
-
-	if link := s.link.Load(); link != nil {
-		s.UpdateConn(conn)
-		return link, nil
+	if s.closed {
+		s.Unlock()
+		packet.Release()
+		return
+	}
+	if s.peer == nil || !reflect.ValueOf(conn).Comparable() || s.peer.conn != conn {
+		s.peer = &udpSessionPeer{conn}
+	}
+	if route := s.route; route != nil {
+		s.timer.Update()
+		s.Unlock()
+		route.Dispatch(s.routeCtx, s.routeDest, packet)
+		return
 	}
 
-	s.currentConn.Store(conn)
-
-	// UDP Session might travel across multiple connections
-	// don't bind its lifetime to a parent context
-	sessCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	inbound := session.InboundFromContext(sessCtx)
-	if inbound != nil {
-		newInbound := *inbound
-		if s.User != nil {
-			newInbound.User = s.User
-		}
-		sessCtx = session.ContextWithInbound(sessCtx, &newInbound)
-	}
+	// The authenticated session can outlive any physical UDP peer.
+	routeCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	var email string
 	var level uint32
 	if s.User != nil {
-		email = s.User.Email
-		level = s.User.Level
-	}
-	sessCtx = log.ContextWithAccessMessage(sessCtx, &log.AccessMessage{
-		From:   conn.RemoteAddr(),
-		To:     dest,
-		Status: log.AccessAccepted,
-		Email:  email,
-	})
-
-	link, err := dispatcher.Dispatch(sessCtx, dest)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-
-	sessionPolicy := policyManager.ForLevel(level)
-	s.timer = signal.CancelAfterInactivity(sessCtx, func() {
-		if s.manager != nil {
-			s.manager.Delete(s.SessionID)
+		email, level = s.User.Email, s.User.Level
+		if inbound := session.InboundFromContext(routeCtx); inbound != nil {
+			identity := *inbound
+			identity.User = s.User
+			routeCtx = session.ContextWithInbound(routeCtx, &identity)
 		}
-		s.Close()
-		cancel()
-	}, sessionPolicy.Timeouts.ConnectionIdle)
-	s.link.Store(link)
+	}
+	routeCtx = log.ContextWithAccessMessage(routeCtx, &log.AccessMessage{
+		From: conn.RemoteAddr(), To: dest, Status: log.AccessAccepted, Email: email,
+	})
+	psk := s.UserPSK
+	route := udp.NewSessionDispatcher(dispatcher, func(_ context.Context, reply *udp_proto.Packet) {
+		s.reply(reply.Payload, dest, method, psk)
+	}, s.Close)
+	s.route, s.routeCtx, s.routeDest = route, routeCtx, dest
+	s.timer = signal.CancelAfterInactivity(routeCtx, cancel, pm.ForLevel(level).Timeouts.ConnectionIdle)
+	context.AfterFunc(routeCtx, s.Close)
+	// The first packet seeds an empty inlet before another peer can send.
+	route.Dispatch(routeCtx, dest, packet)
+	s.Unlock()
+}
 
-	go handleUDPResponse(s, link, dest, responseEncoder)
-	return link, nil
+func (s *ServerUDPSession) reply(packet *buf.Buffer, dest net.Destination, method *CipherMethod, psk []byte) {
+	defer packet.Release()
+	s.timer.Update()
+	data := packet.Bytes()
+	if method != nil {
+		if packet.UDP != nil {
+			dest = *packet.UDP
+		}
+		if err := s.EnsureServerState(method, psk); err != nil {
+			return
+		}
+		var err error
+		data, err = s.EncodeServerPacket(method, s.SessionID, dest, data)
+		if err != nil {
+			return
+		}
+		s.LastActive.Store(time.Now().Unix())
+	}
+	s.Lock()
+	peer := s.peer
+	s.Unlock()
+	if peer == nil {
+		return
+	}
+	if _, err := peer.conn.Write(data); err != nil {
+		s.close(peer, 0)
+	}
+}
+
+func (s *ServerUDPSession) Close() { s.close(nil, 0) }
+
+// Retirement can be limited to a failed peer or to a session older than cutoff.
+func (s *ServerUDPSession) close(peer *udpSessionPeer, cutoff int64) {
+	s.Lock()
+	if s.closed || (peer != nil && s.peer != peer) || (cutoff != 0 && s.LastActive.Load() >= cutoff) {
+		s.Unlock()
+		return
+	}
+	s.closed, s.peer = true, nil
+	if s.manager != nil {
+		s.manager.sessions.CompareAndDelete(s.SessionID, s)
+	}
+	route, timer := s.route, s.timer
+	s.Unlock()
+	if route != nil {
+		route.RemoveRay()
+		timer.SetTimeout(0)
+	}
 }
 
 // ResetTCPConn sets SO_LINGER to 0 per SIP022 §3.1.4 to consistently send RST on close
@@ -113,42 +123,6 @@ func ResetTCPConn(conn net.Conn) {
 	rawConn, _, _ := proxy.UnwrapRawConn(conn)
 	if tcpConn, ok := rawConn.(*net.TCPConn); ok {
 		_ = tcpConn.SetLinger(0)
-	}
-}
-
-func handleUDPResponse(s *ServerUDPSession, link *transport.Link, fallbackDest net.Destination, encode func(dest net.Destination, payload []byte) ([]byte, error)) {
-	defer s.timer.SetTimeout(0)
-	for {
-		resMb, err := link.Reader.ReadMultiBuffer()
-		if err != nil {
-			return
-		}
-		s.timer.Update()
-		for i, rb := range resMb {
-			b := rb.Bytes()
-			if encode != nil {
-				replyDest := fallbackDest
-				if rb.UDP != nil {
-					replyDest = *rb.UDP
-				}
-				encPacket, err := encode(replyDest, b)
-				rb.Release()
-				if err != nil {
-					continue
-				}
-				if err := s.WriteToClient(encPacket); err != nil {
-					buf.ReleaseMulti(resMb[i+1:])
-					return
-				}
-			} else {
-				err := s.WriteToClient(b)
-				rb.Release()
-				if err != nil {
-					buf.ReleaseMulti(resMb[i+1:])
-					return
-				}
-			}
-		}
 	}
 }
 

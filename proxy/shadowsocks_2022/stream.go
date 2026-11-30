@@ -1,7 +1,6 @@
 package shadowsocks_2022
 
 import (
-	"context"
 	"crypto/cipher"
 	"crypto/rand"
 	"encoding/binary"
@@ -9,18 +8,14 @@ import (
 	"math"
 	mrand "math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/antireplay"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/signal"
-	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/transport"
 )
 
 var addrParser = protocol.NewAddressParser(
@@ -468,7 +463,7 @@ type ServerStreamWriter struct {
 	method       *CipherMethod
 	psk          []byte
 	clientSalt   []byte
-	streamWriter *StreamWriter
+	streamWriter atomic.Pointer[StreamWriter]
 }
 
 func NewServerStreamWriter(w io.Writer, method *CipherMethod, psk []byte, clientSalt []byte) *ServerStreamWriter {
@@ -528,9 +523,10 @@ func (s *ServerStreamWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		return nil
 	}
 
-	if s.streamWriter == nil {
+	sw := s.streamWriter.Load()
+	if sw == nil {
 		s.mu.Lock()
-		if s.streamWriter == nil {
+		if sw = s.streamWriter.Load(); sw == nil {
 			firstBuf := mb[0]
 			firstBytes := firstBuf.Bytes()
 			chunkSize := len(firstBytes)
@@ -538,13 +534,14 @@ func (s *ServerStreamWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 				chunkSize = MaxPacketSize
 			}
 			firstPayload := firstBytes[:chunkSize]
-			sw, err := s.sendHeaderWithFirstPayload(firstPayload)
+			var err error
+			sw, err = s.sendHeaderWithFirstPayload(firstPayload)
 			if err != nil {
 				s.mu.Unlock()
 				buf.ReleaseMulti(mb)
 				return err
 			}
-			s.streamWriter = sw
+			s.streamWriter.Store(sw)
 
 			firstBuf.Advance(int32(chunkSize))
 			if firstBuf.IsEmpty() {
@@ -558,25 +555,27 @@ func (s *ServerStreamWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		}
 	}
 
-	return s.streamWriter.WriteMultiBuffer(mb)
+	return sw.WriteMultiBuffer(mb)
 }
 
 func (s *ServerStreamWriter) Write(p []byte) (int, error) {
 	n := len(p)
-	if s.streamWriter == nil {
+	sw := s.streamWriter.Load()
+	if sw == nil {
 		s.mu.Lock()
-		if s.streamWriter == nil {
+		if sw = s.streamWriter.Load(); sw == nil {
 			chunkSize := len(p)
 			if chunkSize > MaxPacketSize {
 				chunkSize = MaxPacketSize
 			}
 			firstPayload := p[:chunkSize]
-			sw, err := s.sendHeaderWithFirstPayload(firstPayload)
+			var err error
+			sw, err = s.sendHeaderWithFirstPayload(firstPayload)
 			if err != nil {
 				s.mu.Unlock()
 				return 0, err
 			}
-			s.streamWriter = sw
+			s.streamWriter.Store(sw)
 			p = p[chunkSize:]
 		}
 		s.mu.Unlock()
@@ -585,20 +584,20 @@ func (s *ServerStreamWriter) Write(p []byte) (int, error) {
 		}
 	}
 
-	_, err := s.streamWriter.Write(p)
+	_, err := sw.Write(p)
 	return n, err
 }
 
 func (s *ServerStreamWriter) Close() error {
-	if s.streamWriter == nil {
+	if s.streamWriter.Load() == nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.streamWriter == nil {
+		if s.streamWriter.Load() == nil {
 			sw, err := s.sendHeaderWithFirstPayload(nil)
 			if err != nil {
 				return err
 			}
-			s.streamWriter = sw
+			s.streamWriter.Store(sw)
 		}
 	}
 	return nil
@@ -625,33 +624,4 @@ func InitServerStream(conn net.Conn, method *CipherMethod, psk, saltSlice []byte
 		return nil, nil, ErrSaltNotUnique
 	}
 	return reader, reqHeader, nil
-}
-
-func TransportTCP(ctx context.Context, sessionPolicy policy.Session, reader buf.Reader, writer buf.Writer, link *transport.Link) error {
-	ctx, cancel := context.WithCancel(ctx)
-	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
-	defer timer.SetTimeout(0)
-	ctx = policy.ContextWithBufferPolicy(ctx, sessionPolicy.Buffer)
-
-	requestDone := func() error {
-		defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
-		return buf.Copy(reader, link.Writer, buf.UpdateActivity(timer))
-	}
-
-	responseDone := func() error {
-		defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
-		if c, ok := writer.(io.Closer); ok {
-			defer c.Close()
-		}
-		return buf.Copy(link.Reader, writer, buf.UpdateActivity(timer))
-	}
-
-	requestDoneAndCloseWriter := task.OnSuccess(requestDone, task.Close(link.Writer))
-	if err := task.Run(ctx, requestDoneAndCloseWriter, responseDone); err != nil {
-		common.Interrupt(link.Reader)
-		common.Interrupt(link.Writer)
-		return errors.New("connection ends").Base(err)
-	}
-
-	return nil
 }

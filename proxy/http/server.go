@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/common"
@@ -18,7 +20,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	http_proto "github.com/xtls/xray-core/common/protocol/http"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/common/task"
+	"github.com/xtls/xray-core/common/signal/done"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
 	"github.com/xtls/xray-core/features/routing"
@@ -91,6 +93,7 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 // Other parts are the same as the process function
 func (s *Server) ProcessWithFirstbyte(ctx context.Context, network net.Network, conn stat.Connection, dispatcher routing.Dispatcher, firstbyte ...byte) error {
 	inbound := session.InboundFromContext(ctx)
+	inbound.OnlineContext = ctx
 	inbound.Name = "http"
 	inbound.CanSpliceCopy = 2
 	inbound.User = &protocol.MemoryUser{
@@ -202,23 +205,10 @@ func (s *Server) handleConnect(ctx context.Context, _ *http.Request, buffer *buf
 
 var errWaitAnother = errors.New("keep alive")
 
-func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, writer io.Writer, dest net.Destination, dispatcher routing.Dispatcher) error {
+func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, client net.Conn, dest net.Destination, dispatcher routing.Dispatcher) (result error) {
 	if !s.config.AllowTransparent && request.URL.Host == "" {
 		// RFC 2068 (HTTP/1.1) requires URL to be absolute URL in HTTP proxy.
-		response := &http.Response{
-			Status:        "Bad Request",
-			StatusCode:    400,
-			Proto:         "HTTP/1.1",
-			ProtoMajor:    1,
-			ProtoMinor:    1,
-			Header:        http.Header(make(map[string][]string)),
-			Body:          nil,
-			ContentLength: 0,
-			Close:         true,
-		}
-		response.Header.Set("Proxy-Connection", "close")
-		response.Header.Set("Connection", "close")
-		return response.Write(writer)
+		return writePlainHTTPError(client, http.StatusBadRequest)
 	}
 
 	if len(request.URL.Host) > 0 {
@@ -231,9 +221,7 @@ func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, wri
 		request.Header.Set("User-Agent", "")
 	}
 
-	content := &session.Content{
-		Protocol: "http/1.1",
-	}
+	content := &session.Content{Protocol: "http/1.1"}
 
 	content.SetAttribute(":method", strings.ToUpper(request.Method))
 	content.SetAttribute(":path", request.URL.Path)
@@ -244,103 +232,162 @@ func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, wri
 
 	ctx = session.ContextWithContent(ctx, content)
 
-	link, err := dispatcher.Dispatch(ctx, dest)
+	route, cancel := context.WithCancel(ctx)
+	route = session.ContextWithOutbounds(route, []*session.Outbound{{}})
+	input := buf.NewInbox(route, policy.BufferPolicyFromContext(ctx).PerConnection)
+	reader, pipeWriter := io.Pipe()
+	output := plainHTTPReply{PipeWriter: pipeWriter, done: done.New()}
+	stop := context.AfterFunc(ctx, func() {
+		client.Close()
+		output.CloseWithError(ctx.Err())
+	})
+	defer stop()
+
+	request.Header.Set("Connection", "close")
+	body := &plainHTTPBody{ReadCloser: request.Body, remaining: request.ContentLength}
+	if request.ContentLength != 0 {
+		request.Body = body
+	}
+
+	sent := make(chan error, 1)
+	drain := false
+	defer func() {
+		reader.Close()
+		if drain {
+			select {
+			case err := <-sent:
+				if err != nil {
+					cancel()
+					result = err
+				}
+				input.Close()
+				return
+			case <-route.Done():
+			}
+		}
+		cancel()
+		if request.ContentLength != 0 && !body.consumed.Load() {
+			client.Close()
+		}
+		if err := <-sent; drain && err != nil {
+			result = err
+		}
+	}()
+	go func() {
+		writer := buf.NewBufferedWriter(input)
+		common.Must(writer.SetBuffered(false))
+		err := request.Write(writer)
+		if err != nil && errors.Cause(err) != io.ErrClosedPipe {
+			output.CloseWithError(err)
+		}
+		sent <- err
+	}()
+	go func() {
+		defer cancel()
+		if err := dispatcher.DispatchLink(route, dest, &transport.Link{Reader: input, Writer: output}); err != nil {
+			output.CloseWithError(err)
+			return
+		}
+		select {
+		case <-output.done.Wait():
+		case <-route.Done():
+		}
+	}()
+
+	continued := false
+	response, err := readResponseAndHandle100Continue(bufio.NewReaderSize(reader, buf.Size), request, client, &continued)
 	if err != nil {
-		return err
+		errors.LogWarningInner(ctx, err, "failed to read response from ", request.Host)
+		return writePlainHTTPError(client, http.StatusServiceUnavailable)
 	}
 
-	// Plain HTTP request is not a stream. The request always finishes before response. Hense request has to be closed later.
-	defer common.Close(link.Writer)
-	var result error = errWaitAnother
-
-	requestDone := func() error {
-		request.Header.Set("Connection", "close")
-
-		requestWriter := buf.NewBufferedWriter(link.Writer)
-		common.Must(requestWriter.SetBuffered(false))
-		if err := request.Write(requestWriter); err != nil {
-			return errors.New("failed to write whole request").Base(err)
-		}
-		return nil
+	http_proto.RemoveHopByHopHeaders(response.Header)
+	expectContinue := strings.EqualFold(strings.TrimSpace(request.Header.Get("Expect")), "100-continue")
+	acceptBody := continued || !expectContinue || request.ContentLength == 0 || body.consumed.Load()
+	response.Close = response.ContentLength < 0 || !acceptBody
+	if !response.Close {
+		response.Header.Set("Proxy-Connection", "keep-alive")
+		response.Header.Set("Connection", "keep-alive")
+		response.Header.Set("Keep-Alive", "timeout=60")
 	}
-
-	responseDone := func() error {
-		responseReader := bufio.NewReaderSize(&buf.BufferedReader{Reader: link.Reader}, buf.Size)
-		response, err := readResponseAndHandle100Continue(responseReader, request, writer)
-		if err == nil {
-			http_proto.RemoveHopByHopHeaders(response.Header)
-			if response.ContentLength >= 0 {
-				response.Header.Set("Proxy-Connection", "keep-alive")
-				response.Header.Set("Connection", "keep-alive")
-				response.Header.Set("Keep-Alive", "timeout=60")
-				response.Close = false
-			} else {
-				response.Close = true
-				result = nil
-			}
-			defer response.Body.Close()
-		} else {
-			errors.LogWarningInner(ctx, err, "failed to read response from ", request.Host)
-			response = &http.Response{
-				Status:        "Service Unavailable",
-				StatusCode:    503,
-				Proto:         "HTTP/1.1",
-				ProtoMajor:    1,
-				ProtoMinor:    1,
-				Header:        http.Header(make(map[string][]string)),
-				Body:          nil,
-				ContentLength: 0,
-				Close:         true,
-			}
-			response.Header.Set("Connection", "close")
-			response.Header.Set("Proxy-Connection", "close")
-		}
-		if err := response.Write(writer); err != nil {
-			return errors.New("failed to write response").Base(err)
-		}
-		return nil
+	if err := response.Write(client); err != nil {
+		return errors.New("failed to write response").Base(err)
 	}
-
-	if err := task.Run(ctx, requestDone, responseDone); err != nil {
-		common.Interrupt(link.Reader)
-		common.Interrupt(link.Writer)
-		return errors.New("connection ends").Base(err)
+	drain = acceptBody
+	if !response.Close {
+		return errWaitAnother
 	}
-
-	return result
+	return nil
 }
 
-// Sometimes, server might send 1xx response to client
-// it should not be processed by http proxy handler, just forward it to client
-func readResponseAndHandle100Continue(r *bufio.Reader, req *http.Request, writer io.Writer) (*http.Response, error) {
-	// Wait for the HTTP/1.x status prefix before inspecting the buffered response.
-	r.Peek(12)
-	peekBytes, err := r.Peek(min(56, r.Buffered()))
-	if err == nil || err == bufio.ErrBufferFull {
-		str := string(peekBytes)
-		ResponseLine := strings.Split(str, "\r\n")[0]
-		_, status, _ := strings.Cut(ResponseLine, " ")
-		// only handle 1xx response
-		if strings.HasPrefix(status, "1") {
-			ResponseHeader1xx := []byte{}
-			// read until \r\n\r\n (end of http response header)
-			for {
-				data, err := r.ReadSlice('\n')
-				if err != nil {
-					return nil, errors.New("failed to read http 1xx response").Base(err)
-				}
-				ResponseHeader1xx = append(ResponseHeader1xx, data...)
-				if len(ResponseHeader1xx) >= 4 && bytes.Equal(ResponseHeader1xx[len(ResponseHeader1xx)-4:], []byte{'\r', '\n', '\r', '\n'}) {
-					break
-				}
-				if len(ResponseHeader1xx) > 1024 {
-					return nil, errors.New("too big http 1xx response")
-				}
+type plainHTTPBody struct {
+	io.ReadCloser
+	remaining int64
+	consumed  atomic.Bool
+}
+
+func (b *plainHTTPBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.remaining -= int64(n)
+	if b.remaining == 0 || err == io.EOF {
+		b.consumed.Store(true)
+	}
+	return n, err
+}
+
+type plainHTTPReply struct {
+	*io.PipeWriter
+	done *done.Instance
+}
+
+func (w plainHTTPReply) Close() error {
+	return w.CloseWithError(nil)
+}
+
+func (w plainHTTPReply) CloseWithError(err error) error {
+	defer w.done.Close()
+	return w.PipeWriter.CloseWithError(err)
+}
+
+func (w plainHTTPReply) WriteMultiBuffer(batch buf.MultiBuffer) error {
+	return (&buf.SequentialWriter{Writer: w.PipeWriter}).WriteMultiBuffer(batch)
+}
+
+func (w plainHTTPReply) MuxReplyDestination() (buf.Writer, func(buf.Writer) buf.Writer) {
+	return w, nil
+}
+
+func writePlainHTTPError(client io.Writer, status int) error {
+	return common.Error2(fmt.Fprintf(client, "HTTP/1.1 %d %s\r\nContent-Length: 0\r\nConnection: close\r\nProxy-Connection: close\r\n\r\n",
+		status, http.StatusText(status)))
+}
+
+// Forward provisional responses before parsing the final response.
+func readResponseAndHandle100Continue(r *bufio.Reader, req *http.Request, writer io.Writer, continued ...*bool) (*http.Response, error) {
+	for {
+		prefix, err := r.Peek(12)
+		if err != nil || !bytes.HasPrefix(prefix, []byte("HTTP/1.")) || prefix[9] != '1' {
+			return http.ReadResponse(r, req)
+		}
+		isContinue := bytes.Equal(prefix[9:12], []byte("100"))
+		var header []byte
+		for !bytes.HasSuffix(header, []byte("\r\n\r\n")) {
+			line, err := r.ReadSlice('\n')
+			if err != nil {
+				return nil, err
 			}
-			writer.Write(ResponseHeader1xx)
+			header = append(header, line...)
+			if len(header) > 1024 {
+				return nil, errors.New("too big http 1xx response")
+			}
+		}
+		if _, err := writer.Write(header); err != nil {
+			return nil, err
+		}
+		if isContinue && len(continued) != 0 {
+			*continued[0] = true
 		}
 	}
-	return http.ReadResponse(r, req)
 }
 
 func init() {

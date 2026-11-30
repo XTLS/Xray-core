@@ -178,6 +178,8 @@ func (s *Server) processTCP(ctx context.Context, conn stat.Connection, dispatche
 			}
 		}
 		errCh := make(chan error, 1)
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
 		go func() {
 			errCh <- s.handleUDPPayload(ctx, udpConn, dispatcher)
 		}()
@@ -185,6 +187,7 @@ func (s *Server) processTCP(ctx context.Context, conn stat.Connection, dispatche
 		// Close UDP if TCP connection is closed
 		// Or Close TCP if UDP is idle timeout
 		io.Copy(buf.DiscardBytes, conn)
+		cancel()
 		tempUDPConn.Close()
 		return <-errCh
 	}

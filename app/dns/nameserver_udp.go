@@ -2,7 +2,6 @@ package dns
 
 import (
 	"context"
-	"io"
 	"net/url"
 	"strings"
 	"sync"
@@ -10,7 +9,6 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol/dns"
@@ -18,7 +16,6 @@ import (
 	"github.com/xtls/xray-core/common/task"
 	dns_feature "github.com/xtls/xray-core/features/dns"
 	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/udp"
 	"golang.org/x/net/dns/dnsmessage"
@@ -76,32 +73,14 @@ func NewUDPNameServer(url *url.URL, dispatcher routing.Dispatcher, local bool, d
 			return nil, err
 		}
 	}
-	if local {
-		dispatcher = &localUDPDispatcher{dispatcher}
-	}
 	s := NewClassicNameServer(net.UDPDestination(net.ParseAddress(url.Hostname()), port), dispatcher, disableCache, serveStale, serveExpiredTTL, clientIP)
 	if local {
 		s.cacheController.name = "UDPL//" + s.address.NetAddr()
+		s.udpServer = udp.NewLocalDispatcher(func(ctx context.Context, dest net.Destination) (net.Conn, error) {
+			return internet.DialSystem(ctx, dest, nil)
+		}, s.HandleResponse)
 	}
 	return s, nil
-}
-
-type localUDPDispatcher struct {
-	routing.Dispatcher
-}
-
-func (*localUDPDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
-	conn, err := internet.DialSystem(ctx, dest, nil)
-	if err != nil {
-		return nil, err
-	}
-	return &transport.Link{
-		Reader: &struct {
-			buf.Reader
-			io.Closer
-		}{buf.NewPacketReader(conn), conn},
-		Writer: buf.NewWriter(conn),
-	}, nil
 }
 
 // Name implements Server.
@@ -176,7 +155,9 @@ func (s *ClassicNameServer) HandleResponse(ctx context.Context, packet *udp_prot
 			newReq.msg = &newMsg
 			s.addPendingRequest(&newReq)
 			b, _ := dns.PackMessage(newReq.msg)
-			s.udpServer.Dispatch(toDnsContext(newReq.ctx, s.address.String()), *s.address, b)
+			// The response runs in the outbound writer. Let it return before
+			// the retry waits for space in that outbound's request queue.
+			go s.udpServer.Dispatch(toDnsContext(newReq.ctx, s.address.String()), *s.address, b)
 			return
 		}
 	}

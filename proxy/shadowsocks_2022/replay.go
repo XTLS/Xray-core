@@ -1,6 +1,7 @@
 package shadowsocks_2022
 
 import (
+	"context"
 	"crypto/cipher"
 	"sync"
 	"sync/atomic"
@@ -10,7 +11,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/utils"
-	"github.com/xtls/xray-core/transport"
+	"github.com/xtls/xray-core/transport/internet/udp"
 )
 
 const (
@@ -91,10 +92,13 @@ type ServerUDPSession struct {
 	serverHeaderBlock cipher.Block
 	serverChaCha      cipher.AEAD
 
-	manager     *UDPSessionManager
-	link        atomic.Pointer[transport.Link]
-	timer       *signal.ActivityTimer
-	currentConn atomic.Value // stores stat.Connection
+	manager   *UDPSessionManager
+	route     *udp.Dispatcher
+	routeCtx  context.Context
+	routeDest net.Destination
+	timer     *signal.ActivityTimer
+	peer      *udpSessionPeer
+	closed    bool
 }
 
 func (s *ServerUDPSession) CheckPacketID(packetID uint64) bool {
@@ -106,7 +110,7 @@ func (s *ServerUDPSession) CheckPacketID(packetID uint64) bool {
 func (s *ServerUDPSession) Commit(packetID uint64, bodyAead cipher.AEAD, user *protocol.MemoryUser, userPSK []byte) bool {
 	s.Lock()
 	defer s.Unlock()
-	if s.User != nil && user != nil && s.User != user {
+	if s.closed || (s.User != nil && user != nil && s.User != user) {
 		return false
 	}
 	if !s.Window.CheckAndAdd(packetID) {
@@ -177,10 +181,9 @@ func (m *UDPSessionManager) cleanup(now int64) {
 	if timeoutSec <= 0 {
 		timeoutSec = 60
 	}
-	m.sessions.Range(func(k uint64, v *ServerUDPSession) bool {
+	m.sessions.Range(func(_ uint64, v *ServerUDPSession) bool {
 		if now-v.LastActive.Load() > timeoutSec {
-			m.sessions.Delete(k)
-			v.Close()
+			v.close(nil, now-timeoutSec)
 		}
 		return true
 	})

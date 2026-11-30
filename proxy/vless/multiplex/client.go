@@ -12,6 +12,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
+	"github.com/xtls/xray-core/features/policy"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/transport"
@@ -92,32 +93,89 @@ func (deferredWriterClose) DeferWriterClose() bool { return true }
 // Dispatch runs a logical child. The caller owns the application endpoints.
 func Dispatch(ctx context.Context, link *transport.Link, admit func(context.Context, *Session) error, finish ...func(context.Context)) error {
 	s := NewSession(ctx, link)
+	caller := ctx
+	if session.TimeoutOnlyFromContext(ctx) {
+		caller = context.WithoutCancel(ctx)
+	}
+	var replies *buf.Inbox
+	var destination buf.Writer
+	if sink, ok := link.Writer.(buf.MuxReplyDestination); ok {
+		var decorate func(buf.Writer) buf.Writer
+		if destination, decorate = sink.MuxReplyDestination(); destination != nil {
+			replies = buf.NewInbox(caller, policy.BufferPolicyFromContext(ctx).PerConnection)
+			s.output = replies
+			if decorate != nil {
+				s.output = decorate(replies)
+			}
+		}
+	}
 	if err := admit(ctx, s); err != nil {
+		if replies != nil {
+			replies.Interrupt()
+		}
 		return err
 	}
 	go fetchInput(ctx, s)
-	callerDone := ctx.Done()
-	if session.TimeoutOnlyFromContext(ctx) {
-		callerDone = nil
+	var err error
+	var writingResponse bool
+	if replies != nil {
+		err = deliverReplies(caller, s, replies, destination)
+		_, writingResponse = err.(deferredWriterClose)
+	} else {
+		select {
+		case <-caller.Done():
+			s.Close()
+		case <-s.WaitClosed():
+		}
+		writingResponse = s.writingResponse.Load()
 	}
-	select {
-	case <-callerDone:
-		s.Close()
-	case <-s.WaitClosed():
-	}
-	// The session is sealed. Only a response write already in progress can
-	// still hold the application writer.
-	writingResponse := s.writingResponse.Load()
+	// A physical write already in progress can still hold the writer.
 	if len(finish) != 0 {
 		if writingResponse {
 			go finish[0](s.parent.ctx)
+			return nil
 		} else {
 			finish[0](s.parent.ctx)
 		}
 	} else if writingResponse {
 		return deferredWriterClose{}
 	}
-	return nil
+	return err
+}
+
+func deliverReplies(ctx context.Context, s *Session, inbox *buf.Inbox, destination buf.Writer) error {
+	done := make(chan error, 1)
+	go func() {
+		err := buf.Copy(inbox, destination)
+		if err != nil {
+			inbox.Interrupt()
+			s.Interrupt()
+		}
+		done <- err
+	}()
+	select {
+	case <-s.WaitClosed():
+		s.parent.RLock()
+		failed := s.endFailed
+		s.parent.RUnlock()
+		if !failed {
+			inbox.Close()
+			select {
+			case err := <-done:
+				return err
+			case <-ctx.Done():
+			}
+		}
+	case <-ctx.Done():
+		s.Close()
+	}
+	inbox.Interrupt()
+	select {
+	case err := <-done:
+		return err
+	default:
+		return deferredWriterClose{}
+	}
 }
 
 // Pool serializes unpublished opening with cancelable admission.
