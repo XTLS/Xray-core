@@ -39,32 +39,34 @@ func init() {
 
 func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig, ed []byte) (net.Conn, error) {
 	wsSettings := streamSettings.ProtocolSettings.(*Config)
+	deferred := wsSettings.Ed > 0
 	var stopCancel func() bool
 	defer func() {
 		if stopCancel != nil {
 			stopCancel()
 		}
 	}()
-	dialTCP := func(dialCtx context.Context) (net.Conn, error) {
+	dialTCP := func() (net.Conn, error) {
 		var conn net.Conn
 		var err error
 		if streamSettings.FinalMask != nil {
-			conn, err = streamSettings.FinalMask.DialTCP(dialCtx, dest)
+			conn, err = streamSettings.FinalMask.DialTCP(ctx, dest)
 		} else {
-			conn, err = internet.DialSystem(dialCtx, dest, streamSettings.SocketSettings)
+			conn, err = internet.DialSystem(ctx, dest, streamSettings.SocketSettings)
 		}
 		if err != nil {
 			return nil, errors.New("failed to dial to dest").Base(err)
 		}
-		// The HTTP upgrade may already be blocked on the socket when Close
-		// cancels the dial. Stop watching before handing the socket to callers.
-		stopCancel = context.AfterFunc(ctx, func() { conn.Close() })
+		if deferred {
+			// Close must also interrupt an HTTP upgrade already blocked on the socket.
+			stopCancel = context.AfterFunc(ctx, func() { conn.Close() })
+		}
 		return conn, nil
 	}
 
 	dialer := &websocket.Dialer{
-		NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialTCP(ctx)
+		NetDial: func(_, _ string) (net.Conn, error) {
+			return dialTCP()
 		},
 		ReadBufferSize:   4 * 1024,
 		WriteBufferSize:  4 * 1024,
@@ -79,8 +81,8 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 		tlsConfig := tConfig.GetTLSConfig(tls.WithDestination(dest), tls.WithNextProto("http/1.1"))
 		dialer.TLSClientConfig = tlsConfig
 		if fingerprint := tls.GetFingerprint(tConfig.Fingerprint); fingerprint != nil {
-			dialer.NetDialTLSContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
-				pconn, err := dialTCP(ctx)
+			dialer.NetDialTLSContext = func(_ context.Context, _, addr string) (net.Conn, error) {
+				pconn, err := dialTCP()
 				if err != nil {
 					return nil, err
 				}
@@ -88,13 +90,17 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 				// TLS and apply the handshake
 				cn := tls.UClient(pconn, tlsConfig, fingerprint).(*tls.UConn)
 				if err := cn.WebsocketHandshakeContext(ctx); err != nil {
-					pconn.Close()
+					if deferred {
+						pconn.Close()
+					}
 					errors.LogErrorInner(ctx, err, "failed to dial to "+addr)
 					return nil, err
 				}
 				if !tlsConfig.InsecureSkipVerify {
 					if err := cn.VerifyHostname(tlsConfig.ServerName); err != nil {
-						pconn.Close()
+						if deferred {
+							pconn.Close()
+						}
 						errors.LogErrorInner(ctx, err, "failed to dial to "+addr)
 						return nil, err
 					}
@@ -118,7 +124,13 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 		}
 		uri := protocol + "://" + host + wsSettings.GetNormalizedPath()
 
-		conn, err := browser_dialer.DialWSContext(ctx, uri, ed)
+		var conn *websocket.Conn
+		var err error
+		if deferred {
+			conn, err = browser_dialer.DialWSContext(ctx, uri, ed)
+		} else {
+			conn, err = browser_dialer.DialWS(uri, ed)
+		}
 		if err != nil {
 			return nil, err
 		}

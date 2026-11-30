@@ -3,8 +3,6 @@ package websocket
 import (
 	"io"
 	"net"
-	"os"
-	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -25,13 +23,6 @@ type connection struct {
 	reader     io.Reader
 	remoteAddr net.Addr
 	keepalive  *task.Periodic
-
-	writeMu      sync.Mutex
-	deadlineMu   sync.Mutex
-	writeUntil   time.Time
-	writeTimer   *time.Timer
-	writing      bool
-	writeExpired bool
 }
 
 func NewConnection(conn *websocket.Conn, remoteAddr net.Addr, extraReader io.Reader, heartbeatPeriod uint32) *connection {
@@ -92,31 +83,7 @@ func (c *connection) getReader() (io.Reader, error) {
 
 // Write implements io.Writer.
 func (c *connection) Write(b []byte) (int, error) {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	c.deadlineMu.Lock()
-	if !c.writeUntil.IsZero() && !time.Now().Before(c.writeUntil) {
-		c.deadlineMu.Unlock()
-		return 0, os.ErrDeadlineExceeded
-	}
-	c.writing = true
-	c.writeExpired = false
-	c.scheduleWriteDeadline()
-	c.deadlineMu.Unlock()
-
-	err := c.conn.WriteMessage(websocket.BinaryMessage, b)
-	c.deadlineMu.Lock()
-	if c.writeTimer != nil {
-		c.writeTimer.Stop()
-		c.writeTimer = nil
-	}
-	c.writing = false
-	expired := c.writeExpired
-	c.deadlineMu.Unlock()
-	if err != nil {
-		if expired {
-			return 0, os.ErrDeadlineExceeded
-		}
+	if err := c.conn.WriteMessage(websocket.BinaryMessage, b); err != nil {
 		return 0, err
 	}
 	return len(b), nil
@@ -164,38 +131,5 @@ func (c *connection) SetReadDeadline(t time.Time) error {
 }
 
 func (c *connection) SetWriteDeadline(t time.Time) error {
-	c.deadlineMu.Lock()
-	defer c.deadlineMu.Unlock()
-	c.writeUntil = t
-	c.scheduleWriteDeadline()
-	return nil
-}
-
-// scheduleWriteDeadline runs with deadlineMu held. Gorilla uses writer-owned
-// deadline state and overwrites the socket deadline when it writes a frame.
-func (c *connection) scheduleWriteDeadline() {
-	if !c.writing || c.writeExpired {
-		return
-	}
-	if c.writeTimer != nil {
-		c.writeTimer.Stop()
-		c.writeTimer = nil
-	}
-	if c.writeUntil.IsZero() {
-		return
-	}
-	var timer *time.Timer
-	timer = time.AfterFunc(time.Until(c.writeUntil), func() {
-		c.deadlineMu.Lock()
-		if c.writeTimer != timer {
-			c.deadlineMu.Unlock()
-			return
-		}
-		c.writeExpired = true
-		c.deadlineMu.Unlock()
-		// A timed-out frame may be partial, so abort the transport to
-		// unblock the writer and prevent the stream from being reused.
-		c.conn.Close()
-	})
-	c.writeTimer = timer
+	return c.conn.SetWriteDeadline(t)
 }

@@ -68,7 +68,7 @@ func (d *delayDialConn) Write(b []byte) (int, error) {
 	d.mu.Lock()
 	first := !d.started && !d.closed && d.ctx.Err() == nil
 	if first {
-		if !d.writeUntil.IsZero() && !time.Now().Before(d.writeUntil) {
+		if deadlineExpired(d.writeUntil) {
 			d.mu.Unlock()
 			return 0, os.ErrDeadlineExceeded
 		}
@@ -107,6 +107,9 @@ func (d *delayDialConn) finishDial(early []byte) {
 	conn, err := d.dial(d.ctx, early)
 	d.mu.Lock()
 	if !d.closed && d.ctx.Err() == nil {
+		if err == nil && deadlineExpired(d.writeUntil) {
+			err = os.ErrDeadlineExceeded
+		}
 		if err == nil && !d.readUntil.IsZero() {
 			err = conn.SetReadDeadline(d.readUntil)
 		}
@@ -151,7 +154,7 @@ func (d *delayDialConn) wait(write bool) (net.Conn, error) {
 		if write {
 			deadline = d.writeUntil
 		}
-		if !deadline.IsZero() && !time.Now().Before(deadline) {
+		if deadlineExpired(deadline) {
 			if write {
 				// The first payload may already be in the handshake request.
 				d.dialErr = os.ErrDeadlineExceeded
@@ -179,6 +182,10 @@ func (d *delayDialConn) wait(write bool) (net.Conn, error) {
 			timer.Stop()
 		}
 	}
+}
+
+func deadlineExpired(deadline time.Time) bool {
+	return !deadline.IsZero() && !time.Now().Before(deadline)
 }
 
 func (d *delayDialConn) Close() error {
@@ -211,30 +218,47 @@ func (d *delayDialConn) SetWriteDeadline(t time.Time) error {
 
 func (d *delayDialConn) setDeadline(t time.Time, read, write bool) error {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.closed {
+		d.mu.Unlock()
 		return net.ErrClosed
 	}
 	if d.dialErr != nil {
-		return d.dialErr
+		err := d.dialErr
+		d.mu.Unlock()
+		return err
 	}
-	if d.conn != nil {
-		switch {
-		case read && write:
-			return d.conn.SetDeadline(t)
-		case read:
-			return d.conn.SetReadDeadline(t)
-		default:
-			return d.conn.SetWriteDeadline(t)
+	conn := d.conn
+	if conn == nil {
+		if read {
+			d.readUntil = t
 		}
+		if write {
+			d.writeUntil = t
+		}
+		close(d.changed)
+		d.changed = make(chan struct{})
+		d.mu.Unlock()
+		return nil
+	}
+	d.mu.Unlock()
+
+	if !write {
+		return conn.SetReadDeadline(t)
+	}
+	if _, websocket := conn.(*connection); websocket {
+		// Gorilla treats SetWriteDeadline as a writer operation. Apply the
+		// read deadline independently so it can still wake a blocked reader.
+		if read {
+			if err := conn.SetReadDeadline(t); err != nil {
+				return err
+			}
+		}
+		d.writeMu.Lock()
+		defer d.writeMu.Unlock()
+		return conn.SetWriteDeadline(t)
 	}
 	if read {
-		d.readUntil = t
+		return conn.SetDeadline(t)
 	}
-	if write {
-		d.writeUntil = t
-	}
-	close(d.changed)
-	d.changed = make(chan struct{})
-	return nil
+	return conn.SetWriteDeadline(t)
 }

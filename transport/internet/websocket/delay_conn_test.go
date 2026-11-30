@@ -208,7 +208,7 @@ func TestDelayDialConnPublishesToAllWaiters(t *testing.T) {
 }
 
 func TestDelayDialConnEarlyDataOnWire(t *testing.T) {
-	for _, limit := range []uint32{3, 8} {
+	for _, limit := range []uint32{0, 3, 8} {
 		const first = "early"
 		const second = "frame"
 		result := make(chan string, 1)
@@ -237,6 +237,9 @@ func TestDelayDialConnEarlyDataOnWire(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { conn.Close() })
+		if _, deferred := conn.(*delayDialConn); deferred != (limit > 0) {
+			t.Fatalf("deferred dial = %t for Ed = %d", deferred, limit)
+		}
 		if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
@@ -287,64 +290,18 @@ func TestDelayDialConnCancelsHTTPUpgrade(t *testing.T) {
 	awaitDialTest(t, conn.(*delayDialConn).ready)
 }
 
-type blockedFrameConn struct {
-	net.Conn
-	block     chan struct{}
-	started   chan struct{}
-	closed    chan struct{}
-	closeOnce sync.Once
-}
-
-func (c *blockedFrameConn) Write(b []byte) (int, error) {
-	select {
-	case <-c.block:
-		close(c.started)
-		<-c.closed
-		return 0, net.ErrClosed
-	default:
-		return c.Conn.Write(b)
+func TestDelayDialConnPublishesHandshakeError(t *testing.T) {
+	want := errors.New("test handshake failure")
+	conn := newDelayDialConn(t.Context(), 8, func(context.Context, []byte) (net.Conn, error) {
+		return nil, want
+	})
+	t.Cleanup(func() { conn.Close() })
+	read := make(chan error, 1)
+	go func() { _, err := conn.Read(make([]byte, 1)); read <- err }()
+	if _, err := conn.Write([]byte("early")); !errors.Is(err, want) {
+		t.Fatalf("write error = %v, want %v", err, want)
 	}
-}
-
-func (c *blockedFrameConn) Close() error {
-	c.closeOnce.Do(func() { close(c.closed) })
-	return c.Conn.Close()
-}
-
-func TestWebSocketWriteDeadlineInterruptsActiveFrame(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upgrader := gorilla.Upgrader{}
-		peer, err := upgrader.Upgrade(w, r, nil)
-		if err == nil {
-			defer peer.Close()
-			peer.SetReadDeadline(time.Now().Add(3 * time.Second))
-			peer.ReadMessage()
-		}
-	}))
-	t.Cleanup(server.Close)
-	var socket *blockedFrameConn
-	dialer := gorilla.Dialer{NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-		raw, err := (&net.Dialer{}).DialContext(ctx, network, addr)
-		if err != nil {
-			return nil, err
-		}
-		socket = &blockedFrameConn{Conn: raw, block: make(chan struct{}), started: make(chan struct{}), closed: make(chan struct{})}
-		return socket, nil
-	}}
-	ws, _, err := dialer.DialContext(t.Context(), "ws://"+server.Listener.Addr().String(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ws.Close() })
-	conn := NewConnection(ws, ws.RemoteAddr(), nil, 0)
-	close(socket.block)
-	written := make(chan error, 1)
-	go func() { _, err := conn.Write([]byte("frame")); written <- err }()
-	awaitDialTest(t, socket.started)
-	if err := conn.SetWriteDeadline(time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := awaitDialTest(t, written); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("active frame error = %v, want deadline exceeded", err)
+	if err := awaitDialTest(t, read); !errors.Is(err, want) {
+		t.Fatalf("read error = %v, want %v", err, want)
 	}
 }
