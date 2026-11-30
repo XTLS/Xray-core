@@ -1,6 +1,7 @@
 package conf_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/xtls/xray-core/common/geodata"
@@ -107,4 +108,34 @@ func TestFreedomConfig(t *testing.T) {
 			},
 		},
 	})
+}
+
+func TestFreedomConfigTurn(t *testing.T) {
+	cfg := &FreedomConfig{}
+	err := json.Unmarshal([]byte(`{"turn":{"server":"turn.example.com:3478","username":"u","password":"p","realm":"r"}}`), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := cfg.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc := msg.(*freedom.Config)
+	if fc.Turn == nil {
+		t.Fatal("turn not parsed")
+	}
+	if fc.Turn.Server != "turn.example.com:3478" || fc.Turn.Username != "u" || fc.Turn.Password != "p" || fc.Turn.Realm != "r" {
+		t.Fatalf("unexpected turn config: %+v", fc.Turn)
+	}
+}
+
+func TestFreedomConfigNoTurn(t *testing.T) {
+	cfg := &FreedomConfig{}
+	msg, err := cfg.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.(*freedom.Config).Turn != nil {
+		t.Fatal("turn should stay nil when unset")
+	}
 }

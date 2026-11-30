@@ -114,6 +114,7 @@ type Handler struct {
 	firewall        []*Firewall
 	resolveStrategy internet.DomainStrategy
 	usesDialerProxy bool
+	turn            *turnConfig
 }
 
 func buildRule(config *FirewallConfig) (*Firewall, error) {
@@ -221,6 +222,14 @@ func (h *Handler) matchRule(network net.Network, address net.Address, port net.P
 func (h *Handler) Init(config *Config, pm policy.Manager) error {
 	h.config = config
 	h.policyManager = pm
+	turn, err := parseTurnConfig(config.Turn)
+	if err != nil {
+		return err
+	}
+	h.turn = turn
+	if h.turn != nil && h.usesDialerProxy {
+		return errors.New(`"turn" can not be combined with "sockopt.dialerProxy"`)
+	}
 	if h.usesDialerProxy { // freedom is not the final outbound, firewall does not apply
 		if len(config.Firewall) > 0 {
 			errors.LogWarning(context.Background(), `The "firewall" setting is ignored when "sockopt.dialerProxy" is set, since freedom is not the final outbound.`)
@@ -407,7 +416,13 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 			}
 		}
 
-		rawConn, err := dialer.Dial(ctx, destination)
+		var rawConn net.Conn
+		var err error
+		if h.turn != nil && destination.Network == net.Network_UDP {
+			rawConn, err = dialTURN(ctx, h.turn, destination)
+		} else {
+			rawConn, err = dialer.Dial(ctx, destination)
+		}
 		if err != nil {
 			return err
 		}
