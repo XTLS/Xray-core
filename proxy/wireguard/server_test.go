@@ -17,21 +17,31 @@ import (
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/finalmask"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun"
 )
 
 type closeCountingTUN struct {
 	tun.Device
-	closes int
+	closes      atomic.Int32
+	readStopped chan struct{}
 }
 
 func (t *closeCountingTUN) Close() error {
-	t.closes++
+	t.closes.Add(1)
 	return t.Device.Close()
 }
 
-func TestServerStartDeviceClosesOnFailure(t *testing.T) {
+func (t *closeCountingTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
+	n, err := t.Device.Read(bufs, sizes, offset)
+	if err != nil {
+		close(t.readStopped)
+	}
+	return n, err
+}
+
+func TestServerStartClosesOnFailure(t *testing.T) {
 	listenErr := errors.New("test listener failed")
 	for _, tc := range []struct {
 		name string
@@ -41,48 +51,55 @@ func TestServerStartDeviceClosesOnFailure(t *testing.T) {
 		{name: "Up", key: strings.Repeat("01", 32)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Server{}
+			mask := finalmask.NewFinalMask(nil, nil, nil, nil, nil, func(context.Context, net.Addr) (net.PacketConn, error) {
+				return nil, listenErr
+			})
+			s := &Server{
+				conf:           &DeviceConfig{SecretKey: tc.key},
+				src:            net.UDPDestination(net.LocalHostIP, 0),
+				streamSettings: &internet.MemoryStreamConfig{FinalMask: mask},
+				users:          &sync.Map{},
+			}
 			tunDevice, _, err := CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil, 1420, s)
 			if err != nil {
 				t.Fatal(err)
 			}
 			// Consume the initial EventUp so only the explicit Up can open the bind.
 			<-tunDevice.Events()
-			trackedTUN := &closeCountingTUN{Device: tunDevice}
-			s.tun = trackedTUN
-			b := &bind{listenFunc: func(context.Context) (net.PacketConn, error) { return nil, listenErr }}
-			dev := device.NewDevice(trackedTUN, b, device.NewLogger(device.LogLevelSilent, ""))
-			t.Cleanup(dev.Close)
-
-			s.mu.Lock()
-			err = s.startDevice(dev, "private_key="+tc.key+"\n")
-			s.mu.Unlock()
-			if tc.name == "IpcSet" {
-				var ipcErr *device.IPCError
-				if !errors.As(err, &ipcErr) {
-					t.Fatalf("startDevice error = %v, want an IPC error", err)
+			trackedTUN := &closeCountingTUN{Device: tunDevice, readStopped: make(chan struct{})}
+			t.Cleanup(func() {
+				if trackedTUN.closes.Load() == 0 {
+					tunDevice.Close()
 				}
-			} else if !errors.Is(err, listenErr) {
-				t.Fatalf("startDevice error = %v, want %v", err, listenErr)
+			})
+			s.tun = trackedTUN
+
+			err = s.Start()
+			if tc.name == "IpcSet" {
+				if ipcErr, ok := err.(*device.IPCError); !ok || !strings.Contains(ipcErr.Error(), "failed to set private_key") {
+					t.Fatalf("Start error = %v, want the original IPC private key error", err)
+				}
+			} else if err != listenErr {
+				t.Fatalf("Start error = %v, want the original bind error %v", err, listenErr)
 			}
 			select {
-			case <-dev.Wait():
+			case <-trackedTUN.readStopped:
 			default:
-				t.Fatal("device is still open after startup failed")
+				t.Fatal("Start returned before the device stopped reading the TUN")
 			}
 			if s.dev != nil || s.tun != nil {
 				t.Fatal("server retained a device or TUN after startup failed")
 			}
-			if err := s.Start(); err == nil {
-				t.Fatal("Start succeeded with the closed TUN")
+			if err := s.Start(); err == nil || !strings.HasSuffix(err.Error(), "wireguard inbound TUN is closed") {
+				t.Fatalf("second Start error = %v, want a closed TUN error", err)
 			}
 			for range 2 {
 				if err := s.Close(); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if trackedTUN.closes != 1 {
-				t.Fatalf("TUN closed %d times, want 1", trackedTUN.closes)
+			if closes := trackedTUN.closes.Load(); closes != 1 {
+				t.Fatalf("TUN closed %d times, want 1", closes)
 			}
 		})
 	}
