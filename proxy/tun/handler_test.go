@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/transport"
 )
@@ -102,6 +104,31 @@ func (d *testDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination
 	buf.ReleaseMulti(mb)
 
 	return link.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(d.writePayload)})
+}
+
+func TestHandlerFlowAdmissionIsInstanceScoped(t *testing.T) {
+	guarded := WithFlowAdmission(t.Context(), func(xnet.Network, netip.AddrPort, netip.AddrPort) bool {
+		return false
+	})
+	for _, ctx := range []context.Context{guarded, t.Context(), WithFlowAdmission(guarded, nil)} {
+		instance, err := core.NewWithContext(ctx, &core.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { instance.Close() })
+		if err := instance.AddFeature(&testDispatcher{}); err != nil {
+			t.Fatal(err)
+		}
+		obj, err := core.CreateObject(instance, &Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := obj.(*Handler)
+		t.Cleanup(func() { h.Close() })
+		if (h.admit != nil) != (ctx == guarded) {
+			t.Fatal("handler did not retain its instance's admission callback")
+		}
+	}
 }
 
 // closableConn is a connection that is its own writer, as the ones of the stack are

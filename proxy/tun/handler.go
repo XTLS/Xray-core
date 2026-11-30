@@ -23,6 +23,14 @@ import (
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
+type flowAdmissionKey struct{}
+
+// WithFlowAdmission sets the admission callback for TUN inbounds in a Core
+// instance created with this context. A nil callback disables the check.
+func WithFlowAdmission(ctx context.Context, admit FlowAdmission) context.Context {
+	return context.WithValue(ctx, flowAdmissionKey{}, admit)
+}
+
 // Handler is managing object that tie together tun interface, ip stack and dispatch connections to the routing
 type Handler struct {
 	// ctx is detached from the instance's; cancel ends it, and with it every dispatch started from it,
@@ -32,6 +40,7 @@ type Handler struct {
 	config          *Config
 	stack           Stack
 	tun             Tun
+	admit           FlowAdmission
 	policyManager   policy.Manager
 	dispatcher      routing.Dispatcher
 	tag             string
@@ -99,6 +108,7 @@ func (t *Handler) Init(ctx context.Context, pm policy.Manager, dispatcher routin
 		t.sniffingRequest = content.SniffingRequest
 	}
 
+	t.admit, _ = ctx.Value(flowAdmissionKey{}).(FlowAdmission)
 	t.ctx, t.cancel = context.WithCancel(core.ToBackgroundDetachedContext(ctx))
 	t.policyManager = pm
 	t.dispatcher = dispatcher
@@ -172,6 +182,7 @@ func (t *Handler) Start() error {
 		Tun:         tunInterface,
 		MTU:         t.config.MTU,
 		IdleTimeout: t.policyManager.ForLevel(t.config.UserLevel).Timeouts.ConnectionIdle,
+		Admit:       t.admit,
 	}
 	tunStack, err := NewStack(t.ctx, tunStackOptions, t)
 	if err != nil {
