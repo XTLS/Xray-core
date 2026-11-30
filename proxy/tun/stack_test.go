@@ -9,6 +9,7 @@ import (
 	"math"
 	mrand "math/rand/v2"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1152,6 +1153,103 @@ func TestTCPSynAfterClose(t *testing.T) {
 			t.Fatal("the FIN is not acknowledged: flags ", seg.flags, ", ack ", seg.ack-p.seq)
 		}
 		forgotten(t, s)
+	}
+}
+
+func TestTCPFlowAdmission(t *testing.T) {
+	for _, name := range []string{"default", "guarded"} {
+		t.Run(name, func(t *testing.T) {
+			conns := make(chan accepted, 1)
+			p, l := newPeer(t, "192.0.2.1:12345", "198.51.100.2:443")
+			options := StackOptions{Tun: l, MTU: testMTU}
+			allowed, checks := false, 0
+			if name == "guarded" {
+				options.Admit = func(network net.Network, src, dst netip.AddrPort) bool {
+					if network != net.Network_TCP || src != p.src || dst != p.dst {
+						t.Fatalf("unexpected TCP admission tuple: %v %v to %v", network, src, dst)
+					}
+					checks++
+					return allowed
+				}
+			}
+			made, err := NewStack(t.Context(), options, handler(accept(conns)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := made.(*stack)
+			t.Cleanup(func() { s.Close() })
+			syn := p.bytes(p.seq, tcpSyn, nil, nil)
+			if options.Admit != nil {
+				s.Input(syn)
+				if checks != 1 || len(p.sent) != 0 || s.opening.Load() != 0 {
+					t.Fatal("denied SYN started a handshake")
+				}
+				allowed = true
+			}
+			s.Input(syn)
+			synAck := p.receive()
+			p.seq++
+			if synAck.flags != tcpSyn|tcpAck || synAck.ack != p.seq {
+				t.Fatalf("unexpected answer to admitted SYN: flags %x, ack %d", synAck.flags, synAck.ack)
+			}
+			p.ack = synAck.seq + 1
+			allowed = false
+			s.Input(p.bytes(p.seq, tcpAck, nil, nil))
+			a := take(t, conns)
+			if options.Admit == nil {
+				return
+			}
+			if checks != 2 {
+				t.Fatalf("expected two admission checks before the connection was established, got %d", checks)
+			}
+			a.conn.Close()
+			if fin := p.receive(); fin.flags != tcpFin|tcpAck {
+				t.Fatalf("expected FIN for admitted flow, got flags %x", fin.flags)
+			}
+			s.Input(p.bytes(p.seq+1000, tcpSyn, nil, nil))
+			if checks != 3 || len(p.sent) != 0 || s.opening.Load() != 0 {
+				t.Fatal("denied SYN reused an admitted tuple")
+			}
+		})
+	}
+}
+
+func TestUDPFlowAdmissionChecksEachDestination(t *testing.T) {
+	conns := make(chan accepted, 1)
+	p, l := newPeer(t, "[2001:db8::1]:12345", "[2001:db8::2]:53")
+	blocked := netip.MustParseAddrPort("[2001:db8::3]:5353")
+	other := netip.MustParseAddrPort("[2001:db8::4]:53")
+	var checked []netip.AddrPort
+	options := StackOptions{
+		Tun: l,
+		MTU: testMTU,
+		Admit: func(network net.Network, src, dst netip.AddrPort) bool {
+			if network != net.Network_UDP || src != p.src {
+				t.Fatalf("unexpected UDP admission tuple: %v %v to %v", network, src, dst)
+			}
+			checked = append(checked, dst)
+			return dst != blocked
+		},
+	}
+	made, err := NewStack(t.Context(), options, handler(accept(conns)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { made.Close() })
+
+	made.Input(udpPacket(p.src, blocked, []byte("denied first packet")))
+	s := made.(*stack)
+	if len(s.udp.udpConns) != 0 {
+		t.Fatal("denied datagram opened a socket")
+	}
+	made.Input(udpPacket(p.src, p.dst, []byte("first allowed packet")))
+	a := take(t, conns)
+	read(t, a.conn, "first allowed packet")
+	made.Input(udpPacket(p.src, blocked, []byte("denied later packet")))
+	made.Input(udpPacket(p.src, other, []byte("second allowed packet")))
+	read(t, a.conn, "second allowed packet")
+	if want := []netip.AddrPort{blocked, p.dst, blocked, other}; !slices.Equal(checked, want) {
+		t.Fatalf("checked UDP destinations %v, want %v", checked, want)
 	}
 }
 

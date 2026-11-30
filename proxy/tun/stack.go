@@ -32,11 +32,18 @@ type Stack interface {
 	DialUDP() (net.PacketConn, error)
 }
 
+// FlowAdmission decides whether the stack may accept an incoming TCP connection
+// or forward a UDP datagram. It receives the original packet endpoints and runs
+// synchronously before setup or queuing. Different flows may call it concurrently.
+type FlowAdmission func(network net.Network, source, destination netip.AddrPort) bool
+
 // StackOptions for the stack implementation
 type StackOptions struct {
 	Tun         Tun
 	MTU         uint32
 	IdleTimeout time.Duration
+	// Admit is optional. Returning false silently drops the SYN or datagram.
+	Admit FlowAdmission
 	// Addresses are what the stack opens connections from
 	Addresses []netip.Addr
 	// Remote is set if the tun is a tunnel to another system and not the tun of this one: what comes through it
@@ -68,6 +75,7 @@ type stack struct {
 	stamps bool
 	// handle is given every new connection that the other side opens. Without it those are refused
 	handle func(conn net.Conn, destination net.Destination)
+	admit  FlowAdmission
 	udp    *udpConnectionHandler
 	// addresses are what connections are opened from
 	addresses []netip.Addr
@@ -101,6 +109,7 @@ func NewStack(ctx context.Context, options StackOptions, handler ConnectionHandl
 		addresses: options.Addresses,
 		verify:    options.Remote,
 		stamps:    options.Remote,
+		admit:     options.Admit,
 		conns:     make(map[flow]*tcpConn),
 		sockets:   make(map[netip.AddrPort]*udpSocket),
 	}
@@ -340,6 +349,9 @@ func (s *stack) handleTCP(p packet) {
 	if s.opening.Load() >= tcpOpening {
 		return
 	}
+	if s.admit != nil && !s.admit(net.Network_TCP, f.src, f.dst) {
+		return
+	}
 	c = newTCPConn(s, f)
 	c.synchronize(seg)
 	s.mu.Lock()
@@ -401,22 +413,25 @@ func (s *stack) handleUDP(p packet) {
 	if size < udpHeaderSize || size > len(u) {
 		return
 	}
+	srcPort, dstPort := binary.BigEndian.Uint16(u), binary.BigEndian.Uint16(u[2:])
 	var socket *udpSocket
 	if s.handle == nil {
 		// only for a port that was opened from here
 		s.mu.Lock()
-		socket = s.sockets[netip.AddrPortFrom(p.dst, binary.BigEndian.Uint16(u[2:]))]
+		socket = s.sockets[netip.AddrPortFrom(p.dst, dstPort)]
 		s.mu.Unlock()
 		if socket == nil {
 			return
 		}
+	} else if s.admit != nil && !s.admit(net.Network_UDP, netip.AddrPortFrom(p.src, srcPort), netip.AddrPortFrom(p.dst, dstPort)) {
+		return
 	}
 	// the packet waits for its reader, longer than read keeps it
 	b := buf.NewWithSize(int32(size - udpHeaderSize))
 	b.Write(u[udpHeaderSize:size])
-	src := net.UDPDestination(net.IPAddress(p.src.AsSlice()), net.Port(binary.BigEndian.Uint16(u)))
+	src := net.UDPDestination(net.IPAddress(p.src.AsSlice()), net.Port(srcPort))
 	if socket == nil {
-		s.udp.HandlePacket(src, net.UDPDestination(net.IPAddress(p.dst.AsSlice()), net.Port(binary.BigEndian.Uint16(u[2:]))), b)
+		s.udp.HandlePacket(src, net.UDPDestination(net.IPAddress(p.dst.AsSlice()), net.Port(dstPort)), b)
 	} else if b.UDP = &src; !socket.queue.push(b) {
 		b.Release()
 	}
