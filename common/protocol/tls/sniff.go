@@ -132,26 +132,138 @@ func ReadClientHello(data []byte, h *SniffHeader) error {
 	return errNotTLS
 }
 
+const (
+	tlsRecordHeaderLen      = 5
+	tlsHandshakeHeaderLen   = 4
+	tlsRecordTypeHandshake  = 0x16
+	tlsHandshakeClientHello = 0x01
+	maxTLSRecordPayload     = 1 << 14 // 16384 bytes (RFC 8446 §5.1)
+	maxClientHelloLen       = 32767   // bounded by dispatcher sniffer buffer
+	minClientHelloLen       = 42
+)
+
 func SniffTLS(b []byte) (*SniffHeader, error) {
-	if len(b) < 5 {
+	if len(b) < tlsRecordHeaderLen {
 		return nil, common.ErrNoClue
 	}
 
-	if b[0] != 0x16 /* TLS Handshake */ {
+	if b[0] != tlsRecordTypeHandshake {
 		return nil, errNotTLS
 	}
 	if !IsValidTLSVersion(b[1], b[2]) {
 		return nil, errNotTLS
 	}
-	headerLen := int(binary.BigEndian.Uint16(b[3:5]))
-	if 5+headerLen > len(b) {
-		return nil, common.ErrNoClue
+	recordLen := int(binary.BigEndian.Uint16(b[3:5]))
+	if recordLen == 0 || recordLen > maxTLSRecordPayload {
+		return nil, errNotTLS
+	}
+
+	// Fast path for a single-record ClientHello (zero extra allocations).
+	availFirst := len(b) - tlsRecordHeaderLen
+	if availFirst >= tlsHandshakeHeaderLen && recordLen >= tlsHandshakeHeaderLen {
+		if b[tlsRecordHeaderLen] != tlsHandshakeClientHello {
+			return nil, errNotClientHello
+		}
+		handshakeLen := int(b[6])<<16 | int(b[7])<<8 | int(b[8])
+		totalLen := tlsHandshakeHeaderLen + handshakeLen
+		if totalLen < minClientHelloLen || totalLen > maxClientHelloLen {
+			return nil, errNotClientHello
+		}
+		if totalLen <= recordLen {
+			if availFirst < totalLen {
+				return nil, protocol.ErrProtoNeedMoreData
+			}
+			h := &SniffHeader{}
+			if err := ReadClientHello(b[tlsRecordHeaderLen:tlsRecordHeaderLen+totalLen], h); err != nil {
+				return nil, err
+			}
+			return h, nil
+		}
+	}
+
+	// Pass 1: validate consecutive TLS Handshake records without allocating,
+	// reconstruct the 4-byte handshake header across record boundaries if needed,
+	// and verify that all totalLen bytes are available in b.
+	var hdr [tlsHandshakeHeaderLen]byte
+	hdrLen := 0
+	totalLen := -1
+	availPayload := 0
+	offset := 0
+
+	for offset < len(b) {
+		rem := len(b) - offset
+		if rem < tlsRecordHeaderLen {
+			if b[offset] != tlsRecordTypeHandshake {
+				return nil, errNotTLS
+			}
+			if rem >= 3 {
+				if !IsValidTLSVersion(b[offset+1], b[offset+2]) {
+					return nil, errNotTLS
+				}
+			} else if rem == 2 && !IsValidTLSVersion(b[offset+1], 0x01) {
+				return nil, errNotTLS
+			}
+			return nil, protocol.ErrProtoNeedMoreData
+		}
+
+		if b[offset] != tlsRecordTypeHandshake {
+			return nil, errNotTLS
+		}
+		if !IsValidTLSVersion(b[offset+1], b[offset+2]) {
+			return nil, errNotTLS
+		}
+		recLen := int(binary.BigEndian.Uint16(b[offset+3 : offset+5]))
+		if recLen == 0 || recLen > maxTLSRecordPayload {
+			return nil, errNotTLS
+		}
+
+		payloadStart := offset + tlsRecordHeaderLen
+		recAvail := min(recLen, len(b)-payloadStart)
+
+		if hdrLen < tlsHandshakeHeaderLen && recAvail > 0 {
+			n := copy(hdr[hdrLen:], b[payloadStart:payloadStart+recAvail])
+			hdrLen += n
+			if hdr[0] != tlsHandshakeClientHello {
+				return nil, errNotClientHello
+			}
+			if hdrLen == tlsHandshakeHeaderLen {
+				handshakeLen := int(hdr[1])<<16 | int(hdr[2])<<8 | int(hdr[3])
+				totalLen = tlsHandshakeHeaderLen + handshakeLen
+				if totalLen < minClientHelloLen || totalLen > maxClientHelloLen {
+					return nil, errNotClientHello
+				}
+			}
+		}
+
+		availPayload += recAvail
+		if totalLen > 0 && availPayload >= totalLen {
+			break
+		}
+
+		if recAvail < recLen {
+			return nil, protocol.ErrProtoNeedMoreData
+		}
+		offset = payloadStart + recLen
+	}
+
+	if totalLen < 0 || availPayload < totalLen {
+		return nil, protocol.ErrProtoNeedMoreData
+	}
+
+	// Pass 2: reassemble the ClientHello payload across consecutive Handshake records.
+	clientHello := make([]byte, 0, totalLen)
+	offset = 0
+	for len(clientHello) < totalLen {
+		recLen := int(binary.BigEndian.Uint16(b[offset+3 : offset+5]))
+		payloadStart := offset + tlsRecordHeaderLen
+		take := min(recLen, totalLen-len(clientHello))
+		clientHello = append(clientHello, b[payloadStart:payloadStart+take]...)
+		offset = payloadStart + recLen
 	}
 
 	h := &SniffHeader{}
-	err := ReadClientHello(b[5:5+headerLen], h)
-	if err == nil {
-		return h, nil
+	if err := ReadClientHello(clientHello, h); err != nil {
+		return nil, err
 	}
-	return nil, err
+	return h, nil
 }

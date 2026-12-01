@@ -1,10 +1,80 @@
 package tls_test
 
 import (
+	"encoding/binary"
+	"errors"
 	"testing"
 
+	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/protocol"
 	. "github.com/xtls/xray-core/common/protocol/tls"
 )
+
+func buildClientHello(sni string, keySharePayloadLen int) []byte {
+	var exts []byte
+	if keySharePayloadLen > 0 {
+		// Extension 0x0033 (key_share) placed before server_name, as in large post-quantum ClientHellos.
+		exts = binary.BigEndian.AppendUint16(exts, 0x0033)
+		exts = binary.BigEndian.AppendUint16(exts, uint16(keySharePayloadLen))
+		keyShare := make([]byte, keySharePayloadLen)
+		for i := range keyShare {
+			keyShare[i] = byte(i%251 + 1)
+		}
+		exts = append(exts, keyShare...)
+	}
+	if sni != "" {
+		// Extension 0x0000 (server_name)
+		hostName := []byte(sni)
+		listLen := 1 + 2 + len(hostName)
+		extLen := 2 + listLen
+		exts = binary.BigEndian.AppendUint16(exts, 0x0000)
+		exts = binary.BigEndian.AppendUint16(exts, uint16(extLen))
+		exts = binary.BigEndian.AppendUint16(exts, uint16(listLen))
+		exts = append(exts, 0x00) // host_name
+		exts = binary.BigEndian.AppendUint16(exts, uint16(len(hostName)))
+		exts = append(exts, hostName...)
+	}
+
+	var body []byte
+	body = append(body, 0x03, 0x03)             // legacy_version: TLS 1.2
+	body = append(body, make([]byte, 32)...)    // random
+	body = append(body, 0x00)                   // session_id length = 0
+	body = append(body, 0x00, 0x02, 0x13, 0x01) // cipher_suites: TLS_AES_128_GCM_SHA256
+	body = append(body, 0x01, 0x00)             // compression_methods: null
+	body = binary.BigEndian.AppendUint16(body, uint16(len(exts)))
+	body = append(body, exts...)
+
+	handshake := make([]byte, 4+len(body))
+	handshake[0] = 0x01 // ClientHello
+	handshake[1] = byte(len(body) >> 16)
+	handshake[2] = byte(len(body) >> 8)
+	handshake[3] = byte(len(body))
+	copy(handshake[4:], body)
+	return handshake
+}
+
+func frameTLSRecords(payload []byte, recordVersion [2]byte, splitSizes ...int) []byte {
+	var out []byte
+	pos := 0
+	for _, sz := range splitSizes {
+		if pos >= len(payload) {
+			break
+		}
+		end := min(pos+sz, len(payload))
+		chunk := payload[pos:end]
+		out = append(out, 0x16, recordVersion[0], recordVersion[1])
+		out = binary.BigEndian.AppendUint16(out, uint16(len(chunk)))
+		out = append(out, chunk...)
+		pos = end
+	}
+	if pos < len(payload) {
+		chunk := payload[pos:]
+		out = append(out, 0x16, recordVersion[0], recordVersion[1])
+		out = binary.BigEndian.AppendUint16(out, uint16(len(chunk)))
+		out = append(out, chunk...)
+	}
+	return out
+}
 
 func TestTLSHeaders(t *testing.T) {
 	cases := []struct {
@@ -157,5 +227,155 @@ func TestTLSHeaders(t *testing.T) {
 				t.Error("expect domain ", test.domain, " but got ", header.Domain())
 			}
 		}
+	}
+}
+
+func TestSniffTLSMultiRecord(t *testing.T) {
+	smallHello := buildClientHello("a.test", 0)
+	pqHello := buildClientHello("pq.example.com", 3400) // > 3.4 KB post-quantum ClientHello with key_share before SNI
+
+	// Find exact offset of "pq.example.com" inside pqHello to split right through the SNI extension.
+	sniIdx := len(pqHello) - len("pq.example.com")
+
+	tests := []struct {
+		name   string
+		input  []byte
+		domain string
+	}{
+		{
+			name:   "small split into 2 records",
+			input:  frameTLSRecords(smallHello, [2]byte{0x03, 0x01}, 32),
+			domain: "a.test",
+		},
+		{
+			name:   "post-quantum >3KB split into 2 records (SNI in 2nd)",
+			input:  frameTLSRecords(pqHello, [2]byte{0x03, 0x01}, 1600),
+			domain: "pq.example.com",
+		},
+		{
+			name:   "post-quantum >3KB split into 3 records across SNI hostname",
+			input:  frameTLSRecords(pqHello, [2]byte{0x03, 0x03}, 1400, sniIdx-1400+5),
+			domain: "pq.example.com",
+		},
+		{
+			name:   "split inside 4-byte handshake header (1, 2, rest)",
+			input:  frameTLSRecords(pqHello, [2]byte{0x03, 0x01}, 1, 2),
+			domain: "pq.example.com",
+		},
+		{
+			name: "multi-record followed by non-handshake record (ChangeCipherSpec)",
+			input: append(
+				frameTLSRecords(pqHello, [2]byte{0x03, 0x01}, 1200, 1200),
+				0x14, 0x03, 0x03, 0x00, 0x01, 0x01,
+			),
+			domain: "pq.example.com",
+		},
+		{
+			name: "single-record with coalesced trailing handshake bytes",
+			input: func() []byte {
+				coalesced := append(append([]byte(nil), smallHello...), 0x04, 0x00, 0x00, 0x02, 0xaa, 0xbb)
+				return frameTLSRecords(coalesced, [2]byte{0x03, 0x01})
+			}(),
+			domain: "a.test",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h, err := SniffTLS(tt.input)
+			if err != nil {
+				t.Fatalf("SniffTLS failed: %v", err)
+			}
+			if h.Domain() != tt.domain {
+				t.Fatalf("domain = %q, want %q", h.Domain(), tt.domain)
+			}
+			if h.Protocol() != "tls" {
+				t.Fatalf("protocol = %q, want tls", h.Protocol())
+			}
+		})
+	}
+}
+
+func TestSniffTLSIncompleteReturnsNeedMoreData(t *testing.T) {
+	pqHello := buildClientHello("pq-frag.example.com", 3200)
+	singleRec := frameTLSRecords(pqHello, [2]byte{0x03, 0x01})
+	multiRec := frameTLSRecords(pqHello, [2]byte{0x03, 0x01}, 1200, 1200)
+
+	// < 5 bytes still yields common.ErrNoClue.
+	for n := 0; n < 5; n++ {
+		if _, err := SniffTLS(singleRec[:n]); !errors.Is(err, common.ErrNoClue) {
+			t.Fatalf("len=%d: err = %v, want ErrNoClue", n, err)
+		}
+	}
+
+	// Any incomplete prefix of a valid single-record ClientHello >= 5 bytes yields ErrProtoNeedMoreData.
+	for _, cut := range []int{5, 6, 8, 9, 100, 1448, 2896, len(singleRec) - 1} {
+		if _, err := SniffTLS(singleRec[:cut]); !errors.Is(err, protocol.ErrProtoNeedMoreData) {
+			t.Fatalf("singleRec[:%d]: err = %v, want ErrProtoNeedMoreData", cut, err)
+		}
+	}
+	if h, err := SniffTLS(singleRec); err != nil || h.Domain() != "pq-frag.example.com" {
+		t.Fatalf("full singleRec: h=%v err=%v", h, err)
+	}
+
+	// Incomplete prefixes of a valid multi-record ClientHello (including exact record boundary
+	// and partial 1..4 byte header of record 2) must yield ErrProtoNeedMoreData.
+	rec1End := 5 + 1200
+	rec2End := rec1End + 5 + 1200
+	for _, cut := range []int{5, 9, 500, rec1End, rec1End + 1, rec1End + 2, rec1End + 3, rec1End + 4, rec1End + 5, rec1End + 100, rec2End, len(multiRec) - 1} {
+		if _, err := SniffTLS(multiRec[:cut]); !errors.Is(err, protocol.ErrProtoNeedMoreData) {
+			t.Fatalf("multiRec[:%d]: err = %v, want ErrProtoNeedMoreData", cut, err)
+		}
+	}
+	if h, err := SniffTLS(multiRec); err != nil || h.Domain() != "pq-frag.example.com" {
+		t.Fatalf("full multiRec: h=%v err=%v", h, err)
+	}
+}
+
+func TestSniffTLSMalformedAndEdgeCases(t *testing.T) {
+	pqHello := buildClientHello("edge.example.com", 300)
+	rec1Only := frameTLSRecords(pqHello, [2]byte{0x03, 0x01}, 100)[:105]
+
+	cases := []struct {
+		name  string
+		input []byte
+	}{
+		{name: "http traffic", input: []byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")},
+		{name: "ssh banner", input: []byte("SSH-2.0-OpenSSH_9.6\r\n")},
+		{name: "invalid TLS major version", input: []byte{0x16, 0x02, 0x01, 0x00, 0x50, 0x01, 0x00, 0x00, 0x4c}},
+		{name: "zero-length first record", input: []byte{0x16, 0x03, 0x01, 0x00, 0x00}},
+		{name: "record length > 16384", input: []byte{0x16, 0x03, 0x01, 0x40, 0x01, 0x01, 0x00, 0x00, 0x50}},
+		{name: "record length 0xffff", input: []byte{0x16, 0x03, 0x01, 0xff, 0xff, 0x01, 0x00, 0x00, 0x50}},
+		{name: "non-ClientHello handshake type (incomplete)", input: []byte{0x16, 0x03, 0x01, 0x00, 0x50, 0x02}},
+		{name: "non-ClientHello handshake type (1-byte record)", input: []byte{0x16, 0x03, 0x01, 0x00, 0x01, 0x02}},
+		{name: "handshake length too small", input: []byte{0x16, 0x03, 0x01, 0x00, 0x20, 0x01, 0x00, 0x00, 0x10}},
+		{name: "handshake length exceeds max (DoS guard)", input: []byte{0x16, 0x03, 0x01, 0x00, 0x50, 0x01, 0xff, 0xff, 0xff}},
+		{name: "split handshake header exceeds max (1-byte records)", input: frameTLSRecords([]byte{0x01, 0xff, 0xff, 0xff, 0x03, 0x03}, [2]byte{0x03, 0x01}, 1, 1, 1, 1)},
+		{name: "split handshake header too small (1-byte records)", input: frameTLSRecords([]byte{0x01, 0x00, 0x00, 0x05, 0x03, 0x03}, [2]byte{0x03, 0x01}, 1, 1, 1, 1)},
+		{name: "second record non-handshake (Alert)", input: append(append([]byte(nil), rec1Only...), 0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28)},
+		{name: "second record 1-byte non-handshake", input: append(append([]byte(nil), rec1Only...), 0x15)},
+		{name: "second record 2-byte invalid version", input: append(append([]byte(nil), rec1Only...), 0x16, 0x04)},
+		{name: "second record 3-byte invalid version", input: append(append([]byte(nil), rec1Only...), 0x16, 0x02, 0x03)},
+		{name: "second record zero-length", input: append(append([]byte(nil), rec1Only...), 0x16, 0x03, 0x01, 0x00, 0x00)},
+		{name: "second record > 16384", input: append(append([]byte(nil), rec1Only...), 0x16, 0x03, 0x01, 0x40, 0x01)},
+		{name: "ClientHello without SNI", input: frameTLSRecords(buildClientHello("", 100), [2]byte{0x03, 0x01})},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := SniffTLS(tc.input)
+			if err == nil || h != nil {
+				t.Fatalf("expected error, got h=%v err=%v", h, err)
+			}
+			if errors.Is(err, protocol.ErrProtoNeedMoreData) || errors.Is(err, common.ErrNoClue) {
+				t.Fatalf("unexpected retryable error %v for malformed input %q", err, tc.name)
+			}
+		})
+	}
+
+	// Exhaustive prefix sweep to ensure zero panics on any truncation boundary.
+	headerSplit := frameTLSRecords(pqHello, [2]byte{0x03, 0x01}, 1, 2, 1, 50)
+	for i := 0; i <= len(headerSplit); i++ {
+		_, _ = SniffTLS(headerSplit[:i])
 	}
 }

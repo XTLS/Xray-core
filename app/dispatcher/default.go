@@ -424,7 +424,7 @@ func sniffer(ctx context.Context, cReader *cachedReader, metadataOnly bool, netw
 				} else {
 					totalAttempt++
 				}
-				if totalAttempt >= 2 || cacheDeadline <= 0 {
+				if totalAttempt >= 2 || cacheDeadline <= 0 || payload.IsFull() {
 					return nil, errSniffingTimeout
 				}
 			}
