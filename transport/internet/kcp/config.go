@@ -31,3 +31,12 @@ func NewConfig() interface{} {
 		MaxSendingWindow: 2 * 1024 * 1024,
 	}
 }
+
+type Config struct {
+	Mtu              uint32 `json:"mtu,omitempty"`
+	Tti              uint32 `json:"tti,omitempty"`
+	UplinkCapacity   uint32 `json:"uplinkCapacity,omitempty"`
+	DownlinkCapacity uint32 `json:"downlinkCapacity,omitempty"`
+	CwndMultiplier   uint32 `json:"cwndMultiplier,omitempty"`
+	MaxSendingWindow uint32 `json:"maxSendingWindow,omitempty"`
+}

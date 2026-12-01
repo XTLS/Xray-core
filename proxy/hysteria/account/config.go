@@ -9,8 +9,11 @@ import (
 	"github.com/xtls/xray-core/common/utils"
 
 	"github.com/google/uuid"
-	"google.golang.org/protobuf/proto"
 )
+
+type Account struct {
+	Auth string `json:"auth,omitempty"`
+}
 
 func (a *Account) AsAccount() (protocol.Account, error) {
 	var VR net.Port
@@ -36,12 +39,6 @@ func (a *MemoryAccount) Equals(other protocol.Account) bool {
 		return a.Auth == b.Auth
 	}
 	return false
-}
-
-func (a *MemoryAccount) ToProto() proto.Message {
-	return &Account{
-		Auth: a.Auth,
-	}
 }
 
 type Validator struct {

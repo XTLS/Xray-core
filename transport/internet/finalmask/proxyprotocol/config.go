@@ -31,3 +31,7 @@ func (c *Config) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Dest
 func (c *Config) WrapConnServer(_ context.Context, conn net.Conn) (net.Conn, error) {
 	return proxyproto.NewConn(conn, proxyproto.WithPolicy(proxyproto.REQUIRE)), nil
 }
+
+type Config struct {
+	Version uint32 `json:"version,omitempty"`
+}

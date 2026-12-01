@@ -6,13 +6,12 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/xtls/xray-core/app/dns/types"
+	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/common/serial"
 )
 
 // Router selects an outbound handler for a request. Its zero value disables routing rules.
@@ -81,15 +80,11 @@ func (r *Router) PickRoute(ctx routing.Context) (routing.Route, error) {
 	return &Route{Context: ctx, outboundTag: tag, ruleTag: rule.RuleTag}, nil
 }
 
-func (r *Router) AddRule(config *serial.TypedMessage, shouldAppend bool) error {
+func (r *Router) AddRule(config interface{}, shouldAppend bool) error {
 	if r.rules.Load() == nil {
 		return common.ErrNoClue
 	}
-	inst, err := config.GetInstance()
-	if err != nil {
-		return err
-	}
-	if c, ok := inst.(*Config); ok {
+	if c, ok := config.(*Config); ok {
 		return r.ReloadRules(c, shouldAppend)
 	}
 	return errors.New("AddRule: config type error")

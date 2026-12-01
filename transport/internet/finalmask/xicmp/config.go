@@ -22,3 +22,8 @@ func (c *Config) WrapPacketConnClient(_ context.Context, conn net.PacketConn, de
 func (c *Config) WrapPacketConnServer(ctx context.Context, conn net.PacketConn) (net.PacketConn, error) {
 	return NewConnServer(ctx, c)
 }
+
+type Config struct {
+	DGRAM bool     `json:"dgram,omitempty"`
+	IPs   []string `json:"ips,omitempty"`
+}

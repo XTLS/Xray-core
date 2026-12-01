@@ -10,15 +10,12 @@ import (
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
 	. "github.com/xtls/xray-core/infra/conf"
-
-	"google.golang.org/protobuf/proto"
 )
 
 func TestRouterConfig(t *testing.T) {
-	createParser := func() func(string) (proto.Message, error) {
-		return func(s string) (proto.Message, error) {
+	createParser := func() func(string) (interface{}, error) {
+		return func(s string) (interface{}, error) {
 			config := new(RouterConfig)
 			if err := json.Unmarshal([]byte(s), config); err != nil {
 				return nil, err
@@ -103,7 +100,7 @@ func TestRouterConfig(t *testing.T) {
 						Tag:              "b2",
 						OutboundSelector: []string{"test"},
 						Strategy:         "leastload",
-						StrategySettings: serial.ToTypedMessage(&router.StrategyLeastLoadConfig{
+						StrategySettings: &router.StrategyLeastLoadConfig{
 							Costs: []*router.StrategyWeight{
 								{
 									Regexp: true,
@@ -118,7 +115,7 @@ func TestRouterConfig(t *testing.T) {
 							Expected:  6,
 							MaxRTT:    int64(time.Duration(1000) * time.Millisecond),
 							Tolerance: 0.5,
-						}),
+						},
 						FallbackTag: "fall",
 					},
 				},

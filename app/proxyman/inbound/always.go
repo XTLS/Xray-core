@@ -11,11 +11,9 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet"
-	"google.golang.org/protobuf/proto"
 )
 
 func getStatCounter(policyManager *policy.Instance, statsManager *stats.Instance, tag string) (stats.Counter, stats.Counter) {
@@ -62,7 +60,7 @@ type AlwaysOnInboundHandler struct {
 	UplinkCounter   stats.Counter
 	DownlinkCounter stats.Counter
 
-	proxyConfig    proto.Message
+	proxyConfig    interface{}
 	receiverConfig *proxyman.ReceiverConfig
 	dispatcher     routing.Dispatcher
 	mu             sync.Mutex
@@ -71,10 +69,10 @@ type AlwaysOnInboundHandler struct {
 	closeOnce      func() error
 }
 
-// CreateProxy builds an inbound proxy and returns the decoded proxy config.
-type CreateProxy func(context.Context, *serial.TypedMessage) (proxy.Inbound, proto.Message, error)
+// CreateProxy builds an inbound proxy and returns the proxy config.
+type CreateProxy func(context.Context, interface{}) (proxy.Inbound, interface{}, error)
 
-func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *proxyman.ReceiverConfig, settings *serial.TypedMessage, pm *policy.Instance, sm *stats.Instance, dispatcher routing.Dispatcher, create CreateProxy) (*AlwaysOnInboundHandler, error) {
+func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *proxyman.ReceiverConfig, settings interface{}, pm *policy.Instance, sm *stats.Instance, dispatcher routing.Dispatcher, create CreateProxy) (*AlwaysOnInboundHandler, error) {
 	sniffingRequest, err := proxyman.BuildSniffingRequest(receiverConfig.SniffingSettings)
 	if err != nil {
 		return nil, err
@@ -247,12 +245,12 @@ func (h *AlwaysOnInboundHandler) closeResources() error {
 	return nil
 }
 
-// ReceiverSettings returns the serialized receiver configuration.
-func (h *AlwaysOnInboundHandler) ReceiverSettings() *serial.TypedMessage {
-	return serial.ToTypedMessage(h.receiverConfig)
+// ReceiverSettings returns the receiver configuration.
+func (h *AlwaysOnInboundHandler) ReceiverSettings() interface{} {
+	return h.receiverConfig
 }
 
-// ProxySettings returns the serialized proxy configuration.
-func (h *AlwaysOnInboundHandler) ProxySettings() *serial.TypedMessage {
-	return serial.ToTypedMessage(h.proxyConfig)
+// ProxySettings returns the proxy configuration.
+func (h *AlwaysOnInboundHandler) ProxySettings() interface{} {
+	return h.proxyConfig
 }

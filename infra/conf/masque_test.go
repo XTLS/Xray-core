@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	. "github.com/xtls/xray-core/infra/conf"
 	masqueproxy "github.com/xtls/xray-core/proxy/masque"
 	"github.com/xtls/xray-core/transport/internet/masque"
@@ -293,7 +292,7 @@ func TestMasqueServerConfig(t *testing.T) {
 				Users: []*protocol.User{{
 					Email:   "u@example.com",
 					Level:   1,
-					Account: serial.ToTypedMessage(&masqueproxy.Account{Password: "p"}),
+					Account: &masqueproxy.Account{Password: "p"},
 				}},
 				Address: []string{"10.13.0.1/24", "fd13::1/64"},
 				Mtu:     1400,
@@ -305,7 +304,7 @@ func TestMasqueServerConfig(t *testing.T) {
 			Output: &masqueproxy.ServerConfig{
 				Users: []*protocol.User{{
 					Email:   "u",
-					Account: serial.ToTypedMessage(&masqueproxy.Account{Password: "p:q"}),
+					Account: &masqueproxy.Account{Password: "p:q"},
 				}},
 				Address: []string{"10.13.0.1/24"},
 			},

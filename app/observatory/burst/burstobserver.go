@@ -8,7 +8,6 @@ import (
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/signal/done"
-	"google.golang.org/protobuf/proto"
 )
 
 type Observer struct {
@@ -23,7 +22,7 @@ type Observer struct {
 	ohm outbound.Manager
 }
 
-func (o *Observer) GetObservation(ctx context.Context) (proto.Message, error) {
+func (o *Observer) GetObservation(ctx context.Context) (interface{}, error) {
 	return &observatory.ObservationResult{Status: o.createResult()}, nil
 }
 

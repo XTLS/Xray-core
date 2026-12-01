@@ -5,14 +5,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/cmdarg"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/core/configpb"
 	"github.com/xtls/xray-core/infra/conf/serial"
-	"github.com/xtls/xray-core/main/confloader"
-	"google.golang.org/protobuf/proto"
 )
 
 // ConfigFormat is a configurable format of Xray config file.
@@ -40,11 +36,6 @@ var (
 
 // ConfigLoaders contains the built-in loaders keyed by format name.
 var ConfigLoaders = map[string]*ConfigFormat{
-	"protobuf": {
-		Name:      "Protobuf",
-		Extension: []string{"pb", "protobuf"},
-		Loader:    loadProtobuf,
-	},
 	"json": {
 		Name:      "JSON",
 		Extension: []string{"json", "jsonc"},
@@ -104,10 +95,12 @@ func GetFormat(filename string) string {
 }
 
 func LoadConfig(formatName string, input interface{}) (*Config, error) {
+	if formatName == "" || strings.EqualFold(formatName, "auto") {
+		formatName = "auto"
+	}
 	switch v := input.(type) {
 	case cmdarg.Arg:
 		files := make([]*ConfigSource, len(v))
-		hasProtobuf := false
 		for i, file := range v {
 			var f string
 
@@ -117,71 +110,36 @@ func LoadConfig(formatName string, input interface{}) (*Config, error) {
 				} else {
 					f = "json"
 				}
+				if f == "" {
+					return nil, errors.New("Failed to get format of ", file)
+				}
 			} else {
-				f = formatName
+				f = GetFormatByExtension(formatName)
+				if f == "" {
+					return nil, errors.New("Unable to load config in ", formatName)
+				}
 			}
 
-			if f == "" {
-				return nil, errors.New("Failed to get format of ", file)
-			}
-
-			if f == "protobuf" {
-				hasProtobuf = true
-			}
 			files[i] = &ConfigSource{
 				Name:   file,
 				Format: f,
 			}
 		}
 
-		// only one protobuf config file is allowed
-		if hasProtobuf {
-			if len(v) == 1 {
-				return ConfigLoaders["protobuf"].Loader(v)
-			} else {
-				return nil, errors.New("Only one protobuf config file is allowed")
-			}
-		}
-
 		return ConfigBuilderForFiles(files)
 	case io.Reader:
-		if f, found := ConfigLoaders[formatName]; found {
+		fName := GetFormatByExtension(formatName)
+		if fName == "" {
+			fName = strings.ToLower(formatName)
+		}
+		if f, found := ConfigLoaders[fName]; found {
 			return f.Loader(v)
 		} else {
-			return nil, errors.New("Unable to load config in", formatName)
+			return nil, errors.New("Unable to load config in ", formatName)
 		}
 	}
 
 	return nil, errors.New("Unable to load config")
-}
-
-func loadProtobufConfig(data []byte) (*Config, error) {
-	config := new(Config)
-	if err := proto.Unmarshal(data, config); err != nil {
-		return nil, err
-	}
-	return config, nil
-}
-
-func loadProtobuf(input interface{}) (*Config, error) {
-	switch v := input.(type) {
-	case cmdarg.Arg:
-		r, err := confloader.LoadConfig(v[0])
-		if err != nil {
-			return nil, err
-		}
-		data, err := buf.ReadAllToBytes(r)
-		if err != nil {
-			return nil, err
-		}
-		return loadProtobufConfig(data)
-	case io.Reader:
-		data, err := buf.ReadAllToBytes(v)
-		common.Must(err)
-		return loadProtobufConfig(data)
-	default:
-		return nil, errors.New("unknown type")
-	}
 }
 
 func textConfigLoader(format string, load func(io.Reader) (*Config, error)) ConfigLoader {

@@ -63,3 +63,8 @@ func (c *Config) WrapPacketConnServer(_ context.Context, conn net.PacketConn) (n
 	}
 	return &packetConn{PacketConn: conn, filter: f}, nil
 }
+
+type Config struct {
+	BlockedSourceIps []*geodata.IPRule `json:"blockedSourceIps,omitempty"`
+	AllowedSourceIps []*geodata.IPRule `json:"allowedSourceIps,omitempty"`
+}

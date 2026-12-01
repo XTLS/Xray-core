@@ -22,12 +22,12 @@ func TestRunConfigCommands(t *testing.T) {
 	config := filepath.Join(dir, "config.yaml")
 	script := filepath.Join(dir, "config.lua")
 	binary := filepath.Join(dir, "config.pb")
-	message := filepath.Join(dir, "user.tmsg")
+	apiConfig := filepath.Join(dir, "api.json")
 	for path, body := range map[string]string{
-		config:  "{}",
-		script:  "{}",
-		binary:  "",
-		message: `{"type":"xray.app.dispatcher.Config","value":""}`,
+		config:    "{}",
+		script:    "{}",
+		binary:    "",
+		apiConfig: `{"api":{}}`,
 	} {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -47,15 +47,15 @@ func TestRunConfigCommands(t *testing.T) {
 		{"format override", []string{"run", "-test", "-format", "json", "-c", config}, 0, nil},
 		{"invalid extension", []string{"run", "-test", "-format", "json", "-c", script}, 23, nil},
 		{"default command", []string{"-test", "-format", "json", "-c", script}, 23, nil},
-		{"protobuf config", []string{"run", "-test", "-c", binary}, 0, nil},
+		{"protobuf config", []string{"run", "-test", "-c", binary}, 23, nil},
+		{"protobuf format", []string{"run", "-test", "-format", "pb", "-c", config}, 23, nil},
 		{"protobuf error", []string{"run", "-test", "-format", "protobuf", "-c", script}, 23, nil},
+		{"removed api", []string{"run", "-test", "-format", "json", "-c", apiConfig}, 23, nil},
 		{"merged source", []string{"run", "-test", "-format", "json", "-c", config, "-c", script}, 23, nil},
 		{"dump", []string{"run", "-dump", "-c", config}, 0, nil},
+		{"dump protobuf format", []string{"run", "-dump", "-format", "pb", "-c", config}, 23, nil},
 		{"stdin pipe", []string{"run", "-test", "-c", "stdin:"}, 0, nil},
 		{"stdin file", []string{"run", "-test", "-c", "stdin:"}, 0, file},
-		{"convert json", []string{"convert", "json", message}, 0, nil},
-		{"convert pb", []string{"convert", "pb", "-debug", config}, 0, nil},
-		{"convert pb stdin", []string{"convert", "pb", "-debug", "stdin:"}, 0, file},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

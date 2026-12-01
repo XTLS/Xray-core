@@ -5,18 +5,19 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/xtls/xray-core/common/log"
 	. "github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/transport/internet"
 	finalmaskcustom "github.com/xtls/xray-core/transport/internet/finalmask/header/custom"
 	"github.com/xtls/xray-core/transport/internet/splithttp"
 	"github.com/xtls/xray-core/transport/internet/xdrive"
-	"google.golang.org/protobuf/proto"
 )
 
 func TestSocketConfig(t *testing.T) {
-	createParser := func() func(string) (proto.Message, error) {
-		return func(s string) (proto.Message, error) {
+	createParser := func() func(string) (interface{}, error) {
+		return func(s string) (interface{}, error) {
 			config := new(SocketConfig)
 			if err := json.Unmarshal([]byte(s), config); err != nil {
 				return nil, err
@@ -490,10 +491,7 @@ func TestXDriveH3Connections(t *testing.T) {
 		if err != nil {
 			t.Fatalf("alpn %s: %v", c.alpn, err)
 		}
-		xs, err := built.TransportSettings[0].Settings.GetInstance()
-		if err != nil {
-			t.Fatalf("alpn %s: %v", c.alpn, err)
-		}
+		xs := built.TransportSettings[0].Settings
 		if got := xs.(*xdrive.Config).Xmux.MaxConnections; got.From != c.want || got.To != c.want {
 			t.Errorf("alpn %s: maxConnections is %d-%d, want %d", c.alpn, got.From, got.To, c.want)
 		}
@@ -619,7 +617,7 @@ func TestXDriveXmux(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: Build: %v", c.input, err)
 		}
-		if got := built.(*xdrive.Config).Xmux; !proto.Equal(got, c.want) {
+		if got := built.(*xdrive.Config).Xmux; !cmp.Equal(got, c.want, cmpopts.EquateEmpty()) {
 			t.Errorf("%s: xmux is %v, want %v", c.input, got, c.want)
 		}
 	}

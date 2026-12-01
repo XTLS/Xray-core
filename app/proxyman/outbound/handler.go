@@ -17,13 +17,11 @@ import (
 	"github.com/xtls/xray-core/common/dice"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core/configpb"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
-	"google.golang.org/protobuf/proto"
 )
 
 func getStatCounter(policyManager *policy.Instance, statsManager *stats.Instance, tag string) (stats.Counter, stats.Counter) {
@@ -64,14 +62,14 @@ type Handler struct {
 	senderSettings  *proxyman.SenderConfig
 	StreamSettings  *internet.MemoryStreamConfig
 	Transport       internet.Dialer
-	proxyConfig     proto.Message
+	proxyConfig     interface{}
 	Proxy           proxy.Outbound
 	UplinkCounter   stats.Counter
 	DownlinkCounter stats.Counter
 }
 
-// CreateProxy builds an outbound proxy and returns the decoded proxy config.
-type CreateProxy func(context.Context, *serial.TypedMessage) (proxy.Outbound, proto.Message, error)
+// CreateProxy builds an outbound proxy and returns the proxy config.
+type CreateProxy func(context.Context, interface{}) (proxy.Outbound, interface{}, error)
 
 // NewHandler creates a new Handler based on the given configuration.
 func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, pm *policy.Instance, sm *stats.Instance, create CreateProxy) (outbound.Handler, error) {
@@ -84,14 +82,11 @@ func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, pm 
 
 	var streamSettings *internet.StreamConfig
 	if config.SenderSettings != nil {
-		senderSettings, err := config.SenderSettings.GetInstance()
-		if err != nil {
-			return nil, err
-		}
-		switch s := senderSettings.(type) {
+		switch s := config.SenderSettings.(type) {
 		case *proxyman.SenderConfig:
-			h.senderSettings = s
-			streamSettings = s.StreamSettings
+			senderCopy := *s
+			h.senderSettings = &senderCopy
+			streamSettings = senderCopy.StreamSettings
 		default:
 			return nil, errors.New("settings is not SenderConfig")
 		}
@@ -278,13 +273,13 @@ func (h *Handler) Close() error {
 }
 
 // SenderSettings implements outbound.Handler.
-func (h *Handler) SenderSettings() *serial.TypedMessage {
-	return serial.ToTypedMessage(h.senderSettings)
+func (h *Handler) SenderSettings() interface{} {
+	return h.senderSettings
 }
 
 // ProxySettings implements outbound.Handler.
-func (h *Handler) ProxySettings() *serial.TypedMessage {
-	return serial.ToTypedMessage(h.proxyConfig)
+func (h *Handler) ProxySettings() interface{} {
+	return h.proxyConfig
 }
 
 func ParseRandomIP(addr net.Address, prefix string) net.Address {

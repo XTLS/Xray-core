@@ -9,6 +9,20 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 )
 
+type Config struct {
+	Name                   string   `json:"name,omitempty"`
+	MTU                    uint32   `json:"mtu,omitempty"`
+	Gateway                []string `json:"gateway,omitempty"`
+	DNS                    []string `json:"dns,omitempty"`
+	UserLevel              uint32   `json:"userLevel,omitempty"`
+	AutoSystemRoutingTable []string `json:"autoSystemRoutingTable,omitempty"`
+	AutoOutboundsInterface string   `json:"autoOutboundsInterface,omitempty"`
+	Desc                   string   `json:"desc,omitempty"`
+	AutoSystemDnsToGateway bool     `json:"autoSystemDnsToGateway,omitempty"`
+	AutoSystemWfpBlockLeak []string `json:"autoSystemWfpBlockLeak,omitempty"`
+	GUID                   string   `json:"guid,omitempty"`
+}
+
 type InterfaceUpdater struct {
 	sync.Mutex
 

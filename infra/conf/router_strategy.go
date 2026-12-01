@@ -3,8 +3,6 @@ package conf
 import (
 	"strings"
 
-	"google.golang.org/protobuf/proto"
-
 	"github.com/xtls/xray-core/app/observatory/burst"
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/infra/conf/cfgcommon/duration"
@@ -26,7 +24,7 @@ var strategyConfigLoader = NewJSONConfigLoader(ConfigCreatorCache{
 
 type strategyEmptyConfig struct{}
 
-func (v *strategyEmptyConfig) Build() (proto.Message, error) {
+func (v *strategyEmptyConfig) Build() (interface{}, error) {
 	return nil, nil
 }
 
@@ -53,7 +51,7 @@ type HealthCheckSettings struct {
 	HttpMethod    string            `json:"httpMethod"`
 }
 
-func (h HealthCheckSettings) Build() (proto.Message, error) {
+func (h HealthCheckSettings) Build() (interface{}, error) {
 	var httpMethod string
 	if h.HttpMethod == "" {
 		httpMethod = "HEAD"
@@ -71,7 +69,7 @@ func (h HealthCheckSettings) Build() (proto.Message, error) {
 }
 
 // Build implements Buildable.
-func (v *strategyLeastLoadConfig) Build() (proto.Message, error) {
+func (v *strategyLeastLoadConfig) Build() (interface{}, error) {
 	config := &router.StrategyLeastLoadConfig{}
 	config.Costs = v.Costs
 	config.Tolerance = float32(v.Tolerance)

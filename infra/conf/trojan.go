@@ -11,10 +11,8 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/proxy/trojan"
-	"google.golang.org/protobuf/proto"
 )
 
 // TrojanClientConfig is configuration of trojan servers
@@ -29,7 +27,7 @@ type TrojanClientConfig struct {
 }
 
 // Build implements Buildable
-func (c *TrojanClientConfig) Build() (proto.Message, error) {
+func (c *TrojanClientConfig) Build() (interface{}, error) {
 	if c.LegacyServers != nil {
 		return nil, errors.PrintRemovedFeatureError(`Trojan outbound "settings.servers"`, `flat "settings" ("address", "port", ... directly in "settings")`)
 	}
@@ -50,9 +48,9 @@ func (c *TrojanClientConfig) Build() (proto.Message, error) {
 		User: &protocol.User{
 			Level: uint32(c.Level),
 			Email: c.Email,
-			Account: serial.ToTypedMessage(&trojan.Account{
+			Account: &trojan.Account{
 				Password: c.Password,
-			}),
+			},
 		},
 	}
 
@@ -84,7 +82,7 @@ type TrojanServerConfig struct {
 }
 
 // Build implements Buildable
-func (c *TrojanServerConfig) Build() (proto.Message, error) {
+func (c *TrojanServerConfig) Build() (interface{}, error) {
 	errors.PrintNonRemovalDeprecatedFeatureWarning("Trojan (with no Flow, etc.)", "VLESS with Flow & Seed")
 
 	if c.Clients != nil {
@@ -101,9 +99,9 @@ func (c *TrojanServerConfig) Build() (proto.Message, error) {
 		config.Users[idx] = &protocol.User{
 			Level: uint32(rawUser.Level),
 			Email: rawUser.Email,
-			Account: serial.ToTypedMessage(&trojan.Account{
+			Account: &trojan.Account{
 				Password: rawUser.Password,
-			}),
+			},
 		}
 		return nil
 	}

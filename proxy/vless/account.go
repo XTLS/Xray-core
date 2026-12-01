@@ -3,12 +3,73 @@ package vless
 import (
 	"context"
 
-	"google.golang.org/protobuf/proto"
-
+	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/uuid"
 )
+
+type Reverse struct {
+	Tag      string                   `json:"tag,omitempty"`
+	Sniffing *proxyman.SniffingConfig `json:"sniffing,omitempty"`
+}
+
+type Account struct {
+	// ID of the account, in the form of a UUID, e.g., "66ad4540-b58c-4ad2-9926-ea63445a9b57".
+	Id string `json:"id,omitempty"`
+	// Flow settings. May be "xtls-rprx-vision".
+	Flow       string   `json:"flow,omitempty"`
+	Encryption string   `json:"encryption,omitempty"`
+	XorMode    uint32   `json:"xorMode,omitempty"`
+	Seconds    uint32   `json:"seconds,omitempty"`
+	Padding    string   `json:"padding,omitempty"`
+	Reverse    *Reverse `json:"reverse,omitempty"`
+	Testpre    uint32   `json:"testpre,omitempty"`
+	Testseed   []uint32 `json:"testseed,omitempty"`
+}
+
+type Multiplex struct {
+	MaxInnerConns     int32  `json:"maxInnerConns,omitempty"`
+	XudpMaxInnerConns int32  `json:"xudpMaxInnerConns,omitempty"`
+	XudpProxyUDP443   string `json:"xudpProxyUDP443,omitempty"`
+	MaxReuseTimes     int32  `json:"maxReuseTimes,omitempty"`
+	XudpMaxReuseTimes int32  `json:"xudpMaxReuseTimes,omitempty"`
+}
+
+func (x *Multiplex) GetMaxInnerConns() int32 {
+	if x != nil {
+		return x.MaxInnerConns
+	}
+	return 0
+}
+
+func (x *Multiplex) GetXudpMaxInnerConns() int32 {
+	if x != nil {
+		return x.XudpMaxInnerConns
+	}
+	return 0
+}
+
+func (x *Multiplex) GetXudpProxyUDP443() string {
+	if x != nil {
+		return x.XudpProxyUDP443
+	}
+	return ""
+}
+
+func (x *Multiplex) GetMaxReuseTimes() int32 {
+	if x != nil {
+		return x.MaxReuseTimes
+	}
+	return 0
+}
+
+func (x *Multiplex) GetXudpMaxReuseTimes() int32 {
+	if x != nil {
+		return x.XudpMaxReuseTimes
+	}
+	return 0
+}
 
 // AsAccount implements protocol.Account.AsAccount().
 func (a *Account) AsAccount() (protocol.Account, error) {
@@ -58,21 +119,6 @@ func (a *MemoryAccount) Equals(account protocol.Account) bool {
 	}
 	return a.ID.Equals(vlessAccount.ID)
 }
-
-func (a *MemoryAccount) ToProto() proto.Message {
-	return &Account{
-		Id:         a.ID.String(),
-		Flow:       a.Flow,
-		Encryption: a.Encryption,
-		XorMode:    a.XorMode,
-		Seconds:    a.Seconds,
-		Padding:    a.Padding,
-		Reverse:    a.Reverse,
-		Testpre:    a.Testpre,
-		Testseed:   a.Testseed,
-	}
-}
-
 // NormalizeConfig applies pool defaults in place and returns nil when both pools are off.
 func (config *Multiplex) NormalizeConfig() (*Multiplex, error) {
 	if config.MaxInnerConns < 0 || config.XudpMaxInnerConns < 0 || config.MaxReuseTimes < 0 || config.XudpMaxReuseTimes < 0 {

@@ -19,7 +19,6 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core/runtime"
 	. "github.com/xtls/xray-core/proxy/shadowsocks_2022"
@@ -313,7 +312,7 @@ func TestMultiUserManager(t *testing.T) {
 		Users: []*protocol.User{
 			{
 				Email:   "user1@example.com",
-				Account: serial.ToTypedMessage(&Account{Key: userKey1}),
+				Account: &Account{Key: userKey1},
 			},
 		},
 	}

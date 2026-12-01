@@ -14,7 +14,6 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
 	dns_proxy "github.com/xtls/xray-core/proxy/dns"
 	"github.com/xtls/xray-core/proxy/dokodemo"
@@ -89,8 +88,8 @@ func TestUDPDNSTunnel(t *testing.T) {
 
 	serverPort := udp.PickPort()
 	config := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&dnsapp.Config{
+		App: []interface{}{
+			&dnsapp.Config{
 				NameServer: []*dnsapp.NameServer{
 					{
 						Address: &net.Endpoint{
@@ -104,28 +103,28 @@ func TestUDPDNSTunnel(t *testing.T) {
 						},
 					},
 				},
-			}),
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-			serial.ToTypedMessage(&proxyman.InboundConfig{}),
-			serial.ToTypedMessage(&policy.Config{}),
+			},
+			&dispatcher.Config{},
+			&proxyman.OutboundConfig{},
+			&proxyman.InboundConfig{},
+			&policy.Config{},
 		},
 		Inbound: []*core.InboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&dokodemo.Config{
+				ProxySettings: &dokodemo.Config{
 					RewriteAddress:  net.NewIPOrDomain(net.LocalHostIP),
 					RewritePort:     uint32(port),
 					AllowedNetworks: []net.Network{net.Network_UDP},
-				}),
-				ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+				},
+				ReceiverSettings: &proxyman.ReceiverConfig{
 					PortList: &net.PortList{Range: []*net.PortRange{net.SinglePortRange(serverPort)}},
 					Listen:   net.NewIPOrDomain(net.LocalHostIP),
-				}),
+				},
 			},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&dns_proxy.Config{}),
+				ProxySettings: &dns_proxy.Config{},
 			},
 		},
 	}
@@ -208,8 +207,8 @@ func TestTCPDNSTunnel(t *testing.T) {
 
 	serverPort := tcp.PickPort()
 	config := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&dnsapp.Config{
+		App: []interface{}{
+			&dnsapp.Config{
 				NameServer: []*dnsapp.NameServer{
 					{
 						Address: &net.Endpoint{
@@ -223,28 +222,28 @@ func TestTCPDNSTunnel(t *testing.T) {
 						},
 					},
 				},
-			}),
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-			serial.ToTypedMessage(&proxyman.InboundConfig{}),
-			serial.ToTypedMessage(&policy.Config{}),
+			},
+			&dispatcher.Config{},
+			&proxyman.OutboundConfig{},
+			&proxyman.InboundConfig{},
+			&policy.Config{},
 		},
 		Inbound: []*core.InboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&dokodemo.Config{
+				ProxySettings: &dokodemo.Config{
 					RewriteAddress:  net.NewIPOrDomain(net.LocalHostIP),
 					RewritePort:     uint32(port),
 					AllowedNetworks: []net.Network{net.Network_TCP},
-				}),
-				ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+				},
+				ReceiverSettings: &proxyman.ReceiverConfig{
 					PortList: &net.PortList{Range: []*net.PortRange{net.SinglePortRange(serverPort)}},
 					Listen:   net.NewIPOrDomain(net.LocalHostIP),
-				}),
+				},
 			},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&dns_proxy.Config{}),
+				ProxySettings: &dns_proxy.Config{},
 			},
 		},
 	}
@@ -294,8 +293,8 @@ func TestUDP2TCPDNSTunnel(t *testing.T) {
 
 	serverPort := tcp.PickPort()
 	config := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&dnsapp.Config{
+		App: []interface{}{
+			&dnsapp.Config{
 				NameServer: []*dnsapp.NameServer{
 					{
 						Address: &net.Endpoint{
@@ -309,32 +308,32 @@ func TestUDP2TCPDNSTunnel(t *testing.T) {
 						},
 					},
 				},
-			}),
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-			serial.ToTypedMessage(&proxyman.InboundConfig{}),
-			serial.ToTypedMessage(&policy.Config{}),
+			},
+			&dispatcher.Config{},
+			&proxyman.OutboundConfig{},
+			&proxyman.InboundConfig{},
+			&policy.Config{},
 		},
 		Inbound: []*core.InboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&dokodemo.Config{
+				ProxySettings: &dokodemo.Config{
 					RewriteAddress:  net.NewIPOrDomain(net.LocalHostIP),
 					RewritePort:     uint32(port),
 					AllowedNetworks: []net.Network{net.Network_TCP},
-				}),
-				ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+				},
+				ReceiverSettings: &proxyman.ReceiverConfig{
 					PortList: &net.PortList{Range: []*net.PortRange{net.SinglePortRange(serverPort)}},
 					Listen:   net.NewIPOrDomain(net.LocalHostIP),
-				}),
+				},
 			},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&dns_proxy.Config{
+				ProxySettings: &dns_proxy.Config{
 					RewriteServer: &net.Endpoint{
 						Network: net.Network_TCP,
 					},
-				}),
+				},
 			},
 		},
 	}
@@ -384,8 +383,8 @@ func TestDNSRules(t *testing.T) {
 
 	serverPort := udp.PickPort()
 	config := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&dnsapp.Config{
+		App: []interface{}{
+			&dnsapp.Config{
 				NameServer: []*dnsapp.NameServer{
 					{
 						Address: &net.Endpoint{
@@ -399,28 +398,28 @@ func TestDNSRules(t *testing.T) {
 						},
 					},
 				},
-			}),
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-			serial.ToTypedMessage(&proxyman.InboundConfig{}),
-			serial.ToTypedMessage(&policy.Config{}),
+			},
+			&dispatcher.Config{},
+			&proxyman.OutboundConfig{},
+			&proxyman.InboundConfig{},
+			&policy.Config{},
 		},
 		Inbound: []*core.InboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&dokodemo.Config{
+				ProxySettings: &dokodemo.Config{
 					RewriteAddress:  net.NewIPOrDomain(net.LocalHostIP),
 					RewritePort:     uint32(port),
 					AllowedNetworks: []net.Network{net.Network_UDP},
-				}),
-				ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+				},
+				ReceiverSettings: &proxyman.ReceiverConfig{
 					PortList: &net.PortList{Range: []*net.PortRange{net.SinglePortRange(serverPort)}},
 					Listen:   net.NewIPOrDomain(net.LocalHostIP),
-				}),
+				},
 			},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&dns_proxy.Config{
+				ProxySettings: &dns_proxy.Config{
 					Rule: []*dns_proxy.DNSRuleConfig{
 						{
 							QType: []int32{int32(dns.TypeA)},
@@ -452,7 +451,7 @@ func TestDNSRules(t *testing.T) {
 							RCode:  5,
 						},
 					},
-				}),
+				},
 			},
 		},
 	}

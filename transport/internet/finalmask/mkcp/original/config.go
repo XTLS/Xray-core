@@ -16,3 +16,5 @@ func (c *Config) WrapPacketConnClient(_ context.Context, conn net.PacketConn, de
 func (c *Config) WrapPacketConnServer(_ context.Context, conn net.PacketConn) (net.PacketConn, error) {
 	return NewConnServer(c, conn)
 }
+
+type Config struct{}

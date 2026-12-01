@@ -15,7 +15,6 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/tls"
-	"google.golang.org/protobuf/proto"
 )
 
 type LimitFallback struct {
@@ -51,7 +50,7 @@ type REALITYConfig struct {
 	SpiderX       string `json:"spiderX"`
 }
 
-func (c *REALITYConfig) Build() (proto.Message, error) {
+func (c *REALITYConfig) Build() (interface{}, error) {
 	config := new(reality.Config)
 	config.MasterKeyLog = c.MasterKeyLog
 	config.Show = c.Show
@@ -320,7 +319,7 @@ type TLSConfig struct {
 }
 
 // Build implements Buildable.
-func (c *TLSConfig) Build() (proto.Message, error) {
+func (c *TLSConfig) Build() (interface{}, error) {
 	config := new(tls.Config)
 	config.Certificate = make([]*tls.Certificate, len(c.Certs))
 	for idx, certConf := range c.Certs {

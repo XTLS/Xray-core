@@ -3,7 +3,6 @@ package conf
 import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/proxy/loopback"
-	"google.golang.org/protobuf/proto"
 )
 
 type LoopbackConfig struct {
@@ -11,7 +10,7 @@ type LoopbackConfig struct {
 	Sniffing   *SniffingConfig `json:"sniffing"`
 }
 
-func (l LoopbackConfig) Build() (proto.Message, error) {
+func (l LoopbackConfig) Build() (interface{}, error) {
 	c := &loopback.Config{InboundTag: l.InboundTag}
 	if l.Sniffing != nil {
 		sc, err := l.Sniffing.Build()
