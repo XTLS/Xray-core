@@ -20,6 +20,8 @@ import (
 	_ "github.com/xtls/xray-core/main/distro/all"
 )
 
+var defaultScenarioLogger = log.NewLogger(log.CreateStdoutLogWriter())
+
 func xor(b []byte) []byte {
 	r := make([]byte, len(b))
 	for i, v := range b {
@@ -74,7 +76,7 @@ func InitializeServerConfig(config *core.Config) (*core.Instance, error) {
 		return nil, err
 	}
 	if err := server.Start(); err != nil {
-		server.Close()
+		CloseServer(server)
 		return nil, err
 	}
 	return server, nil
@@ -90,6 +92,7 @@ func CloseAllServers(servers []*core.Instance) {
 			_ = server.Close()
 		}
 	}
+	log.RegisterHandler(defaultScenarioLogger)
 	log.Record(&log.GeneralMessage{
 		Severity: log.Severity_Info,
 		Content:  "All server closed.",
@@ -104,6 +107,7 @@ func CloseServer(server *core.Instance) {
 	if server != nil {
 		_ = server.Close()
 	}
+	log.RegisterHandler(defaultScenarioLogger)
 	log.Record(&log.GeneralMessage{
 		Severity: log.Severity_Info,
 		Content:  "Server closed.",

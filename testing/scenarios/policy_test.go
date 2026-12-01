@@ -90,6 +90,13 @@ func TestVMessClosing(t *testing.T) {
 		},
 	}
 
+	// Bind the VMess listener before picking the client port.
+	server, err := InitializeServerConfig(serverConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer CloseServer(server)
+
 	clientPort := tcp.PickPort()
 	clientConfig := &core.Config{
 		App: []interface{}{
@@ -137,12 +144,14 @@ func TestVMessClosing(t *testing.T) {
 		},
 	}
 
-	servers, err := InitializeServerConfigs(serverConfig, clientConfig)
-	common.Must(err)
-	defer CloseAllServers(servers)
+	client, err := InitializeServerConfig(clientConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer CloseServer(client)
 
 	if err := testTCPConn(clientPort, 1024, time.Second*2)(); err != io.EOF {
-		t.Error(err)
+		t.Errorf("client port %d, VMess port %d, target %s: expected EOF, got %v", clientPort, serverPort, dest, err)
 	}
 }
 
