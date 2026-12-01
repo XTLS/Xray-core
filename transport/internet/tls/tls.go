@@ -132,11 +132,10 @@ func (c *UConn) WebsocketHandshakeContext(ctx context.Context) error {
 	}
 	// Chrome won't send ApplicationSettingsExtension for h1 request
 	if slices.Equal(ALPN, []string{"http/1.1"}) {
-		newExt := slices.DeleteFunc(c.Extensions, func(extension utls.TLSExtension) bool {
+		c.Extensions = slices.DeleteFunc(c.Extensions, func(extension utls.TLSExtension) bool {
 			_, ok := extension.(*utls.ApplicationSettingsExtensionNew)
 			return ok
 		})
-		c.Extensions = newExt
 	}
 	// Iterate over extensions and check for utls.ALPNExtension
 	hasALPNExtension := false
