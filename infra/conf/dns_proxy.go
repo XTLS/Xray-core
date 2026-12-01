@@ -7,7 +7,6 @@ import (
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/proxy/dns"
-	"google.golang.org/protobuf/proto"
 )
 
 type DNSOutboundRuleConfig struct {
@@ -70,7 +69,7 @@ type DNSOutboundConfig struct {
 	BlockTypes     *[]int32                 `json:"blockTypes"` // todo: remove legacy
 }
 
-func (c *DNSOutboundConfig) Build() (proto.Message, error) {
+func (c *DNSOutboundConfig) Build() (interface{}, error) {
 	if len(c.Network) > 0 {
 		c.RewriteNetwork = c.Network
 	}

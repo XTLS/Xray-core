@@ -22,10 +22,13 @@ func CreateObject(v *Instance, config interface{}) (interface{}, error) {
 }
 
 // StartInstance starts a new Xray instance with given serialized config.
-// By default Xray only support config in protobuf format, i.e., configFormat = "protobuf". Caller need to load other packages to add JSON support.
+// Caller need to load config format packages such as main/json to add JSON support.
 //
 // xray:api:stable
 func StartInstance(configFormat string, configBytes []byte) (*Instance, error) {
+	if configFormat == "" {
+		configFormat = "json"
+	}
 	config, err := LoadConfig(configFormat, bytes.NewReader(configBytes))
 	if err != nil {
 		return nil, err

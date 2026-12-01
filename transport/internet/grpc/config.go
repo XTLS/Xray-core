@@ -57,3 +57,14 @@ func (c *Config) getTunMultiStreamName() string {
 		return url.PathEscape(streamNames[1])
 	}
 }
+
+type Config struct {
+	Authority           string `json:"authority,omitempty"`
+	ServiceName         string `json:"serviceName,omitempty"`
+	MultiMode           bool   `json:"multiMode,omitempty"`
+	IdleTimeout         int32  `json:"idleTimeout,omitempty"`
+	HealthCheckTimeout  int32  `json:"healthCheckTimeout,omitempty"`
+	PermitWithoutStream bool   `json:"permitWithoutStream,omitempty"`
+	InitialWindowsSize  int32  `json:"initialWindowsSize,omitempty"`
+	UserAgent           string `json:"userAgent,omitempty"`
+}

@@ -12,7 +12,6 @@ import (
 	clog "github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/proxy/dokodemo"
@@ -54,7 +53,7 @@ func TestWireguard(t *testing.T) {
 	redirect := func(tag string, dest net.Destination) *core.OutboundHandlerConfig {
 		return &core.OutboundHandlerConfig{
 			Tag: tag,
-			ProxySettings: serial.ToTypedMessage(&freedom.Config{
+			ProxySettings: &freedom.Config{
 				DestinationOverride: &freedom.DestinationOverride{
 					Server: &protocol.ServerEndpoint{
 						Address: net.NewIPOrDomain(dest.Address),
@@ -62,42 +61,42 @@ func TestWireguard(t *testing.T) {
 					},
 				},
 				Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
-			}),
+			},
 		}
 	}
 	serverPort := udp.PickPort()
 	serverConfig := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&log.Config{
+		App: []interface{}{
+			&log.Config{
 				ErrorLogLevel: clog.Severity_Warning,
 				ErrorLogType:  log.LogType_Console,
-			}),
-			serial.ToTypedMessage(&router.Config{
+			},
+			&router.Config{
 				Rule: []*router.RoutingRule{
 					{Networks: []net.Network{net.Network_TCP}, TargetTag: &router.RoutingRule_Tag{Tag: "tcp"}},
 					{Networks: []net.Network{net.Network_UDP}, TargetTag: &router.RoutingRule_Tag{Tag: "udp"}},
 				},
-			}),
+			},
 		},
 		Inbound: []*core.InboundHandlerConfig{
 			{
-				ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+				ReceiverSettings: &proxyman.ReceiverConfig{
 					PortList: &net.PortList{Range: []*net.PortRange{net.SinglePortRange(serverPort)}},
 					Listen:   net.NewIPOrDomain(net.LocalHostIP),
-				}),
-				ProxySettings: serial.ToTypedMessage(&wireguard.DeviceConfig{
+				},
+				ProxySettings: &wireguard.DeviceConfig{
 					IsClient:  false,
 					Endpoint:  []string{"10.0.0.1", "fd00::1"},
 					Mtu:       1420,
 					SecretKey: serverPrivate,
 					Users: []*protocol.User{{
 						Email: "love@xray.com",
-						Account: serial.ToTypedMessage(&wireguard.PeerConfig{
+						Account: &wireguard.PeerConfig{
 							PublicKey:  wireguardPublicKey(clientPrivate),
 							AllowedIps: []string{"10.0.0.2/32", "fd00::2/128"},
-						}),
+						},
 					}},
-				}),
+				},
 			},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
@@ -111,23 +110,23 @@ func TestWireguard(t *testing.T) {
 	clientUDPPort := udp.PickPort()
 	dokodemoInbound := func(port net.Port, dest net.Destination) *core.InboundHandlerConfig {
 		return &core.InboundHandlerConfig{
-			ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+			ReceiverSettings: &proxyman.ReceiverConfig{
 				PortList: &net.PortList{Range: []*net.PortRange{net.SinglePortRange(port)}},
 				Listen:   net.NewIPOrDomain(net.LocalHostIP),
-			}),
-			ProxySettings: serial.ToTypedMessage(&dokodemo.Config{
+			},
+			ProxySettings: &dokodemo.Config{
 				RewriteAddress:  net.NewIPOrDomain(dest.Address),
 				RewritePort:     uint32(dest.Port),
 				AllowedNetworks: []net.Network{dest.Network},
-			}),
+			},
 		}
 	}
 	clientConfig := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&log.Config{
+		App: []interface{}{
+			&log.Config{
 				ErrorLogLevel: clog.Severity_Warning,
 				ErrorLogType:  log.LogType_Console,
-			}),
+			},
 		},
 		Inbound: []*core.InboundHandlerConfig{
 			dokodemoInbound(clientPort, net.TCPDestination(net.ParseAddress("192.0.2.1"), 7)),
@@ -136,7 +135,7 @@ func TestWireguard(t *testing.T) {
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&wireguard.DeviceConfig{
+				ProxySettings: &wireguard.DeviceConfig{
 					IsClient:    true,
 					NoKernelTun: true,
 					Endpoint:    []string{"10.0.0.2", "fd00::2"},
@@ -147,8 +146,8 @@ func TestWireguard(t *testing.T) {
 						PublicKey:  wireguardPublicKey(serverPrivate),
 						AllowedIps: []string{"0.0.0.0/0", "::0/0"},
 					}},
-				}),
-				SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{}),
+				},
+				SenderSettings: &proxyman.SenderConfig{},
 			},
 		},
 	}

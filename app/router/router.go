@@ -8,7 +8,6 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/dns"
 	"github.com/xtls/xray-core/features/outbound"
@@ -81,12 +80,8 @@ func (r *Router) PickRoute(ctx routing.Context) (routing.Route, error) {
 }
 
 // AddRule implements routing.Router.
-func (r *Router) AddRule(config *serial.TypedMessage, shouldAppend bool) error {
-	inst, err := config.GetInstance()
-	if err != nil {
-		return err
-	}
-	if c, ok := inst.(*Config); ok {
+func (r *Router) AddRule(config interface{}, shouldAppend bool) error {
+	if c, ok := config.(*Config); ok {
 		return r.ReloadRules(c, shouldAppend)
 	}
 	return errors.New("AddRule: config type error")

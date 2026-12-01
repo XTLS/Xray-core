@@ -162,20 +162,16 @@ func (m *Manager) Close() error {
 
 // NewHandler creates a new inbound.Handler based on the given config.
 func NewHandler(ctx context.Context, config *core.InboundHandlerConfig) (inbound.Handler, error) {
-	rawReceiverSettings, err := config.ReceiverSettings.GetInstance()
-	if err != nil {
-		return nil, err
-	}
-	proxySettings, err := config.ProxySettings.GetInstance()
-	if err != nil {
-		return nil, err
-	}
+	rawReceiverSettings := config.ReceiverSettings
+	proxySettings := config.ProxySettings
 	tag := config.Tag
 
-	receiverSettings, ok := rawReceiverSettings.(*proxyman.ReceiverConfig)
+	rs, ok := rawReceiverSettings.(*proxyman.ReceiverConfig)
 	if !ok {
 		return nil, errors.New("not a ReceiverConfig")
 	}
+	receiverCopy := *rs
+	receiverSettings := &receiverCopy
 
 	streamSettings := receiverSettings.StreamSettings
 	if streamSettings != nil && streamSettings.SocketSettings != nil {

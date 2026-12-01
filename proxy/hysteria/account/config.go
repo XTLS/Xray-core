@@ -7,8 +7,11 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 
 	"github.com/google/uuid"
-	"google.golang.org/protobuf/proto"
 )
+
+type Account struct {
+	Auth string `json:"auth,omitempty"`
+}
 
 func (a *Account) AsAccount() (protocol.Account, error) {
 	var VR net.Port
@@ -31,12 +34,6 @@ func (a *MemoryAccount) Equals(other protocol.Account) bool {
 		return a.Auth == b.Auth
 	}
 	return false
-}
-
-func (a *MemoryAccount) ToProto() proto.Message {
-	return &Account{
-		Auth: a.Auth,
-	}
 }
 
 type Validator struct {
@@ -109,7 +106,7 @@ func (v *Validator) GetByID(id uuid.UUID) (user *protocol.MemoryUser) {
 }
 
 func (v *Validator) GetByEmail(email string) (user *protocol.MemoryUser) {
-	v.users.Range(func(key, value any) bool {
+	v.users.Range(func(key, value interface{}) bool {
 		if value.(*protocol.MemoryUser).Email == email {
 			user = value.(*protocol.MemoryUser)
 			return false
@@ -120,7 +117,7 @@ func (v *Validator) GetByEmail(email string) (user *protocol.MemoryUser) {
 }
 
 func (v *Validator) GetAll() (users []*protocol.MemoryUser) {
-	v.users.Range(func(key, value any) bool {
+	v.users.Range(func(key, value interface{}) bool {
 		users = append(users, value.(*protocol.MemoryUser))
 		return true
 	})
@@ -128,7 +125,7 @@ func (v *Validator) GetAll() (users []*protocol.MemoryUser) {
 }
 
 func (v *Validator) GetCount() (count int64) {
-	v.users.Range(func(key, value any) bool {
+	v.users.Range(func(key, value interface{}) bool {
 		count++
 		return true
 	})
@@ -136,7 +133,7 @@ func (v *Validator) GetCount() (count int64) {
 }
 
 func (v *Validator) NotEmpty() (not_empty bool) {
-	v.users.Range(func(key, value any) bool {
+	v.users.Range(func(key, value interface{}) bool {
 		not_empty = true
 		return false
 	})

@@ -6,9 +6,7 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/proxy/masque"
-	"google.golang.org/protobuf/proto"
 )
 
 type MasqueClientConfig struct {
@@ -17,7 +15,7 @@ type MasqueClientConfig struct {
 	RemoteDNS []string `json:"remoteDNS"`
 }
 
-func (c *MasqueClientConfig) Build() (proto.Message, error) {
+func (c *MasqueClientConfig) Build() (interface{}, error) {
 	if c.Address == nil {
 		return nil, errors.New(`MASQUE: "address" is not set`)
 	}
@@ -51,7 +49,7 @@ type MasqueServerConfig struct {
 	MTU     uint32              `json:"mtu"`
 }
 
-func (c *MasqueServerConfig) Build() (proto.Message, error) {
+func (c *MasqueServerConfig) Build() (interface{}, error) {
 	if c.Clients != nil {
 		c.Users = c.Clients
 	}
@@ -78,7 +76,7 @@ func (c *MasqueServerConfig) Build() (proto.Message, error) {
 		config.Users = append(config.Users, &protocol.User{
 			Email:   user.Email,
 			Level:   user.Level,
-			Account: serial.ToTypedMessage(&masque.Account{Password: user.Pass}),
+			Account: &masque.Account{Password: user.Pass},
 		})
 	}
 	if len(c.Address) == 0 {

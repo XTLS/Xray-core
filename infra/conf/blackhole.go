@@ -7,7 +7,6 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/proxy/freedom"
-	"google.golang.org/protobuf/proto"
 )
 
 type ResponseConfig struct {
@@ -19,7 +18,7 @@ type BlackholeConfig struct {
 	Response *ResponseConfig `json:"response"`
 }
 
-func (v *BlackholeConfig) Build() (proto.Message, error) {
+func (v *BlackholeConfig) Build() (interface{}, error) {
 	errors.PrintDeprecatedFeatureWarning(`"blackhole" outbound`, `"freedom" outbound with a blocking "firewall" rule`)
 	rule := &freedom.FirewallConfig{
 		Action:   freedom.RuleAction_Block,

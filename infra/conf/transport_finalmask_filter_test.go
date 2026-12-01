@@ -42,13 +42,9 @@ func TestFinalMaskFilter(t *testing.T) {
 				if len(masks) != 1 {
 					t.Fatalf("expected one mask, got %d", len(masks))
 				}
-				instance, err := masks[0].GetInstance()
-				if err != nil {
-					t.Fatal(err)
-				}
-				filter, ok := instance.(*filter.Config)
+				filter, ok := masks[0].(*filter.Config)
 				if !ok {
-					t.Fatalf("unexpected mask type: %T", instance)
+					t.Fatalf("unexpected mask type: %T", masks[0])
 				}
 				if len(filter.BlockedSourceIps) != test.blocked || len(filter.AllowedSourceIps) != test.allowed {
 					t.Fatalf("unexpected filter policy: %v", filter)

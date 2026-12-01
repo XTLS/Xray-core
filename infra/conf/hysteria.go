@@ -3,11 +3,9 @@ package conf
 import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/proxy/hysteria"
 	"github.com/xtls/xray-core/proxy/hysteria/account"
-	"google.golang.org/protobuf/proto"
 )
 
 type HysteriaClientConfig struct {
@@ -16,7 +14,7 @@ type HysteriaClientConfig struct {
 	Port    uint16   `json:"port"`
 }
 
-func (c *HysteriaClientConfig) Build() (proto.Message, error) {
+func (c *HysteriaClientConfig) Build() (interface{}, error) {
 	if c.Version != 2 {
 		return nil, errors.New("version != 2")
 	}
@@ -42,7 +40,7 @@ type HysteriaServerConfig struct {
 	Clients []*HysteriaUserConfig `json:"clients"`
 }
 
-func (c *HysteriaServerConfig) Build() (proto.Message, error) {
+func (c *HysteriaServerConfig) Build() (interface{}, error) {
 	if c.Version != 2 {
 		return nil, errors.New("version != 2")
 	}
@@ -62,7 +60,7 @@ func (c *HysteriaServerConfig) Build() (proto.Message, error) {
 			config.Users[idx] = &protocol.User{
 				Email:   user.Email,
 				Level:   user.Level,
-				Account: serial.ToTypedMessage(acc),
+				Account: acc,
 			}
 			return nil
 		}

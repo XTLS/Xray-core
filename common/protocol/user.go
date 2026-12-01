@@ -1,26 +1,38 @@
 package protocol
 
 import (
+	"reflect"
+
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/common/serial"
 )
+
+// User is a generic user for all protocols.
+type User struct {
+	Level uint32 `json:"level,omitempty"`
+	Email string `json:"email,omitempty"`
+	// Account holds the protocol-specific account configuration.
+	Account interface{} `json:"account,omitempty"`
+}
+
+func (x *User) GetAccount() interface{} {
+	if x != nil {
+		return x.Account
+	}
+	return nil
+}
 
 func (u *User) GetTypedAccount() (Account, error) {
 	if u.GetAccount() == nil {
 		return nil, errors.New("Account is missing")
 	}
 
-	rawAccount, err := u.Account.GetInstance()
-	if err != nil {
-		return nil, err
-	}
-	if asAccount, ok := rawAccount.(AsAccount); ok {
+	if asAccount, ok := u.Account.(AsAccount); ok {
 		return asAccount.AsAccount()
 	}
-	if account, ok := rawAccount.(Account); ok {
+	if account, ok := u.Account.(Account); ok {
 		return account, nil
 	}
-	return nil, errors.New("Unknown account type: ", u.Account.Type)
+	return nil, errors.New("Unknown account type: ", reflect.TypeOf(u.Account))
 }
 
 func (u *User) ToMemoryUser() (*MemoryUser, error) {
@@ -35,18 +47,7 @@ func (u *User) ToMemoryUser() (*MemoryUser, error) {
 	}, nil
 }
 
-func ToProtoUser(mu *MemoryUser) *User {
-	if mu == nil {
-		return nil
-	}
-	return &User{
-		Account: serial.ToTypedMessage(mu.Account.ToProto()),
-		Email:   mu.Email,
-		Level:   mu.Level,
-	}
-}
-
-// MemoryUser is a parsed form of User, to reduce number of parsing of Account proto.
+// MemoryUser is a parsed form of User, to reduce number of parsing of Account.
 type MemoryUser struct {
 	// Account is the parsed account of the protocol.
 	Account Account

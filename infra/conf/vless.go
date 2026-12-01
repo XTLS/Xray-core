@@ -12,14 +12,12 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/common/uuid"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/inbound"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vless/outbound"
-	"google.golang.org/protobuf/proto"
 )
 
 type VLessInboundFallback struct {
@@ -41,7 +39,7 @@ type VLessInboundConfig struct {
 }
 
 // Build implements Buildable
-func (c *VLessInboundConfig) Build() (proto.Message, error) {
+func (c *VLessInboundConfig) Build() (interface{}, error) {
 	config := new(inbound.Config)
 
 	if c.Clients != nil {
@@ -95,7 +93,7 @@ func (c *VLessInboundConfig) Build() (proto.Message, error) {
 			}
 		}
 
-		user.Account = serial.ToTypedMessage(account)
+		user.Account = account
 		config.Users[idx] = user
 		return nil
 	}
@@ -272,7 +270,7 @@ type VLessOutboundConfig struct {
 }
 
 // Build implements Buildable
-func (c *VLessOutboundConfig) Build() (proto.Message, error) {
+func (c *VLessOutboundConfig) Build() (interface{}, error) {
 	multiplex, err := c.Multiplex.Build()
 	if err != nil {
 		return nil, err
@@ -362,7 +360,7 @@ func (c *VLessOutboundConfig) Build() (proto.Message, error) {
 		return nil, errors.New(`VLESS users: unsupported "encryption": ` + account.Encryption)
 	}
 
-	user.Account = serial.ToTypedMessage(account)
+	user.Account = account
 	spec.User = user
 
 	config.Vnext = spec

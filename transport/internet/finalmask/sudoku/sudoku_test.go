@@ -1,7 +1,6 @@
 package sudoku
 
 import (
-	"bytes"
 	"crypto/ecdh"
 	"crypto/rand"
 	cryptotls "crypto/tls"
@@ -11,9 +10,8 @@ import (
 	"io"
 	stdnet "net"
 	"os"
-	"os/exec"
 	"os/signal"
-	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -22,11 +20,12 @@ import (
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/log"
 	"github.com/xtls/xray-core/app/proxyman"
+	_ "github.com/xtls/xray-core/app/proxyman/inbound"
+	_ "github.com/xtls/xray-core/app/proxyman/outbound"
 	clog "github.com/xtls/xray-core/common/log"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/protocol/tls/cert"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/uuid"
 	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy/dokodemo"
@@ -43,13 +42,7 @@ import (
 	splithttp "github.com/xtls/xray-core/transport/internet/splithttp"
 	transtcp "github.com/xtls/xray-core/transport/internet/tcp"
 	xtls "github.com/xtls/xray-core/transport/internet/tls"
-	"google.golang.org/protobuf/proto"
-)
-
-var (
-	e2eBinaryOnce sync.Once
-	e2eBinaryPath string
-	e2eBinaryErr  error
+	_ "github.com/xtls/xray-core/transport/internet/udp"
 )
 
 type trafficMode struct {
@@ -60,7 +53,7 @@ type trafficMode struct {
 type protocolCase struct {
 	name      string
 	transport string
-	run       func(t *testing.T, bin string, mode trafficMode) caseResult
+	run       func(t *testing.T, mode trafficMode) caseResult
 }
 
 type caseResult struct {
@@ -125,7 +118,6 @@ func TestSudokuE2ETemp(t *testing.T) {
 		t.Skip("skipping sudoku e2e harness in short mode")
 	}
 
-	bin := buildE2EBinary(t)
 	payloadSize := 192 * 1024
 	modes := []trafficMode{
 		{
@@ -153,17 +145,17 @@ func TestSudokuE2ETemp(t *testing.T) {
 	}
 
 	cases := []protocolCase{
-		{name: "vless-reality", transport: "tcp", run: func(t *testing.T, bin string, mode trafficMode) caseResult {
-			return runVLESSRealityCase(t, bin, mode, payloadSize)
+		{name: "vless-reality", transport: "tcp", run: func(t *testing.T, mode trafficMode) caseResult {
+			return runVLESSRealityCase(t, mode, payloadSize)
 		}},
-		{name: "hysteria2", transport: "udp", run: func(t *testing.T, bin string, mode trafficMode) caseResult {
-			return runHysteria2Case(t, bin, mode, payloadSize)
+		{name: "hysteria2", transport: "udp", run: func(t *testing.T, mode trafficMode) caseResult {
+			return runHysteria2Case(t, mode, payloadSize)
 		}},
-		{name: "vless-enc", transport: "tcp", run: func(t *testing.T, bin string, mode trafficMode) caseResult {
-			return runVLesseEncCase(t, bin, mode, payloadSize)
+		{name: "vless-enc", transport: "tcp", run: func(t *testing.T, mode trafficMode) caseResult {
+			return runVLESSEncryptionCase(t, mode, payloadSize)
 		}},
-		{name: "vless-xhttp", transport: "tcp", run: func(t *testing.T, bin string, mode trafficMode) caseResult {
-			return runVLESSXHTTPCase(t, bin, mode, payloadSize)
+		{name: "vless-xhttp", transport: "tcp", run: func(t *testing.T, mode trafficMode) caseResult {
+			return runVLESSXHTTPCase(t, mode, payloadSize)
 		}},
 	}
 
@@ -174,7 +166,7 @@ func TestSudokuE2ETemp(t *testing.T) {
 			for _, mode := range modes {
 				mode := mode
 				t.Run(mode.name, func(t *testing.T) {
-					result := tc.run(t, bin, mode)
+					result := tc.run(t, mode)
 					if mode.name == "prefer_ascii" && result.ASCIIRatio < 0.97 {
 						t.Fatalf("%s %s ascii ratio %.4f < 0.97", tc.name, mode.name, result.ASCIIRatio)
 					}
@@ -219,7 +211,7 @@ func TestSudokuE2ETemp(t *testing.T) {
 	}
 }
 
-func runVLESSRealityCase(t *testing.T, bin string, mode trafficMode, payloadSize int) caseResult {
+func runVLESSRealityCase(t *testing.T, mode trafficMode, payloadSize int) caseResult {
 	backend := startXOREchoServer(t)
 	defer backend.Close()
 
@@ -241,7 +233,7 @@ func runVLESSRealityCase(t *testing.T, bin string, mode trafficMode, payloadSize
 	serverConfig := defaultApps(&core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
-				ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+				ReceiverSettings: &proxyman.ReceiverConfig{
 					PortList: &xnet.PortList{Range: []*xnet.PortRange{xnet.SinglePortRange(serverPort)}},
 					Listen:   xnet.NewIPOrDomain(xnet.LocalHostIP),
 					StreamSettings: &internet.StreamConfig{
@@ -249,104 +241,104 @@ func runVLESSRealityCase(t *testing.T, bin string, mode trafficMode, payloadSize
 						TransportSettings: []*internet.TransportConfig{
 							{
 								ProtocolName: "tcp",
-								Settings:     serial.ToTypedMessage(&transtcp.Config{}),
+								Settings:     &transtcp.Config{},
 							},
 						},
-						SecurityType: serial.GetMessageType(&reality.Config{}),
-						SecuritySettings: []*serial.TypedMessage{
-							serial.ToTypedMessage(&reality.Config{
+						SecurityType: "reality",
+						SecuritySettings: []interface{}{
+							&reality.Config{
 								Show:        true,
 								Dest:        fmt.Sprintf("localhost:%d", decoy.Port()),
 								ServerNames: []string{"localhost"},
 								PrivateKey:  realityPriv,
 								ShortIds:    [][]byte{shortID},
 								Type:        "tcp",
-							}),
+							},
 						},
-						Tcpmasks: []*serial.TypedMessage{serial.ToTypedMessage(cloneConfig(mode.config))},
+						Tcpmasks: []interface{}{cloneConfig(mode.config)},
 					},
-				}),
-				ProxySettings: serial.ToTypedMessage(&vin.Config{
+				},
+				ProxySettings: &vin.Config{
 					Users: []*protocol.User{
 						{
-							Account: serial.ToTypedMessage(&vless.Account{
+							Account: &vless.Account{
 								Id: userID.String(),
-							}),
+							},
 						},
 					},
-				}),
+				},
 			},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
-			{ProxySettings: serial.ToTypedMessage(&freedom.Config{
+			{ProxySettings: &freedom.Config{
 				Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
-			})},
+			}},
 		},
 	})
 
 	clientConfig := defaultApps(&core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
-				ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+				ReceiverSettings: &proxyman.ReceiverConfig{
 					PortList: &xnet.PortList{Range: []*xnet.PortRange{xnet.SinglePortRange(clientPort)}},
 					Listen:   xnet.NewIPOrDomain(xnet.LocalHostIP),
-				}),
-				ProxySettings: serial.ToTypedMessage(&dokodemo.Config{
+				},
+				ProxySettings: &dokodemo.Config{
 					RewriteAddress:  xnet.NewIPOrDomain(backend.Address()),
 					RewritePort:     uint32(backend.Port()),
 					AllowedNetworks: []xnet.Network{xnet.Network_TCP},
-				}),
+				},
 			},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&vout.Config{
+				ProxySettings: &vout.Config{
 					Vnext: &protocol.ServerEndpoint{
 						Address: xnet.NewIPOrDomain(xnet.LocalHostIP),
 						Port:    uint32(relayPort),
 						User: &protocol.User{
-							Account: serial.ToTypedMessage(&vless.Account{
+							Account: &vless.Account{
 								Id: userID.String(),
-							}),
+							},
 						},
 					},
-				}),
-				SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{
+				},
+				SenderSettings: &proxyman.SenderConfig{
 					StreamSettings: &internet.StreamConfig{
 						ProtocolName: "tcp",
 						TransportSettings: []*internet.TransportConfig{
 							{
 								ProtocolName: "tcp",
-								Settings:     serial.ToTypedMessage(&transtcp.Config{}),
+								Settings:     &transtcp.Config{},
 							},
 						},
-						SecurityType: serial.GetMessageType(&reality.Config{}),
-						SecuritySettings: []*serial.TypedMessage{
-							serial.ToTypedMessage(&reality.Config{
+						SecurityType: "reality",
+						SecuritySettings: []interface{}{
+							&reality.Config{
 								Show:        true,
 								Fingerprint: "chrome",
 								ServerName:  "localhost",
 								PublicKey:   realityPub,
 								ShortId:     shortID,
 								SpiderX:     "/",
-							}),
+							},
 						},
-						Tcpmasks: []*serial.TypedMessage{serial.ToTypedMessage(cloneConfig(mode.config))},
+						Tcpmasks: []interface{}{cloneConfig(mode.config)},
 					},
-				}),
+				},
 			},
 		},
 	})
 
-	serverCmd, clientCmd := runXrayPair(t, bin, serverConfig, clientConfig)
-	defer stopCmd(clientCmd)
-	defer stopCmd(serverCmd)
+	server, client := startXrayPair(t, serverConfig, clientConfig)
+	defer closeXray(client)
+	defer closeXray(server)
 	exerciseTCPClient(t, int(clientPort), payloadSize)
 
 	return analyzeTCPRelay(t, "vless-reality", mode, relay.Snapshots())
 }
 
-func runHysteria2Case(t *testing.T, bin string, mode trafficMode, payloadSize int) caseResult {
+func runHysteria2Case(t *testing.T, mode trafficMode, payloadSize int) caseResult {
 	backend := startXOREchoServer(t)
 	defer backend.Close()
 
@@ -363,7 +355,7 @@ func runHysteria2Case(t *testing.T, bin string, mode trafficMode, payloadSize in
 	serverConfig := defaultApps(&core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
-				ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+				ReceiverSettings: &proxyman.ReceiverConfig{
 					PortList: &xnet.PortList{Range: []*xnet.PortRange{xnet.SinglePortRange(serverPort)}},
 					Listen:   xnet.NewIPOrDomain(xnet.LocalHostIP),
 					StreamSettings: &internet.StreamConfig{
@@ -371,93 +363,93 @@ func runHysteria2Case(t *testing.T, bin string, mode trafficMode, payloadSize in
 						TransportSettings: []*internet.TransportConfig{
 							{
 								ProtocolName: "hysteria",
-								Settings: serial.ToTypedMessage(&hytransport.Config{
+								Settings: &hytransport.Config{
 									Auth:           auth,
 									UdpIdleTimeout: 60,
-								}),
+								},
 							},
 						},
-						SecurityType: serial.GetMessageType(&xtls.Config{}),
-						SecuritySettings: []*serial.TypedMessage{
-							serial.ToTypedMessage(&xtls.Config{
+						SecurityType: "tls",
+						SecuritySettings: []interface{}{
+							&xtls.Config{
 								Certificate:  []*xtls.Certificate{xtls.ParseCertificate(ct)},
 								NextProtocol: []string{"h3"},
-							}),
+							},
 						},
-						Udpmasks: []*serial.TypedMessage{serial.ToTypedMessage(cloneConfig(mode.config))},
+						Udpmasks: []interface{}{cloneConfig(mode.config)},
 					},
-				}),
-				ProxySettings: serial.ToTypedMessage(&hyproxy.ServerConfig{
+				},
+				ProxySettings: &hyproxy.ServerConfig{
 					Users: []*protocol.User{
 						{
-							Account: serial.ToTypedMessage(&hyaccount.Account{Auth: auth}),
+							Account: &hyaccount.Account{Auth: auth},
 						},
 					},
-				}),
+				},
 			},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
-			{ProxySettings: serial.ToTypedMessage(&freedom.Config{
+			{ProxySettings: &freedom.Config{
 				Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
-			})},
+			}},
 		},
 	})
 
 	clientConfig := defaultApps(&core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
-				ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+				ReceiverSettings: &proxyman.ReceiverConfig{
 					PortList: &xnet.PortList{Range: []*xnet.PortRange{xnet.SinglePortRange(clientPort)}},
 					Listen:   xnet.NewIPOrDomain(xnet.LocalHostIP),
-				}),
-				ProxySettings: serial.ToTypedMessage(&dokodemo.Config{
+				},
+				ProxySettings: &dokodemo.Config{
 					RewriteAddress:  xnet.NewIPOrDomain(backend.Address()),
 					RewritePort:     uint32(backend.Port()),
 					AllowedNetworks: []xnet.Network{xnet.Network_TCP},
-				}),
+				},
 			},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&hyproxy.ClientConfig{
+				ProxySettings: &hyproxy.ClientConfig{
 					Server: &protocol.ServerEndpoint{
 						Address: xnet.NewIPOrDomain(xnet.LocalHostIP),
 						Port:    uint32(relayPort),
 						User: &protocol.User{
-							Account: serial.ToTypedMessage(&hyaccount.Account{Auth: auth}),
+							Account: &hyaccount.Account{Auth: auth},
 						},
 					},
-				}),
-				SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{
+				},
+				SenderSettings: &proxyman.SenderConfig{
 					StreamSettings: &internet.StreamConfig{
 						ProtocolName: "hysteria",
 						TransportSettings: []*internet.TransportConfig{
 							{
 								ProtocolName: "hysteria",
-								Settings: serial.ToTypedMessage(&hytransport.Config{
+								Settings: &hytransport.Config{
 									Auth:           auth,
 									UdpIdleTimeout: 60,
-								}),
+								},
 							},
 						},
-						SecurityType: serial.GetMessageType(&xtls.Config{}),
-						SecuritySettings: []*serial.TypedMessage{
-							serial.ToTypedMessage(&xtls.Config{
+						SecurityType: "tls",
+						SecuritySettings: []interface{}{
+							&xtls.Config{
 								ServerName:           "localhost",
 								PinnedPeerCertSha256: [][]byte{ctHash[:]},
 								NextProtocol:         []string{"h3"},
-							}),
+							},
 						},
-						Udpmasks: []*serial.TypedMessage{serial.ToTypedMessage(cloneConfig(mode.config))},
+						Udpmasks: []interface{}{cloneConfig(mode.config)},
 					},
-				}),
+				},
 			},
 		},
 	})
 
-	serverCmd, clientCmd := runXrayPair(t, bin, serverConfig, clientConfig)
-	defer stopCmd(clientCmd)
-	defer stopCmd(serverCmd)
+	server, client := startXrayPair(t, serverConfig, clientConfig)
+	defer closeXray(client)
+	defer closeXray(server)
 	if err := exerciseTCPClientErr(t, int(clientPort), payloadSize); err != nil {
 		c2s, s2c := relay.Snapshots()
 		t.Fatalf("hy2 traffic failed: %v (udp packets c2s=%d s2c=%d first_c2s=%d first_s2c=%d)", err, len(c2s), len(s2c), firstChunkLen(c2s), firstChunkLen(s2c))
@@ -467,7 +459,7 @@ func runHysteria2Case(t *testing.T, bin string, mode trafficMode, payloadSize in
 	return analyzeUDPRelay(t, "hysteria2", mode, c2s, s2c)
 }
 
-func runVLesseEncCase(t *testing.T, bin string, mode trafficMode, payloadSize int) caseResult {
+func runVLESSEncryptionCase(t *testing.T, mode trafficMode, payloadSize int) caseResult {
 	backend := startXOREchoServer(t)
 	defer backend.Close()
 
@@ -486,90 +478,90 @@ func runVLesseEncCase(t *testing.T, bin string, mode trafficMode, payloadSize in
 	serverConfig := defaultApps(&core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
-				ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+				ReceiverSettings: &proxyman.ReceiverConfig{
 					PortList: &xnet.PortList{Range: []*xnet.PortRange{xnet.SinglePortRange(serverPort)}},
 					Listen:   xnet.NewIPOrDomain(xnet.LocalHostIP),
 					StreamSettings: &internet.StreamConfig{
 						ProtocolName: "tcp",
 						TransportSettings: []*internet.TransportConfig{
-							{ProtocolName: "tcp", Settings: serial.ToTypedMessage(&transtcp.Config{})},
+							{ProtocolName: "tcp", Settings: &transtcp.Config{}},
 						},
-						Tcpmasks: []*serial.TypedMessage{serial.ToTypedMessage(cloneConfig(mode.config))},
+						Tcpmasks: []interface{}{cloneConfig(mode.config)},
 					},
-				}),
-				ProxySettings: serial.ToTypedMessage(&vin.Config{
+				},
+				ProxySettings: &vin.Config{
 					Users: []*protocol.User{
 						{
-							Account: serial.ToTypedMessage(&vless.Account{
+							Account: &vless.Account{
 								Id: userID.String(),
-							}),
+							},
 						},
 					},
 					Decryption:  privB64,
 					XorMode:     1,
 					SecondsFrom: 0,
 					SecondsTo:   0,
-				}),
+				},
 			},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
-			{ProxySettings: serial.ToTypedMessage(&freedom.Config{
+			{ProxySettings: &freedom.Config{
 				Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
-			})},
+			}},
 		},
 	})
 
 	clientConfig := defaultApps(&core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
-				ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+				ReceiverSettings: &proxyman.ReceiverConfig{
 					PortList: &xnet.PortList{Range: []*xnet.PortRange{xnet.SinglePortRange(clientPort)}},
 					Listen:   xnet.NewIPOrDomain(xnet.LocalHostIP),
-				}),
-				ProxySettings: serial.ToTypedMessage(&dokodemo.Config{
+				},
+				ProxySettings: &dokodemo.Config{
 					RewriteAddress:  xnet.NewIPOrDomain(backend.Address()),
 					RewritePort:     uint32(backend.Port()),
 					AllowedNetworks: []xnet.Network{xnet.Network_TCP},
-				}),
+				},
 			},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&vout.Config{
+				ProxySettings: &vout.Config{
 					Vnext: &protocol.ServerEndpoint{
 						Address: xnet.NewIPOrDomain(xnet.LocalHostIP),
 						Port:    uint32(relayPort),
 						User: &protocol.User{
-							Account: serial.ToTypedMessage(&vless.Account{
+							Account: &vless.Account{
 								Id:         userID.String(),
 								Encryption: pubB64,
 								XorMode:    1,
-							}),
+							},
 						},
 					},
-				}),
-				SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{
+				},
+				SenderSettings: &proxyman.SenderConfig{
 					StreamSettings: &internet.StreamConfig{
 						ProtocolName: "tcp",
 						TransportSettings: []*internet.TransportConfig{
-							{ProtocolName: "tcp", Settings: serial.ToTypedMessage(&transtcp.Config{})},
+							{ProtocolName: "tcp", Settings: &transtcp.Config{}},
 						},
-						Tcpmasks: []*serial.TypedMessage{serial.ToTypedMessage(cloneConfig(mode.config))},
+						Tcpmasks: []interface{}{cloneConfig(mode.config)},
 					},
-				}),
+				},
 			},
 		},
 	})
 
-	serverCmd, clientCmd := runXrayPair(t, bin, serverConfig, clientConfig)
-	defer stopCmd(clientCmd)
-	defer stopCmd(serverCmd)
+	server, client := startXrayPair(t, serverConfig, clientConfig)
+	defer closeXray(client)
+	defer closeXray(server)
 	exerciseTCPClient(t, int(clientPort), payloadSize)
 
 	return analyzeTCPRelay(t, "vless-enc", mode, relay.Snapshots())
 }
 
-func runVLESSXHTTPCase(t *testing.T, bin string, mode trafficMode, payloadSize int) caseResult {
+func runVLESSXHTTPCase(t *testing.T, mode trafficMode, payloadSize int) caseResult {
 	backend := startXOREchoServer(t)
 	defer backend.Close()
 
@@ -590,78 +582,78 @@ func runVLESSXHTTPCase(t *testing.T, bin string, mode trafficMode, payloadSize i
 	serverConfig := defaultApps(&core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
-				ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+				ReceiverSettings: &proxyman.ReceiverConfig{
 					PortList: &xnet.PortList{Range: []*xnet.PortRange{xnet.SinglePortRange(serverPort)}},
 					Listen:   xnet.NewIPOrDomain(xnet.LocalHostIP),
 					StreamSettings: &internet.StreamConfig{
 						ProtocolName: "splithttp",
 						TransportSettings: []*internet.TransportConfig{
-							{ProtocolName: "splithttp", Settings: serial.ToTypedMessage(xhttpConfig)},
+							{ProtocolName: "splithttp", Settings: xhttpConfig},
 						},
-						Tcpmasks: []*serial.TypedMessage{serial.ToTypedMessage(cloneConfig(mode.config))},
+						Tcpmasks: []interface{}{cloneConfig(mode.config)},
 					},
-				}),
-				ProxySettings: serial.ToTypedMessage(&vin.Config{
+				},
+				ProxySettings: &vin.Config{
 					Users: []*protocol.User{
 						{
-							Account: serial.ToTypedMessage(&vless.Account{
+							Account: &vless.Account{
 								Id: userID.String(),
-							}),
+							},
 						},
 					},
-				}),
+				},
 			},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
-			{ProxySettings: serial.ToTypedMessage(&freedom.Config{
+			{ProxySettings: &freedom.Config{
 				Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
-			})},
+			}},
 		},
 	})
 
 	clientConfig := defaultApps(&core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
-				ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+				ReceiverSettings: &proxyman.ReceiverConfig{
 					PortList: &xnet.PortList{Range: []*xnet.PortRange{xnet.SinglePortRange(clientPort)}},
 					Listen:   xnet.NewIPOrDomain(xnet.LocalHostIP),
-				}),
-				ProxySettings: serial.ToTypedMessage(&dokodemo.Config{
+				},
+				ProxySettings: &dokodemo.Config{
 					RewriteAddress:  xnet.NewIPOrDomain(backend.Address()),
 					RewritePort:     uint32(backend.Port()),
 					AllowedNetworks: []xnet.Network{xnet.Network_TCP},
-				}),
+				},
 			},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&vout.Config{
+				ProxySettings: &vout.Config{
 					Vnext: &protocol.ServerEndpoint{
 						Address: xnet.NewIPOrDomain(xnet.LocalHostIP),
 						Port:    uint32(relayPort),
 						User: &protocol.User{
-							Account: serial.ToTypedMessage(&vless.Account{
+							Account: &vless.Account{
 								Id: userID.String(),
-							}),
+							},
 						},
 					},
-				}),
-				SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{
+				},
+				SenderSettings: &proxyman.SenderConfig{
 					StreamSettings: &internet.StreamConfig{
 						ProtocolName: "splithttp",
 						TransportSettings: []*internet.TransportConfig{
-							{ProtocolName: "splithttp", Settings: serial.ToTypedMessage(xhttpConfig)},
+							{ProtocolName: "splithttp", Settings: xhttpConfig},
 						},
-						Tcpmasks: []*serial.TypedMessage{serial.ToTypedMessage(cloneConfig(mode.config))},
+						Tcpmasks: []interface{}{cloneConfig(mode.config)},
 					},
-				}),
+				},
 			},
 		},
 	})
 
-	serverCmd, clientCmd := runXrayPair(t, bin, serverConfig, clientConfig)
-	defer stopCmd(clientCmd)
-	defer stopCmd(serverCmd)
+	server, client := startXrayPair(t, serverConfig, clientConfig)
+	defer closeXray(client)
+	defer closeXray(server)
 	exerciseTCPClient(t, int(clientPort), payloadSize)
 
 	return analyzeTCPRelay(t, "vless-xhttp", mode, relay.Snapshots())
@@ -926,107 +918,50 @@ func cloneConfig(cfg *Config) *Config {
 	if cfg == nil {
 		return nil
 	}
-	out := proto.Clone(cfg).(*Config)
-	return out
+	out := *cfg
+	out.CustomTables = slices.Clone(cfg.CustomTables)
+	return &out
 }
 
 func defaultApps(cfg *core.Config) *core.Config {
 	cfg.App = append(
 		cfg.App,
-		serial.ToTypedMessage(&log.Config{
+		&log.Config{
 			ErrorLogLevel: clog.Severity_Warning,
 			ErrorLogType:  log.LogType_Console,
-		}),
-		serial.ToTypedMessage(&dispatcher.Config{}),
-		serial.ToTypedMessage(&proxyman.InboundConfig{}),
-		serial.ToTypedMessage(&proxyman.OutboundConfig{}),
+		},
+		&dispatcher.Config{},
+		&proxyman.InboundConfig{},
+		&proxyman.OutboundConfig{},
 	)
 	return cfg
 }
 
-func buildE2EBinary(t *testing.T) string {
+func startXrayPair(t *testing.T, serverCfg, clientCfg *core.Config) (*core.Instance, *core.Instance) {
 	t.Helper()
-	e2eBinaryOnce.Do(func() {
-		tempDir, err := os.MkdirTemp("", "xray-sudoku-e2e-*")
-		if err != nil {
-			e2eBinaryErr = err
-			return
-		}
-		e2eBinaryPath = filepath.Join(tempDir, "xray.test")
-		cmd := exec.Command("go", "build", "-o", e2eBinaryPath, "./main")
-		cmd.Dir = repoRoot(t)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		e2eBinaryErr = cmd.Run()
-	})
-	if e2eBinaryErr != nil {
-		t.Fatal(e2eBinaryErr)
-	}
-	return e2eBinaryPath
+	serverInst := startXray(t, serverCfg)
+	clientInst := startXray(t, clientCfg)
+	return serverInst, clientInst
 }
 
-func repoRoot(t *testing.T) string {
+func startXray(t *testing.T, cfg *core.Config) *core.Instance {
 	t.Helper()
-	dir, err := os.Getwd()
+	inst, err := core.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("failed to locate repo root")
-		}
-		dir = parent
-	}
-}
-
-func runXrayPair(t *testing.T, bin string, serverCfg, clientCfg *core.Config) (*exec.Cmd, *exec.Cmd) {
-	t.Helper()
-	serverCmd := runXray(t, bin, serverCfg)
-
-	time.Sleep(500 * time.Millisecond)
-
-	clientCmd := runXray(t, bin, clientCfg)
-
-	time.Sleep(1500 * time.Millisecond)
-	return serverCmd, clientCmd
-}
-
-func runXray(t *testing.T, bin string, cfg *core.Config) *exec.Cmd {
-	t.Helper()
-	cfgBytes, err := proto.Marshal(cfg)
-	if err != nil {
+	if err := inst.Start(); err != nil {
+		inst.Close()
 		t.Fatal(err)
 	}
-	cmd := exec.Command(bin, "-config=stdin:", "-format=pb")
-	cmd.Stdin = bytes.NewReader(cfgBytes)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	return cmd
+	return inst
 }
 
-func stopCmd(cmd *exec.Cmd) {
-	if cmd == nil || cmd.Process == nil {
+func closeXray(inst *core.Instance) {
+	if inst == nil {
 		return
 	}
-	_ = cmd.Process.Signal(syscall.SIGTERM)
-	done := make(chan struct{})
-	go func() {
-		_, _ = cmd.Process.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		_ = cmd.Process.Kill()
-		<-done
-	}
+	_ = inst.Close()
 }
 
 func startTCPRelay(t *testing.T, listenPort int, target string) *tcpRelay {

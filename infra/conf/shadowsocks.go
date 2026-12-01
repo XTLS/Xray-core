@@ -5,11 +5,9 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/proxy/shadowsocks"
 	"github.com/xtls/xray-core/proxy/shadowsocks_2022"
-	"google.golang.org/protobuf/proto"
 )
 
 func cipherFromString(c string) shadowsocks.CipherType {
@@ -46,7 +44,7 @@ type ShadowsocksServerConfig struct {
 	NetworkList *NetworkList             `json:"network"`
 }
 
-func (v *ShadowsocksServerConfig) Build() (proto.Message, error) {
+func (v *ShadowsocksServerConfig) Build() (interface{}, error) {
 	errors.PrintNonRemovalDeprecatedFeatureWarning("Shadowsocks (with no Forward Secrecy, etc.)", "VLESS Encryption")
 
 	if v.Clients != nil {
@@ -79,7 +77,7 @@ func (v *ShadowsocksServerConfig) Build() (proto.Message, error) {
 				config.Users[idx] = &protocol.User{
 					Email:   user.Email,
 					Level:   uint32(user.Level),
-					Account: serial.ToTypedMessage(account),
+					Account: account,
 				}
 				return nil
 			}
@@ -101,14 +99,14 @@ func (v *ShadowsocksServerConfig) Build() (proto.Message, error) {
 		config.Users = append(config.Users, &protocol.User{
 			Email:   v.Email,
 			Level:   uint32(v.Level),
-			Account: serial.ToTypedMessage(account),
+			Account: account,
 		})
 	}
 
 	return config, nil
 }
 
-func buildShadowsocks2022(v *ShadowsocksServerConfig) (proto.Message, error) {
+func buildShadowsocks2022(v *ShadowsocksServerConfig) (interface{}, error) {
 	v.Cipher = strings.ToLower(v.Cipher)
 	if len(v.Users) == 0 {
 		config := new(shadowsocks_2022.ServerConfig)
@@ -145,7 +143,7 @@ func buildShadowsocks2022(v *ShadowsocksServerConfig) (proto.Message, error) {
 			config.Users[idx] = &protocol.User{
 				Email:   user.Email,
 				Level:   uint32(user.Level),
-				Account: serial.ToTypedMessage(account),
+				Account: account,
 			}
 			return nil
 		}
@@ -186,7 +184,7 @@ type ShadowsocksClientConfig struct {
 	Password string   `json:"password"`
 }
 
-func (v *ShadowsocksClientConfig) Build() (proto.Message, error) {
+func (v *ShadowsocksClientConfig) Build() (interface{}, error) {
 	errors.PrintNonRemovalDeprecatedFeatureWarning("Shadowsocks (with no Forward Secrecy, etc.)", "VLESS Encryption")
 
 	if v.Address == nil {
@@ -219,10 +217,10 @@ func (v *ShadowsocksClientConfig) Build() (proto.Message, error) {
 		User: &protocol.User{
 			Level: uint32(v.Level),
 			Email: v.Email,
-			Account: serial.ToTypedMessage(&shadowsocks.Account{
+			Account: &shadowsocks.Account{
 				Password:   v.Password,
 				CipherType: cipherFromString(v.Cipher),
-			}),
+			},
 		},
 	}
 	config.Server = ss

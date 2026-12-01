@@ -20,7 +20,6 @@ import (
 	"github.com/xtls/xray-core/common/geodata"
 	xlua "github.com/xtls/xray-core/common/lua"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask/filter"
 	"github.com/xtls/xray-core/transport/internet/finalmask/fragment"
@@ -39,7 +38,6 @@ import (
 	"github.com/xtls/xray-core/transport/internet/finalmask/xmc"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion/bbr"
 	"github.com/xtls/xray-core/transport/internet/tls"
-	"google.golang.org/protobuf/proto"
 )
 
 func PraseByteSlice(data json.RawMessage, typ string) ([]byte, error) {
@@ -106,7 +104,7 @@ type ProxyProtocol struct {
 	Version uint32 `json:"version"`
 }
 
-func (c *ProxyProtocol) Build() (proto.Message, error) {
+func (c *ProxyProtocol) Build() (interface{}, error) {
 	version := c.Version
 	if version == 0 {
 		version = 2
@@ -118,9 +116,9 @@ func (c *ProxyProtocol) Build() (proto.Message, error) {
 }
 
 func addProxyProtocolMask(config *internet.StreamConfig, version uint32) {
-	mask := serial.ToTypedMessage(&proxyprotocol.Config{Version: version})
+	mask := &proxyprotocol.Config{Version: version}
 	for _, existing := range config.Tcpmasks {
-		if existing.Type == mask.Type {
+		if _, ok := existing.(*proxyprotocol.Config); ok {
 			return
 		}
 	}
@@ -133,7 +131,7 @@ type Filter struct {
 	AllowedSourceIPs []string `json:"allowedSourceIPs"`
 }
 
-func (c *Filter) Build() (proto.Message, error) {
+func (c *Filter) Build() (interface{}, error) {
 	rules, err := geodata.ParseIPRules(c.BlockedSourceIPs)
 	if err != nil {
 		return nil, errors.New(`invalid "blockedSourceIPs"`).Base(err)
@@ -162,7 +160,7 @@ type HeaderCustomTCP struct {
 	Errors  [][]TCPItem `json:"errors"`
 }
 
-func (c *HeaderCustomTCP) Build() (proto.Message, error) {
+func (c *HeaderCustomTCP) Build() (interface{}, error) {
 	for _, value := range c.Clients {
 		for _, item := range value {
 			if err := validateCustomItemSpec(item.Capture, item.Packet, item.Rand, item.Reuse, item.Transform); err != nil {
@@ -299,7 +297,7 @@ type FragmentMask struct {
 	MaxSplit Int32Range   `json:"maxSplit"`
 }
 
-func (c *FragmentMask) Build() (proto.Message, error) {
+func (c *FragmentMask) Build() (interface{}, error) {
 	config := &fragment.Config{}
 
 	switch strings.ToLower(c.Packets) {
@@ -365,7 +363,7 @@ type NoiseMask struct {
 	Script string      `json:"script"`
 }
 
-func (c *NoiseMask) Build() (proto.Message, error) {
+func (c *NoiseMask) Build() (interface{}, error) {
 	if c.Script != "" {
 		if len(c.Noise) > 0 {
 			return nil, errors.New(`"script" and "noise" can't be used together`)
@@ -676,7 +674,7 @@ type HeaderCustomUDP struct {
 	Server []UDPItem `json:"server"`
 }
 
-func (c *HeaderCustomUDP) Build() (proto.Message, error) {
+func (c *HeaderCustomUDP) Build() (interface{}, error) {
 	switch c.Mode {
 	case "", "prefix", "standalone":
 	default:
@@ -766,7 +764,7 @@ type MkcpLegacy struct {
 	Value  string `json:"value"`
 }
 
-func (c *MkcpLegacy) Build() (proto.Message, error) {
+func (c *MkcpLegacy) Build() (interface{}, error) {
 	if len(c.Header) == 0 {
 		if len(c.Value) == 0 {
 			return &original.Config{}, nil
@@ -801,7 +799,7 @@ type Salamander struct {
 	PacketSize Int32Range `json:"packetSize"`
 }
 
-func (c *Salamander) Build() (proto.Message, error) {
+func (c *Salamander) Build() (interface{}, error) {
 	if c.PacketSize.To > 0 {
 		if c.PacketSize.From <= 0 || c.PacketSize.To > 2048 {
 			return nil, errors.New("gecko: invalid min/max packet size")
@@ -832,7 +830,7 @@ type Sudoku struct {
 	LegacyPaddingMax uint32 `json:"padding_max"`
 }
 
-func (c *Sudoku) Build() (proto.Message, error) {
+func (c *Sudoku) Build() (interface{}, error) {
 	customTable := c.CustomTable
 	if customTable == "" {
 		customTable = c.LegacyCustomTable
@@ -883,7 +881,7 @@ type XDNS struct {
 	ExtraPoll int32          `json:"extraPoll"`
 }
 
-func (c *XDNS) Build() (proto.Message, error) {
+func (c *XDNS) Build() (interface{}, error) {
 	var domains []*xdns.DomainProto
 	var resolvers []*xdns.ResolverProto
 	for i := range c.Domains {
@@ -924,11 +922,11 @@ func (c *XDNS) Build() (proto.Message, error) {
 			tlsConfig = proto.(*tls.Config)
 		}
 		if c.Resolvers[i].QuicConfig != nil {
-			proto, err := c.Resolvers[i].QuicConfig.Build()
+			params, err := c.Resolvers[i].QuicConfig.Build()
 			if err != nil {
 				return nil, err
 			}
-			quicConfig = proto.(*internet.QuicParams)
+			quicConfig = params
 		}
 		for j := range c.Resolvers[i].Addrs {
 			var u *url.URL
@@ -1043,7 +1041,7 @@ func (c *XMCProfile) Build() (*xmc.Profile, error) {
 	}, nil
 }
 
-func (c *XMC) Build() (proto.Message, error) {
+func (c *XMC) Build() (interface{}, error) {
 	// An explicit empty array is different from an absent field: json leaves
 	// Paddings nil when it is absent, so the user can turn padding off without
 	// a second switch.
@@ -1196,7 +1194,7 @@ type Xicmp struct {
 	IPs   []string `json:"ips"`
 }
 
-func (c *Xicmp) Build() (proto.Message, error) {
+func (c *Xicmp) Build() (interface{}, error) {
 	for _, ip := range c.IPs {
 		if _, err := netip.ParseAddr(ip); err != nil {
 			return nil, err
@@ -1219,7 +1217,7 @@ type Realm struct {
 	PortMapping *realm.PortMapping `json:"portMapping"`
 }
 
-func (c *Realm) Build() (proto.Message, error) {
+func (c *Realm) Build() (interface{}, error) {
 	var scheme, host, port, token, id string
 	var stunServers []string
 	var tlsConfig *tls.Config
@@ -1308,7 +1306,7 @@ type UDPHop struct {
 	RemotePorts PortList   `json:"remotePorts"`
 }
 
-func (c *UDPHop) Build() (proto.Message, error) {
+func (c *UDPHop) Build() (interface{}, error) {
 	var local, remote, remoteOnce bool
 	for _, mode := range strings.Split(c.Mode, ",") {
 		switch strings.ToLower(mode) {
@@ -1359,7 +1357,7 @@ type Mask struct {
 	Settings *json.RawMessage `json:"settings"`
 }
 
-func (c *Mask) Build(tcp bool) (proto.Message, error) {
+func (c *Mask) Build(tcp bool) (interface{}, error) {
 	loader := udpmaskLoader
 	if tcp {
 		loader = tcpmaskLoader
@@ -1400,7 +1398,7 @@ type QuicParamsConfig struct {
 	DisableStatelessReset         bool      `json:"disableStatelessReset"`
 }
 
-func (config *QuicParamsConfig) Build() (proto.Message, error) {
+func (config *QuicParamsConfig) Build() (*internet.QuicParams, error) {
 	profile := strings.ToLower(config.BbrProfile)
 	switch profile {
 	case "", string(bbr.ProfileConservative), string(bbr.ProfileStandard), string(bbr.ProfileAggressive):

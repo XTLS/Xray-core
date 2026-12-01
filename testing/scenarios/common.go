@@ -5,12 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
-	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -20,11 +15,9 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/retry"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/units"
 	core "github.com/xtls/xray-core/core"
-	"google.golang.org/protobuf/proto"
+	_ "github.com/xtls/xray-core/main/distro/all"
 )
 
 func xor(b []byte) []byte {
@@ -57,8 +50,8 @@ func readFrom2(conn net.Conn, timeout time.Duration, length int) ([]byte, error)
 	return b[:n], nil
 }
 
-func InitializeServerConfigs(configs ...*core.Config) ([]*exec.Cmd, error) {
-	servers := make([]*exec.Cmd, 0, 10)
+func InitializeServerConfigs(configs ...*core.Config) ([]*core.Instance, error) {
+	servers := make([]*core.Instance, 0, len(configs))
 
 	for _, config := range configs {
 		server, err := InitializeServerConfig(config)
@@ -74,71 +67,28 @@ func InitializeServerConfigs(configs ...*core.Config) ([]*exec.Cmd, error) {
 	return servers, nil
 }
 
-func InitializeServerConfig(config *core.Config) (*exec.Cmd, error) {
-	err := BuildXray()
-	if err != nil {
-		return nil, err
-	}
-
+func InitializeServerConfig(config *core.Config) (*core.Instance, error) {
 	config = withDefaultApps(config)
-	configBytes, err := proto.Marshal(config)
+	server, err := core.New(config)
 	if err != nil {
 		return nil, err
 	}
-	proc := RunXrayProtobuf(configBytes)
-
-	if err := proc.Start(); err != nil {
+	if err := server.Start(); err != nil {
+		server.Close()
 		return nil, err
 	}
-
-	return proc, nil
+	return server, nil
 }
 
-var (
-	testBinaryPath    string
-	testBinaryCleanFn func()
-	testBinaryPathGen sync.Once
-)
-
-func genTestBinaryPath() {
-	testBinaryPathGen.Do(func() {
-		var tempDir string
-		common.Must(retry.Timed(5, 100).On(func() error {
-			dir, err := os.MkdirTemp("", "xray")
-			if err != nil {
-				return err
-			}
-			tempDir = dir
-			testBinaryCleanFn = func() { os.RemoveAll(dir) }
-			return nil
-		}))
-		file := filepath.Join(tempDir, "xray.test")
-		if runtime.GOOS == "windows" {
-			file += ".exe"
-		}
-		testBinaryPath = file
-		fmt.Printf("Generated binary path: %s\n", file)
-	})
-}
-
-func GetSourcePath() string {
-	return filepath.Join("github.com", "xtls", "xray-core", "main")
-}
-
-func CloseAllServers(servers []*exec.Cmd) {
+func CloseAllServers(servers []*core.Instance) {
 	log.Record(&log.GeneralMessage{
 		Severity: log.Severity_Info,
 		Content:  "Closing all servers.",
 	})
 	for _, server := range servers {
-		if runtime.GOOS == "windows" {
-			server.Process.Kill()
-		} else {
-			server.Process.Signal(syscall.SIGTERM)
+		if server != nil {
+			_ = server.Close()
 		}
-	}
-	for _, server := range servers {
-		server.Process.Wait()
 	}
 	log.Record(&log.GeneralMessage{
 		Severity: log.Severity_Info,
@@ -146,17 +96,14 @@ func CloseAllServers(servers []*exec.Cmd) {
 	})
 }
 
-func CloseServer(server *exec.Cmd) {
+func CloseServer(server *core.Instance) {
 	log.Record(&log.GeneralMessage{
 		Severity: log.Severity_Info,
 		Content:  "Closing server.",
 	})
-	if runtime.GOOS == "windows" {
-		server.Process.Kill()
-	} else {
-		server.Process.Signal(syscall.SIGTERM)
+	if server != nil {
+		_ = server.Close()
 	}
-	server.Process.Wait()
 	log.Record(&log.GeneralMessage{
 		Severity: log.Severity_Info,
 		Content:  "Server closed.",
@@ -164,9 +111,9 @@ func CloseServer(server *exec.Cmd) {
 }
 
 func withDefaultApps(config *core.Config) *core.Config {
-	config.App = append(config.App, serial.ToTypedMessage(&dispatcher.Config{}))
-	config.App = append(config.App, serial.ToTypedMessage(&proxyman.InboundConfig{}))
-	config.App = append(config.App, serial.ToTypedMessage(&proxyman.OutboundConfig{}))
+	config.App = append(config.App, &dispatcher.Config{})
+	config.App = append(config.App, &proxyman.InboundConfig{})
+	config.App = append(config.App, &proxyman.OutboundConfig{})
 	return config
 }
 

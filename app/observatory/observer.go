@@ -22,7 +22,6 @@ import (
 	"github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/transport/internet/tagged"
-	"google.golang.org/protobuf/proto"
 )
 
 type Observer struct {
@@ -38,7 +37,7 @@ type Observer struct {
 	dispatcher routing.Dispatcher
 }
 
-func (o *Observer) GetObservation(ctx context.Context) (proto.Message, error) {
+func (o *Observer) GetObservation(ctx context.Context) (interface{}, error) {
 	return &ObservationResult{Status: o.status}, nil
 }
 

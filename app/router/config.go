@@ -3,12 +3,160 @@ package router
 import (
 	"context"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/geodata"
+	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/features/routing"
 )
+
+type Config_DomainStrategy int32
+
+const (
+	// Use domain as is.
+	Config_AsIs Config_DomainStrategy = 0
+	// Resolve to IP if the domain doesn't match any rules.
+	Config_IpIfNonMatch Config_DomainStrategy = 2
+	// Resolve to IP if any rule requires IP matching.
+	Config_IpOnDemand Config_DomainStrategy = 3
+)
+
+func (x Config_DomainStrategy) String() string {
+	switch x {
+	case Config_AsIs:
+		return "AsIs"
+	case Config_IpIfNonMatch:
+		return "IpIfNonMatch"
+	case Config_IpOnDemand:
+		return "IpOnDemand"
+	default:
+		return strconv.Itoa(int(x))
+	}
+}
+
+type RoutingRule struct {
+	// TargetTag is either *RoutingRule_Tag or *RoutingRule_BalancingTag.
+	TargetTag isRoutingRule_TargetTag `json:"targetTag,omitempty"`
+	RuleTag   string                  `json:"ruleTag,omitempty"`
+	// List of domains for target domain matching.
+	Domain []*geodata.DomainRule `json:"domain,omitempty"`
+	// List of IPs for target IP address matching.
+	Ip []*geodata.IPRule `json:"ip,omitempty"`
+	// List of ports for target port matching.
+	PortList *net.PortList `json:"portList,omitempty"`
+	// List of networks for matching.
+	Networks []net.Network `json:"networks,omitempty"`
+	// List of IPs for source IP address matching.
+	SourceIp []*geodata.IPRule `json:"sourceIp,omitempty"`
+	// List of ports for source port matching.
+	SourcePortList *net.PortList     `json:"sourcePortList,omitempty"`
+	UserEmail      []string          `json:"userEmail,omitempty"`
+	InboundTag     []string          `json:"inboundTag,omitempty"`
+	Protocol       []string          `json:"protocol,omitempty"`
+	Attributes     map[string]string `json:"attributes,omitempty"`
+	// List of IPs for local IP address matching.
+	LocalIp []*geodata.IPRule `json:"localIp,omitempty"`
+	// List of ports for local port matching.
+	LocalPortList  *net.PortList  `json:"localPortList,omitempty"`
+	VlessRouteList *net.PortList  `json:"vlessRouteList,omitempty"`
+	Process        []string       `json:"process,omitempty"`
+	Webhook        *WebhookConfig `json:"webhook,omitempty"`
+	// List of operating systems for matching the one Xray itself is running on.
+	LocalOs []string `json:"localOs,omitempty"`
+}
+
+func (x *RoutingRule) GetTag() string {
+	if x != nil {
+		if x, ok := x.TargetTag.(*RoutingRule_Tag); ok {
+			return x.Tag
+		}
+	}
+	return ""
+}
+
+func (x *RoutingRule) GetBalancingTag() string {
+	if x != nil {
+		if x, ok := x.TargetTag.(*RoutingRule_BalancingTag); ok {
+			return x.BalancingTag
+		}
+	}
+	return ""
+}
+
+func (x *RoutingRule) GetRuleTag() string {
+	if x != nil {
+		return x.RuleTag
+	}
+	return ""
+}
+
+func (x *RoutingRule) GetWebhook() *WebhookConfig {
+	if x != nil {
+		return x.Webhook
+	}
+	return nil
+}
+
+type isRoutingRule_TargetTag interface {
+	isRoutingRule_TargetTag()
+}
+
+type RoutingRule_Tag struct {
+	// Tag of outbound that this rule is pointing to.
+	Tag string `json:"tag,omitempty"`
+}
+
+type RoutingRule_BalancingTag struct {
+	// Tag of routing balancer.
+	BalancingTag string `json:"balancingTag,omitempty"`
+}
+
+func (*RoutingRule_Tag) isRoutingRule_TargetTag() {}
+
+func (*RoutingRule_BalancingTag) isRoutingRule_TargetTag() {}
+
+type WebhookConfig struct {
+	Url           string            `json:"url,omitempty"`
+	Deduplication uint32            `json:"deduplication,omitempty"`
+	Headers       map[string]string `json:"headers,omitempty"`
+}
+
+type BalancingRule struct {
+	Tag              string      `json:"tag,omitempty"`
+	OutboundSelector []string    `json:"outboundSelector,omitempty"`
+	Strategy         string      `json:"strategy,omitempty"`
+	StrategySettings interface{} `json:"strategySettings,omitempty"`
+	FallbackTag      string      `json:"fallbackTag,omitempty"`
+}
+
+type StrategyWeight struct {
+	Regexp bool    `json:"regexp,omitempty"`
+	Match  string  `json:"match,omitempty"`
+	Value  float32 `json:"value,omitempty"`
+}
+
+type StrategyLeastLoadConfig struct {
+	// weight settings
+	Costs []*StrategyWeight `json:"costs,omitempty"`
+	// RTT baselines for selecting, int64 values of time.Duration
+	Baselines []int64 `json:"baselines,omitempty"`
+	// expected nodes count to select
+	Expected int32 `json:"expected,omitempty"`
+	// max acceptable rtt, filter away high delay nodes. default 0
+	MaxRTT int64 `json:"maxRTT,omitempty"`
+	// acceptable failure rate
+	Tolerance float32 `json:"tolerance,omitempty"`
+}
+
+type Config struct {
+	DomainStrategy Config_DomainStrategy `json:"domainStrategy,omitempty"`
+	Rule           []*RoutingRule        `json:"rule,omitempty"`
+	BalancingRule  []*BalancingRule      `json:"balancingRule,omitempty"`
+	Script         string                `json:"script,omitempty"`
+}
 
 type Rule struct {
 	Tag       string
@@ -139,11 +287,7 @@ func (br *BalancingRule) Build(ohm outbound.Manager, dispatcher routing.Dispatch
 			ohm:         ohm,
 		}, nil
 	case "leastload":
-		i, err := br.StrategySettings.GetInstance()
-		if err != nil {
-			return nil, err
-		}
-		s, ok := i.(*StrategyLeastLoadConfig)
+		s, ok := br.StrategySettings.(*StrategyLeastLoadConfig)
 		if !ok {
 			return nil, errors.New("not a StrategyLeastLoadConfig")
 		}

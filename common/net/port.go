@@ -45,6 +45,19 @@ func (p Port) String() string {
 	return strconv.Itoa(int(p))
 }
 
+// PortRange represents a range of ports.
+type PortRange struct {
+	// The port that this range starts from.
+	From uint32 `json:"from,omitempty"`
+	// The port that this range ends with (inclusive).
+	To uint32 `json:"to,omitempty"`
+}
+
+// PortList is a list of ports.
+type PortList struct {
+	Range []*PortRange `json:"range,omitempty"`
+}
+
 // FromPort returns the beginning port of this PortRange.
 func (p *PortRange) FromPort() Port {
 	return Port(p.From)

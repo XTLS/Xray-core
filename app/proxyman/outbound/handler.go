@@ -14,7 +14,6 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/outbound"
@@ -24,7 +23,6 @@ import (
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
-	"google.golang.org/protobuf/proto"
 )
 
 func getStatCounter(v *core.Instance, tag string) (stats.Counter, stats.Counter) {
@@ -57,7 +55,7 @@ type Handler struct {
 	tag             string
 	senderSettings  *proxyman.SenderConfig
 	streamSettings  *internet.MemoryStreamConfig
-	proxyConfig     proto.Message
+	proxyConfig     interface{}
 	proxy           proxy.Outbound
 	uplinkCounter   stats.Counter
 	downlinkCounter stats.Counter
@@ -74,14 +72,11 @@ func NewHandler(ctx context.Context, config *core.OutboundHandlerConfig) (outbou
 	}
 
 	if config.SenderSettings != nil {
-		senderSettings, err := config.SenderSettings.GetInstance()
-		if err != nil {
-			return nil, err
-		}
-		switch s := senderSettings.(type) {
+		switch s := config.SenderSettings.(type) {
 		case *proxyman.SenderConfig:
-			h.senderSettings = s
-			mss, err := internet.ToMemoryStreamConfig(s.StreamSettings)
+			senderCopy := *s
+			h.senderSettings = &senderCopy
+			mss, err := internet.ToMemoryStreamConfig(senderCopy.StreamSettings)
 			if err != nil {
 				return nil, errors.New("failed to parse stream settings").Base(err)
 			}
@@ -91,10 +86,7 @@ func NewHandler(ctx context.Context, config *core.OutboundHandlerConfig) (outbou
 		}
 	}
 
-	proxyConfig, err := config.ProxySettings.GetInstance()
-	if err != nil {
-		return nil, err
-	}
+	proxyConfig := config.ProxySettings
 	h.proxyConfig = proxyConfig
 
 	ctx = session.ContextWithFullHandler(ctx, h)
@@ -134,7 +126,7 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 			if ob.Target.Network == net.Network_UDP && ob.OriginalTarget.Address != nil {
 				strategy = strategy.GetDynamicStrategy(ob.OriginalTarget.Address.Family())
 			}
-			ips, err := internet.LookupForIP(ob.Target.Address.Domain(), strategy, nil)
+			ips, err := internet.LookupForIPContext(ctx, ob.Target.Address.Domain(), strategy, nil)
 			if err != nil {
 				errors.LogInfoInner(ctx, err, "failed to resolve ip for target ", ob.Target.Address.Domain())
 				if h.senderSettings.TargetStrategy.ForceIP() {
@@ -261,13 +253,13 @@ func (h *Handler) Close() error {
 }
 
 // SenderSettings implements outbound.Handler.
-func (h *Handler) SenderSettings() *serial.TypedMessage {
-	return serial.ToTypedMessage(h.senderSettings)
+func (h *Handler) SenderSettings() interface{} {
+	return h.senderSettings
 }
 
 // ProxySettings implements outbound.Handler.
-func (h *Handler) ProxySettings() *serial.TypedMessage {
-	return serial.ToTypedMessage(h.proxyConfig)
+func (h *Handler) ProxySettings() interface{} {
+	return h.proxyConfig
 }
 
 func ParseRandomIP(addr net.Address, prefix string) net.Address {

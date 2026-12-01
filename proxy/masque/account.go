@@ -7,7 +7,6 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
-	"google.golang.org/protobuf/proto"
 )
 
 func (a *Account) AsAccount() (protocol.Account, error) {
@@ -21,10 +20,6 @@ type MemoryAccount struct {
 func (a *MemoryAccount) Equals(other protocol.Account) bool {
 	b, ok := other.(*MemoryAccount)
 	return ok && a.Password == b.Password
-}
-
-func (a *MemoryAccount) ToProto() proto.Message {
-	return &Account{Password: a.Password}
 }
 
 type validator struct {

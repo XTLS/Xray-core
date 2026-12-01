@@ -25,6 +25,9 @@ func RegisterConfig(config interface{}, configCreator ConfigCreator) error {
 // CreateObject creates an object by its config. The config type must be registered through RegisterConfig().
 func CreateObject(ctx context.Context, config interface{}) (interface{}, error) {
 	configType := reflect.TypeOf(config)
+	if configType == nil {
+		return nil, errors.New("nil config is not registered")
+	}
 	creator, found := typeCreatorRegistry[configType]
 	if !found {
 		return nil, errors.New(configType.String() + " is not registered")

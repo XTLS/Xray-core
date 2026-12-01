@@ -1,9 +1,7 @@
 package all
 
 import (
-	"github.com/xtls/xray-core/main/commands/all/api"
 	"github.com/xtls/xray-core/main/commands/all/base64"
-	"github.com/xtls/xray-core/main/commands/all/convert"
 	// TODO: Restore this import and lua.CmdLua when Lua privileged signature authorization is re-enabled.
 	// "github.com/xtls/xray-core/main/commands/all/lua"
 	"github.com/xtls/xray-core/main/commands/all/tls"
@@ -13,9 +11,7 @@ import (
 func init() {
 	base.RootCommand.Commands = append(
 		base.RootCommand.Commands,
-		api.CmdAPI,
 		base64.CmdBase64,
-		convert.CmdConvert,
 		// lua.CmdLua,
 		tls.CmdTLS,
 		cmdUUID,

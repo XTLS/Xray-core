@@ -118,10 +118,10 @@ func TestLeastLoadBalancer(t *testing.T) {
 				Tag:              "balance",
 				OutboundSelector: []string{"test-"},
 				Strategy:         "leastLoad",
-				StrategySettings: serial.ToTypedMessage(&StrategyLeastLoadConfig{
+				StrategySettings: &StrategyLeastLoadConfig{
 					Baselines:   nil,
 					Expected:    1,
-				}),
+				},
 			},
 		},
 	}

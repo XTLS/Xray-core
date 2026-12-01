@@ -14,3 +14,8 @@ func (c *Config) WrapPacketConnClient(conn net.PacketConn, dest *net.Destination
 func (c *Config) WrapPacketConnServer(conn net.PacketConn, addr net.Addr, lc *finalmask.ListenConfig) (net.PacketConn, error) {
 	return NewConnServer(c, conn)
 }
+
+type Config struct {
+	ID     int32  `json:"id,omitempty"`
+	Domain string `json:"domain,omitempty"`
+}

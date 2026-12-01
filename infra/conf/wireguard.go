@@ -8,10 +8,8 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/proxy/wireguard"
-	"google.golang.org/protobuf/proto"
 )
 
 type WireGuardPeerConfig struct {
@@ -68,7 +66,7 @@ type WireGuardConfig struct {
 	DNS         []string               `json:"remoteDNS"`
 }
 
-func (c *WireGuardConfig) Build() (proto.Message, error) {
+func (c *WireGuardConfig) Build() (interface{}, error) {
 	config := new(wireguard.DeviceConfig)
 
 	var err error
@@ -104,7 +102,7 @@ func (c *WireGuardConfig) Build() (proto.Message, error) {
 			config.Users[idx] = &protocol.User{
 				Email:   p.Email,
 				Level:   p.Level,
-				Account: serial.ToTypedMessage(m),
+				Account: m,
 			}
 			return nil
 		}

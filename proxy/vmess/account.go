@@ -3,12 +3,20 @@ package vmess
 import (
 	"strings"
 
-	"google.golang.org/protobuf/proto"
-
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/uuid"
 )
+
+type Account struct {
+	// ID of the account, in the form of a UUID, e.g.,
+	// "66ad4540-b58c-4ad2-9926-ea63445a9b57".
+	Id string `json:"id,omitempty"`
+	// Security settings. Only applies to client side.
+	SecuritySettings *protocol.SecurityConfig `json:"securitySettings,omitempty"`
+	// Define tests enabled for this account
+	TestsEnabled string `json:"testsEnabled,omitempty"`
+}
 
 // MemoryAccount is an in-memory form of VMess account.
 type MemoryAccount struct {
@@ -28,21 +36,6 @@ func (a *MemoryAccount) Equals(account protocol.Account) bool {
 		return false
 	}
 	return a.ID.Equals(vmessAccount.ID)
-}
-
-func (a *MemoryAccount) ToProto() proto.Message {
-	test := ""
-	if a.AuthenticatedLengthExperiment {
-		test = "AuthenticatedLength|"
-	}
-	if a.NoTerminationSignal {
-		test = test + "NoTerminationSignal"
-	}
-	return &Account{
-		Id:               a.ID.String(),
-		TestsEnabled:     test,
-		SecuritySettings: &protocol.SecurityConfig{Type: a.Security},
-	}
 }
 
 // AsAccount implements protocol.Account.

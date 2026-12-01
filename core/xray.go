@@ -193,11 +193,7 @@ func initInstanceWithConfig(config *Config, server *Instance) (bool, error) {
 		return true, errors.New("failed to reload environment settings").Base(err)
 	}
 
-	for _, appSettings := range config.App {
-		settings, err := appSettings.GetInstance()
-		if err != nil {
-			return true, err
-		}
+	for _, settings := range config.App {
 		obj, err := CreateObject(server, settings)
 		if err != nil {
 			return true, err
@@ -227,13 +223,10 @@ func initInstanceWithConfig(config *Config, server *Instance) (bool, error) {
 		}
 	}
 
-	internet.InitSystemDialer(
-		server.GetFeature(dns.ClientType()).(dns.Client),
-		func() outbound.Manager {
-			obm, _ := server.GetFeature(outbound.ManagerType()).(outbound.Manager)
-			return obm
-		}(),
-	)
+	dc := server.GetFeature(dns.ClientType()).(dns.Client)
+	obm, _ := server.GetFeature(outbound.ManagerType()).(outbound.Manager)
+	server.ctx = internet.ContextWithDialerDeps(server.ctx, dc, obm)
+	internet.InitSystemDialer(dc, obm)
 
 	server.resolveLock.Lock()
 	if server.pendingResolutions != nil {
