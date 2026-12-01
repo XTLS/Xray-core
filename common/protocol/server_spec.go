@@ -5,6 +5,12 @@ import (
 	"github.com/xtls/xray-core/common/net"
 )
 
+type ServerEndpoint struct {
+	Address *net.IPOrDomain `json:"address,omitempty"`
+	Port    uint32          `json:"port,omitempty"`
+	User    *User           `json:"user,omitempty"`
+}
+
 type ServerSpec struct {
 	Destination net.Destination
 	User        *MemoryUser

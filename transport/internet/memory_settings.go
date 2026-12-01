@@ -3,14 +3,38 @@ package internet
 import (
 	"context"
 	"reflect"
+	"slices"
 
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/transport/internet/finalmask"
 )
 
-// MemoryStreamConfig is a parsed form of StreamConfig. It is used to reduce the number of Protobuf parses.
+// CloneSocketConfig returns a deep copy of SocketConfig so runtime mutations do not affect caller-owned configs.
+func CloneSocketConfig(s *SocketConfig) *SocketConfig {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	if s.CustomSockopt != nil {
+		cp.CustomSockopt = make([]*CustomSockopt, len(s.CustomSockopt))
+		for i, opt := range s.CustomSockopt {
+			if opt != nil {
+				optCopy := *opt
+				cp.CustomSockopt[i] = &optCopy
+			}
+		}
+	}
+	if s.HappyEyeballs != nil {
+		he := *s.HappyEyeballs
+		cp.HappyEyeballs = &he
+	}
+	cp.TrustedXForwardedFor = slices.Clone(s.TrustedXForwardedFor)
+	return &cp
+}
+
+// MemoryStreamConfig is a parsed form of StreamConfig.
 type MemoryStreamConfig struct {
 	Destination      *net.Destination
 	ProtocolName     string
@@ -43,7 +67,7 @@ func ToMemoryStreamConfig(s *StreamConfig) (*MemoryStreamConfig, error) {
 				Network: net.Network_TCP,
 			}
 		}
-		mss.SocketSettings = s.SocketSettings
+		mss.SocketSettings = CloneSocketConfig(s.SocketSettings)
 	}
 
 	if s != nil && s.HasSecuritySettings() {
@@ -59,12 +83,18 @@ func ToMemoryStreamConfig(s *StreamConfig) (*MemoryStreamConfig, error) {
 		var udpMasks []finalmask.UDPMask
 
 		for i := range s.Tcpmasks {
-			instance := common.Must2(s.Tcpmasks[i].GetInstance())
-			tcpMasks = append(tcpMasks, instance.(finalmask.TCPMask))
+			mask, ok := s.Tcpmasks[i].(finalmask.TCPMask)
+			if !ok {
+				return nil, errors.New("not a TCPMask")
+			}
+			tcpMasks = append(tcpMasks, mask)
 		}
 		for i := range s.Udpmasks {
-			instance := common.Must2(s.Udpmasks[i].GetInstance())
-			udpMasks = append(udpMasks, instance.(finalmask.UDPMask))
+			mask, ok := s.Udpmasks[i].(finalmask.UDPMask)
+			if !ok {
+				return nil, errors.New("not a UDPMask")
+			}
+			udpMasks = append(udpMasks, mask)
 		}
 
 		dialTCP := func(ctx context.Context, dest net.Destination) (net.Conn, error) {

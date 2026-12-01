@@ -13,6 +13,7 @@ import (
 	"github.com/xtls/xray-core/common/crypto"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/common/uuid"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 func (c *Config) GetNormalizedPath() string {
@@ -523,4 +524,107 @@ func appendToPath(path, value string) string {
 		return path + value
 	}
 	return path + "/" + value
+}
+
+type RangeConfig struct {
+	From int32 `json:"from,omitempty"`
+	To   int32 `json:"to,omitempty"`
+}
+
+func (x *RangeConfig) GetFrom() int32 {
+	if x != nil {
+		return x.From
+	}
+	return 0
+}
+
+func (x *RangeConfig) GetTo() int32 {
+	if x != nil {
+		return x.To
+	}
+	return 0
+}
+
+type XmuxConfig struct {
+	MaxConcurrency   *RangeConfig `json:"maxConcurrency,omitempty"`
+	MaxConnections   *RangeConfig `json:"maxConnections,omitempty"`
+	CMaxReuseTimes   *RangeConfig `json:"cMaxReuseTimes,omitempty"`
+	HMaxRequestTimes *RangeConfig `json:"hMaxRequestTimes,omitempty"`
+	HMaxReusableSecs *RangeConfig `json:"hMaxReusableSecs,omitempty"`
+	HKeepAlivePeriod int64        `json:"hKeepAlivePeriod,omitempty"`
+}
+
+func (x *XmuxConfig) GetMaxConcurrency() *RangeConfig {
+	if x != nil {
+		return x.MaxConcurrency
+	}
+	return nil
+}
+
+func (x *XmuxConfig) GetMaxConnections() *RangeConfig {
+	if x != nil {
+		return x.MaxConnections
+	}
+	return nil
+}
+
+func (x *XmuxConfig) GetCMaxReuseTimes() *RangeConfig {
+	if x != nil {
+		return x.CMaxReuseTimes
+	}
+	return nil
+}
+
+func (x *XmuxConfig) GetHMaxRequestTimes() *RangeConfig {
+	if x != nil {
+		return x.HMaxRequestTimes
+	}
+	return nil
+}
+
+func (x *XmuxConfig) GetHMaxReusableSecs() *RangeConfig {
+	if x != nil {
+		return x.HMaxReusableSecs
+	}
+	return nil
+}
+
+func (x *XmuxConfig) GetHKeepAlivePeriod() int64 {
+	if x != nil {
+		return x.HKeepAlivePeriod
+	}
+	return 0
+}
+
+type Config struct {
+	Host                 string                 `json:"host,omitempty"`
+	Path                 string                 `json:"path,omitempty"`
+	Mode                 string                 `json:"mode,omitempty"`
+	Headers              map[string]string      `json:"headers,omitempty"`
+	XPaddingBytes        *RangeConfig           `json:"xPaddingBytes,omitempty"`
+	NoGRPCHeader         bool                   `json:"noGRPCHeader,omitempty"`
+	NoSSEHeader          bool                   `json:"noSSEHeader,omitempty"`
+	ScMaxEachPostBytes   *RangeConfig           `json:"scMaxEachPostBytes,omitempty"`
+	ScMinPostsIntervalMs *RangeConfig           `json:"scMinPostsIntervalMs,omitempty"`
+	ScMaxBufferedPosts   int64                  `json:"scMaxBufferedPosts,omitempty"`
+	ScStreamUpServerSecs *RangeConfig           `json:"scStreamUpServerSecs,omitempty"`
+	Xmux                 *XmuxConfig            `json:"xmux,omitempty"`
+	DownloadSettings     *internet.StreamConfig `json:"downloadSettings,omitempty"`
+	XPaddingObfsMode     bool                   `json:"xPaddingObfsMode,omitempty"`
+	XPaddingKey          string                 `json:"xPaddingKey,omitempty"`
+	XPaddingHeader       string                 `json:"xPaddingHeader,omitempty"`
+	XPaddingPlacement    string                 `json:"xPaddingPlacement,omitempty"`
+	XPaddingMethod       string                 `json:"xPaddingMethod,omitempty"`
+	UplinkHTTPMethod     string                 `json:"uplinkHTTPMethod,omitempty"`
+	SessionIDPlacement   string                 `json:"sessionIDPlacement,omitempty"`
+	SessionIDKey         string                 `json:"sessionIDKey,omitempty"`
+	SeqPlacement         string                 `json:"seqPlacement,omitempty"`
+	SeqKey               string                 `json:"seqKey,omitempty"`
+	UplinkDataPlacement  string                 `json:"uplinkDataPlacement,omitempty"`
+	UplinkDataKey        string                 `json:"uplinkDataKey,omitempty"`
+	UplinkChunkSize      *RangeConfig           `json:"uplinkChunkSize,omitempty"`
+	ServerMaxHeaderBytes int32                  `json:"serverMaxHeaderBytes,omitempty"`
+	SessionIDTable       string                 `json:"sessionIDTable,omitempty"`
+	SessionIDLength      *RangeConfig           `json:"sessionIDLength,omitempty"`
+	H2Params             []byte                 `json:"h2Params,omitempty"`
 }

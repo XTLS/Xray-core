@@ -2,12 +2,10 @@ package observatory
 
 import (
 	"context"
-
-	"google.golang.org/protobuf/proto"
 )
 
 type Observatory interface {
-	GetObservation(ctx context.Context) (proto.Message, error)
+	GetObservation(ctx context.Context) (interface{}, error)
 }
 
 type BurstObservatory interface {

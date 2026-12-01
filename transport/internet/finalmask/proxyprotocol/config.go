@@ -29,3 +29,7 @@ func (c *Config) WrapConnClient(conn net.Conn, dest *net.Destination, dialer *fi
 func (c *Config) WrapConnServer(conn net.Conn) (net.Conn, error) {
 	return proxyproto.NewConn(conn, proxyproto.WithPolicy(proxyproto.REQUIRE)), nil
 }
+
+type Config struct {
+	Version uint32 `json:"version,omitempty"`
+}

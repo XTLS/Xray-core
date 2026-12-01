@@ -24,6 +24,10 @@ type Client struct {
 }
 
 func NewClient(ctx context.Context, config *vless.Multiplex, network string, open func(context.Context) (context.Context, *buf.Link, error)) *Client {
+	if config != nil {
+		cfgCopy := *config
+		config = &cfgCopy
+	}
 	c := &Client{config: config}
 	pool := func(maxInnerConns, maxReuseTimes int32) *Pool {
 		if network == "xdrive" {

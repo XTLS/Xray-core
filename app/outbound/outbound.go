@@ -5,7 +5,6 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
-	"github.com/xtls/xray-core/common/serial"
 )
 
 // Handler is the interface for handlers that process outbound connections.
@@ -15,8 +14,8 @@ type Handler interface {
 	common.Runnable
 	Tag() string
 	Dispatch(ctx context.Context, link *buf.Link)
-	SenderSettings() *serial.TypedMessage
-	ProxySettings() *serial.TypedMessage
+	SenderSettings() interface{}
+	ProxySettings() interface{}
 }
 
 // Manager selects, looks up, and manages outbound handlers.

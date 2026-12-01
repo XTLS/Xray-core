@@ -14,7 +14,6 @@ import (
 	. "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy"
@@ -29,21 +28,21 @@ func TestInterfaces(t *testing.T) {
 
 func TestOutboundWithoutStatCounter(t *testing.T) {
 	config := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&stats.Config{}),
-			serial.ToTypedMessage(&policy.Config{
+		App: []interface{}{
+			&stats.Config{},
+			&policy.Config{
 				System: &policy.SystemPolicy{
 					Stats: &policy.SystemPolicy_Stats{
 						InboundUplink: true,
 					},
 				},
-			}),
+			},
 		},
 	}
 
 	config.Outbound = []*core.OutboundHandlerConfig{{
 		Tag:           "tag",
-		ProxySettings: serial.ToTypedMessage(&freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}}}),
+		ProxySettings: &freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}}},
 	}}
 	v, err := core.New(config)
 	if err != nil {
@@ -61,22 +60,22 @@ func TestOutboundWithoutStatCounter(t *testing.T) {
 
 func TestOutboundWithStatCounter(t *testing.T) {
 	config := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&stats.Config{}),
-			serial.ToTypedMessage(&policy.Config{
+		App: []interface{}{
+			&stats.Config{},
+			&policy.Config{
 				System: &policy.SystemPolicy{
 					Stats: &policy.SystemPolicy_Stats{
 						OutboundUplink:   true,
 						OutboundDownlink: true,
 					},
 				},
-			}),
+			},
 		},
 	}
 
 	config.Outbound = []*core.OutboundHandlerConfig{{
 		Tag:           "tag",
-		ProxySettings: serial.ToTypedMessage(&freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}}}),
+		ProxySettings: &freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}}},
 	}}
 	v, err := core.New(config)
 	if err != nil {
@@ -118,7 +117,7 @@ func TestTagsCache(t *testing.T) {
 			tag := fmt.Sprintf("%s%d", tags_prefix, idx)
 			cfg := &core.OutboundHandlerConfig{
 				Tag:           tag,
-				ProxySettings: serial.ToTypedMessage(&freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}}}),
+				ProxySettings: &freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}}},
 			}
 			if h, err := NewHandler(ctx, cfg, deps, core.NewOutboundProxy); err == nil {
 				if err := ohm.AddHandler(ctx, h); err == nil {

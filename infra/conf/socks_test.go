@@ -5,7 +5,6 @@ import (
 
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	. "github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/proxy/socks"
 )
@@ -72,10 +71,10 @@ func TestSocksOutboundConfig(t *testing.T) {
 					Port: 1234,
 					User: &protocol.User{
 						Email: "test@email.com",
-						Account: serial.ToTypedMessage(&socks.Account{
+						Account: &socks.Account{
 							Username: "test user",
 							Password: "test pass",
-						}),
+						},
 					},
 				},
 			},

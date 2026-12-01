@@ -42,3 +42,54 @@ func (c *Config) WrapPacketConnClient(conn net.PacketConn, dest *net.Destination
 func (c *Config) WrapPacketConnServer(conn net.PacketConn, addr net.Addr, lc *finalmask.ListenConfig) (net.PacketConn, error) {
 	return NewUDPConn(conn, c)
 }
+
+type Config struct {
+	Password     string   `json:"password,omitempty"`
+	Ascii        string   `json:"ascii,omitempty"`
+	CustomTable  string   `json:"customTable,omitempty"`
+	PaddingMin   uint32   `json:"paddingMin,omitempty"`
+	PaddingMax   uint32   `json:"paddingMax,omitempty"`
+	CustomTables []string `json:"customTables,omitempty"`
+}
+
+func (x *Config) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+func (x *Config) GetAscii() string {
+	if x != nil {
+		return x.Ascii
+	}
+	return ""
+}
+
+func (x *Config) GetCustomTable() string {
+	if x != nil {
+		return x.CustomTable
+	}
+	return ""
+}
+
+func (x *Config) GetPaddingMin() uint32 {
+	if x != nil {
+		return x.PaddingMin
+	}
+	return 0
+}
+
+func (x *Config) GetPaddingMax() uint32 {
+	if x != nil {
+		return x.PaddingMax
+	}
+	return 0
+}
+
+func (x *Config) GetCustomTables() []string {
+	if x != nil {
+		return x.CustomTables
+	}
+	return nil
+}

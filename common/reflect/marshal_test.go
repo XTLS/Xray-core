@@ -8,7 +8,6 @@ import (
 
 	"github.com/xtls/xray-core/common/protocol"
 	. "github.com/xtls/xray-core/common/reflect"
-	cserial "github.com/xtls/xray-core/common/serial"
 	iserial "github.com/xtls/xray-core/infra/conf/serial"
 	"github.com/xtls/xray-core/proxy/shadowsocks"
 )
@@ -22,7 +21,7 @@ func TestMashalAccount(t *testing.T) {
 	user := &protocol.User{
 		Level:   0,
 		Email:   "love@v2ray.com",
-		Account: cserial.ToTypedMessage(account),
+		Account: account,
 	}
 
 	j, ok := MarshalToJson(user, false)
@@ -95,7 +94,7 @@ func TestMarshalConfigJson(t *testing.T) {
 		t.Error("build core config failed")
 	}
 
-	tmsg := cserial.ToTypedMessage(bc)
+	tmsg := bc
 	tc, ok := MarshalToJson(tmsg, true)
 	if !ok {
 		t.Error("marshal config failed")
@@ -169,13 +168,6 @@ func getConfig() string {
       "tag": "api-in"
     }
   ],
-  "api": {
-    "tag": "api",
-    "services": [
-      "HandlerService",
-      "StatsService"
-    ]
-  },
   "routing": {
     "rules": [
       {
@@ -231,4 +223,39 @@ func getConfig() string {
     }
   ]
 }`
+}
+
+func TestMarshalConfGRPCRoundTrip(t *testing.T) {
+	input := `{
+		"outbounds": [{
+			"protocol": "freedom",
+			"streamSettings": {
+				"network": "grpc",
+				"grpcSettings": {
+					"serviceName": "svc",
+					"idle_timeout": 15,
+					"health_check_timeout": 25,
+					"permit_without_stream": true,
+					"initial_windows_size": 65536,
+					"user_agent": "custom-ua/1.0"
+				}
+			}
+		}]
+	}`
+	cfg, err := iserial.DecodeJSONConfig(strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("DecodeJSONConfig failed: %v", err)
+	}
+	dumped, ok := MarshalToJson(cfg, true)
+	if !ok {
+		t.Fatal("MarshalToJson failed")
+	}
+	reloaded, err := iserial.DecodeJSONConfig(strings.NewReader(dumped))
+	if err != nil {
+		t.Fatalf("reload DecodeJSONConfig failed: %v", err)
+	}
+	g := reloaded.OutboundConfigs[0].StreamSetting.GRPCSettings
+	if g.IdleTimeout != 15 || g.HealthCheckTimeout != 25 || !g.PermitWithoutStream || g.InitialWindowsSize != 65536 || g.UserAgent != "custom-ua/1.0" {
+		t.Fatalf("grpc settings lost after round-trip: %+v", g)
+	}
 }

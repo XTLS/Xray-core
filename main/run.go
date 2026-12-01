@@ -111,6 +111,11 @@ func executeRun(cmd *base.Command, args []string) {
 
 func dumpConfig() int {
 	files := getConfigFilePath(false)
+	if _, err := getConfigFormat(); err != nil {
+		fmt.Println(errors.New("failed to load config files: [", files.String(), "]").Base(err))
+		time.Sleep(1 * time.Second)
+		return 23
+	}
 	if config, err := core.GetMergedConfig(files); err != nil {
 		fmt.Println(err)
 		time.Sleep(1 * time.Second)
@@ -206,12 +211,14 @@ func getConfigFilePath(verbose bool) cmdarg.Arg {
 	return cmdarg.Arg{"stdin:"}
 }
 
-func getConfigFormat() string {
-	f := core.GetFormatByExtension(*format)
-	if f == "" {
-		f = "auto"
+func getConfigFormat() (string, error) {
+	if *format == "" || strings.EqualFold(*format, "auto") {
+		return "auto", nil
 	}
-	return f
+	if formatName := core.GetFormatByExtension(*format); formatName != "" {
+		return formatName, nil
+	}
+	return "", errors.New("Unable to load config in ", *format)
 }
 
 func startXray() (core.Server, error) {
@@ -222,7 +229,12 @@ func startXray() (core.Server, error) {
 
 	configFiles := getConfigFilePath(true)
 
-	c, err := core.LoadConfig(getConfigFormat(), configFiles)
+	formatName, err := getConfigFormat()
+	if err != nil {
+		return nil, errors.New("failed to load config files: [", configFiles.String(), "]").Base(err)
+	}
+
+	c, err := core.LoadConfig(formatName, configFiles)
 	if err != nil {
 		return nil, errors.New("failed to load config files: [", configFiles.String(), "]").Base(err)
 	}

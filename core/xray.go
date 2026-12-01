@@ -2,10 +2,10 @@ package core
 
 import (
 	"context"
+	"reflect"
 	"sync"
 	"sync/atomic"
 
-	"github.com/xtls/xray-core/app/commander"
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/dns"
 	"github.com/xtls/xray-core/app/dns/fakedns"
@@ -115,22 +115,21 @@ type appConfig struct {
 	burst       *burst.Config
 	preferBurst bool
 	geodata     *geodata.Config
-	commander   *commander.Config
 	metrics     *metrics.Config
 }
 
 func decodeApps(config *Config) (appConfig, error) {
 	var apps appConfig
-	seen := make(map[string]bool, len(config.App))
-	for _, message := range config.App {
-		cfg, err := message.GetInstance()
-		if err != nil {
-			return apps, err
+	seen := make(map[reflect.Type]bool, len(config.App))
+	for _, cfg := range config.App {
+		if cfg == nil {
+			continue
 		}
-		if seen[message.Type] {
-			return apps, errors.New("duplicate app configuration: ", message.Type)
+		typ := reflect.TypeOf(cfg)
+		if seen[typ] {
+			return apps, errors.New("duplicate app configuration: ", typ)
 		}
-		seen[message.Type] = true
+		seen[typ] = true
 		switch cfg := cfg.(type) {
 		case *log.Config:
 			apps.log = cfg
@@ -161,12 +160,10 @@ func decodeApps(config *Config) (appConfig, error) {
 			apps.burst = cfg
 		case *geodata.Config:
 			apps.geodata = cfg
-		case *commander.Config:
-			apps.commander = cfg
 		case *metrics.Config:
 			apps.metrics = cfg
 		default:
-			return apps, errors.New("unsupported app configuration: ", message.Type)
+			return apps, errors.New("unsupported app configuration: ", typ)
 		}
 	}
 	if apps.fakeDNS != nil && apps.fakePools != nil {
@@ -303,23 +300,6 @@ func (s *Instance) initInstanceWithConfig(apps appConfig, config *Config) error 
 	}
 
 	s.components = append(s.components, s.outbound)
-	if apps.commander != nil {
-		deps := commander.Dependencies{
-			Logger: s.logger, Observatory: s.observer, Router: s.router, Stats: s.stats,
-			Inbound: s.inbound, Outbound: s.outbound,
-			AddInbound:  func(c *InboundHandlerConfig) error { return AddInboundHandler(s, c) },
-			AddOutbound: func(c *OutboundHandlerConfig) error { return AddOutboundHandler(s, c) },
-		}
-		services := make([]commander.Service, 0, len(apps.commander.Service))
-		for _, message := range apps.commander.Service {
-			service, _, err := buildFromConfig(ctx, message, deps, CommandServices, "command service")
-			if err != nil {
-				return err
-			}
-			services = append(services, service)
-		}
-		s.components = append(s.components, commander.New(apps.commander, deps, services))
-	}
 	if apps.metrics != nil {
 		handler := metrics.NewMetricsHandler(apps.metrics, s.outbound, s.stats, s.observer)
 		s.components = append(s.components, handler)

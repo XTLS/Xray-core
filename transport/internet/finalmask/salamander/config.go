@@ -22,3 +22,13 @@ func (c *GeckoConfig) WrapPacketConnClient(conn net.PacketConn, dest *net.Destin
 func (c *GeckoConfig) WrapPacketConnServer(conn net.PacketConn, addr net.Addr, lc *finalmask.ListenConfig) (net.PacketConn, error) {
 	return NewGeckoConnServer(c, conn)
 }
+
+type Config struct {
+	Password string `json:"password,omitempty"`
+}
+
+type GeckoConfig struct {
+	Password      string `json:"password,omitempty"`
+	MinPacketSize int32  `json:"minPacketSize,omitempty"`
+	MaxPacketSize int32  `json:"maxPacketSize,omitempty"`
+}

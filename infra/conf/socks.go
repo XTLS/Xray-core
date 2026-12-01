@@ -5,9 +5,7 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/proxy/socks"
-	"google.golang.org/protobuf/proto"
 )
 
 type SocksAccount struct {
@@ -36,7 +34,7 @@ type SocksServerConfig struct {
 	UserLevel  uint32          `json:"userLevel"`
 }
 
-func (v *SocksServerConfig) Build() (proto.Message, error) {
+func (v *SocksServerConfig) Build() (interface{}, error) {
 	config := new(socks.ServerConfig)
 	switch v.AuthMethod {
 	case AuthMethodNoAuth:
@@ -78,7 +76,7 @@ type SocksClientConfig struct {
 	LegacyServers json.RawMessage `json:"servers"` // removed legacy nested format
 }
 
-func (v *SocksClientConfig) Build() (proto.Message, error) {
+func (v *SocksClientConfig) Build() (interface{}, error) {
 	if v.LegacyServers != nil {
 		return nil, errors.PrintRemovedFeatureError(`SOCKS outbound "settings.servers"`, `flat "settings" ("address", "port", ... directly in "settings")`)
 	}
@@ -96,7 +94,7 @@ func (v *SocksClientConfig) Build() (proto.Message, error) {
 		user := &protocol.User{
 			Level:   v.Level,
 			Email:   v.Email,
-			Account: serial.ToTypedMessage(account.Build()),
+			Account: account.Build(),
 		}
 		server.User = user
 	}

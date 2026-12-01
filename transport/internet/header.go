@@ -3,12 +3,11 @@ package internet
 import (
 	"context"
 	"net"
+	"reflect"
 
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/common/serial"
 	httpheader "github.com/xtls/xray-core/transport/internet/headers/http"
 	"github.com/xtls/xray-core/transport/internet/headers/noop"
-	"google.golang.org/protobuf/proto"
 )
 
 type PacketHeader interface {
@@ -21,79 +20,56 @@ type ConnectionAuthenticator interface {
 	Server(net.Conn) net.Conn
 }
 
-// HeaderCreator supplies a fresh protobuf config and builds a header from it.
+// HeaderCreator builds a header from a typed config value.
 type HeaderCreator[T any] struct {
-	NewConfig func() proto.Message
-	Build     func(proto.Message) (T, error)
+	Build func(any) (T, error)
 }
 
-// PacketHeaders maps protobuf message names to packet header creators.
+// PacketHeaders maps config types to packet header creators.
 // Update it before using headers.
-var PacketHeaders = map[string]HeaderCreator[PacketHeader]{
-	serial.GetMessageType((*noop.Config)(nil)): {
-		NewConfig: func() proto.Message { return new(noop.Config) },
-		Build:     func(proto.Message) (PacketHeader, error) { return noop.NoOpHeader{}, nil },
+var PacketHeaders = map[reflect.Type]HeaderCreator[PacketHeader]{
+	reflect.TypeOf((*noop.Config)(nil)): {
+		Build: func(any) (PacketHeader, error) { return noop.NoOpHeader{}, nil },
 	},
 }
 
-// Headers maps protobuf message names to connection header creators.
+// Headers maps config types to connection header creators.
 // Update it before using headers.
-var Headers = map[string]HeaderCreator[ConnectionAuthenticator]{
-	serial.GetMessageType((*httpheader.Config)(nil)): {
-		NewConfig: func() proto.Message { return new(httpheader.Config) },
-		Build: func(config proto.Message) (ConnectionAuthenticator, error) {
+var Headers = map[reflect.Type]HeaderCreator[ConnectionAuthenticator]{
+	reflect.TypeOf((*httpheader.Config)(nil)): {
+		Build: func(config any) (ConnectionAuthenticator, error) {
 			return httpheader.NewAuthenticator(context.Background(), config.(*httpheader.Config))
 		},
 	},
-	serial.GetMessageType((*noop.ConnectionConfig)(nil)): {
-		NewConfig: func() proto.Message { return new(noop.ConnectionConfig) },
-		Build:     func(proto.Message) (ConnectionAuthenticator, error) { return noop.NoOpConnectionHeader{}, nil },
+	reflect.TypeOf((*noop.ConnectionConfig)(nil)): {
+		Build: func(any) (ConnectionAuthenticator, error) { return noop.NoOpConnectionHeader{}, nil },
 	},
 }
 
-func createHeader[T any](settings any, creators map[string]HeaderCreator[T], kind string) (T, error) {
+func createHeader[T any](settings any, creators map[reflect.Type]HeaderCreator[T], kind string) (T, error) {
 	var zero T
-	var name string
-	var config proto.Message
-	message, serialized := settings.(*serial.TypedMessage)
-	if serialized {
-		if message == nil {
-			return zero, errors.New("missing ", kind, " configuration")
-		}
-		name = message.Type
-	} else {
-		var ok bool
-		config, ok = settings.(proto.Message)
-		if !ok {
-			return zero, errors.New("invalid ", kind, " configuration")
-		}
-		name = serial.GetMessageType(config)
+	if settings == nil {
+		return zero, errors.New("missing ", kind, " configuration")
 	}
-
-	creator, ok := creators[name]
+	typ := reflect.TypeOf(settings)
+	creator, ok := creators[typ]
 	if !ok {
-		return zero, errors.New("unsupported ", kind, " configuration: ", name)
+		return zero, errors.New("unsupported ", kind, " configuration: ", typ)
 	}
-	if serialized {
-		config = creator.NewConfig()
-		if err := proto.Unmarshal(message.Value, config); err != nil {
-			return zero, errors.New("failed to decode ", kind, " configuration: ", name).Base(err)
-		}
-	}
-	return creator.Build(config)
+	return creator.Build(settings)
 }
 
-// CreatePacketHeader builds a packet header from typed settings or a decoded protobuf config.
+// CreatePacketHeader builds a packet header from a typed config value.
 func CreatePacketHeader(config any) (PacketHeader, error) {
 	return createHeader(config, PacketHeaders, "packet header")
 }
 
-// CreateHeader builds a connection authenticator from its typed protobuf settings.
-func CreateHeader(config *serial.TypedMessage) (ConnectionAuthenticator, error) {
+// CreateHeader builds a connection authenticator from a typed config value.
+func CreateHeader(config any) (ConnectionAuthenticator, error) {
 	return createHeader(config, Headers, "connection header")
 }
 
-// CreateConnectionAuthenticator builds a connection authenticator from typed settings or a decoded protobuf config.
+// CreateConnectionAuthenticator builds a connection authenticator from a typed config value.
 func CreateConnectionAuthenticator(config any) (ConnectionAuthenticator, error) {
 	return createHeader(config, Headers, "connection header")
 }
