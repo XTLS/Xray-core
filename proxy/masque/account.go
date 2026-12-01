@@ -1,6 +1,7 @@
 package masque
 
 import (
+	"context"
 	"crypto/subtle"
 	"strings"
 	"sync"
@@ -16,6 +17,9 @@ func (a *Account) AsAccount() (protocol.Account, error) {
 
 type MemoryAccount struct {
 	Password string
+
+	Ctx    context.Context
+	Cancel context.CancelFunc
 }
 
 func (a *MemoryAccount) Equals(other protocol.Account) bool {
@@ -53,6 +57,7 @@ func (v *validator) add(user *protocol.MemoryUser) error {
 	if _, found := v.users[email]; found {
 		return errors.New("user ", user.Email, " already exists")
 	}
+	account.Ctx, account.Cancel = context.WithCancel(context.Background())
 	v.users[email] = user
 	return nil
 }
@@ -66,6 +71,7 @@ func (v *validator) delByEmail(email string) (*protocol.MemoryUser, error) {
 		return nil, errors.New("user ", email, " not found")
 	}
 	delete(v.users, key)
+	user.Account.(*MemoryAccount).Cancel()
 	return user, nil
 }
 
