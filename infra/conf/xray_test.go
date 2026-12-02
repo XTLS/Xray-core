@@ -3,6 +3,7 @@ package conf_test
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -416,13 +417,18 @@ func TestConfig_Override(t *testing.T) {
 }
 
 func TestAPIConfig(t *testing.T) {
+	unixListen, err := json.Marshal("unix:" + filepath.Join(t.TempDir(), "api.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for _, tc := range []struct {
 		name, config string
 		valid        bool
 	}{
 		{"tag", `{"tag":"control"}`, true},
 		{"TCP", `{"listen":"127.0.0.1:10085","token":"secret"}`, true},
-		{"Unix", `{"listen":"unix:/run/xray/api.sock","tag":"api"}`, true},
+		{"Unix", `{"listen":` + string(unixListen) + `,"tag":"api"}`, true},
 		{"empty", `{}`, false},
 		{"relative Unix path", `{"listen":"unix:api.sock"}`, false},
 		{"missing TCP port", `{"listen":"127.0.0.1"}`, false},

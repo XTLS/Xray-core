@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -356,6 +357,9 @@ func (s *Server) setDefaultOutbound(w http.ResponseWriter, r *http.Request) {
 }
 
 func handlerError(w http.ResponseWriter, err error, kind string) {
+	// Windows bind returns Winsock WSAEADDRINUSE, which differs from syscall.EADDRINUSE.
+	const wsaAddrInUse = syscall.Errno(10048)
+
 	switch {
 	case errors.Is(err, inboundapp.ErrRestoreHandler):
 		internal(w, "failed to restore previous inbound")
@@ -365,7 +369,7 @@ func handlerError(w http.ResponseWriter, err error, kind string) {
 		conflict(w, kind+" tag already exists")
 	case errors.Is(err, outboundapp.ErrDefaultHandler):
 		conflict(w, "switch the default outbound before deleting it")
-	case errors.Is(err, syscall.EADDRINUSE):
+	case errors.Is(err, syscall.EADDRINUSE), runtime.GOOS == "windows" && errors.Is(err, wsaAddrInUse):
 		conflict(w, "listen address is already in use")
 	default:
 		invalid(w, "failed to initialize "+kind+" handler")
