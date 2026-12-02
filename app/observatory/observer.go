@@ -32,7 +32,14 @@ type Observer struct {
 }
 
 func (o *Observer) GetObservation(ctx context.Context) (interface{}, error) {
-	return &ObservationResult{Status: o.status}, nil
+	o.statusLock.Lock()
+	defer o.statusLock.Unlock()
+	status := make([]*OutboundStatus, 0, len(o.status))
+	for _, entry := range o.status {
+		snapshot := *entry
+		status = append(status, &snapshot)
+	}
+	return &ObservationResult{Status: status}, nil
 }
 
 func (o *Observer) Start() error {
@@ -80,7 +87,7 @@ func (o *Observer) background() {
 		if !o.config.EnableConcurrency {
 			sort.Strings(outbounds)
 			for _, v := range outbounds {
-				result := o.probe(v)
+				result := o.probe(o.ctx, v)
 				o.updateStatusForResult(v, &result)
 				if !o.sleep(sleepTime) {
 					return
@@ -93,7 +100,7 @@ func (o *Observer) background() {
 
 		for _, v := range outbounds {
 			go func(v string) {
-				result := o.probe(v)
+				result := o.probe(o.ctx, v)
 				o.updateStatusForResult(v, &result)
 				ch <- struct{}{}
 			}(v)
@@ -127,7 +134,7 @@ func (o *Observer) clearRemovedOutbounds(outbounds []string) {
 	o.status = pruned
 }
 
-func (o *Observer) probe(outbound string) ProbeResult {
+func (o *Observer) probe(ctx context.Context, outbound string) ProbeResult {
 	errorCollectorForRequest := newErrorCollector()
 	probeCtx, cancel := context.WithTimeout(o.ctx, time.Second*5)
 	defer cancel()
@@ -177,7 +184,7 @@ func (o *Observer) probe(outbound string) ProbeResult {
 	}
 	GETTime := time.Since(startTime)
 	if err != nil {
-		errorMessage := "the outbound " + outbound + " is dead: GET request failed:" + err.Error() + "with outbound handler report underlying connection failed"
+		errorMessage := "the outbound " + outbound + " is dead: GET request failed"
 		errors.LogInfoInner(o.ctx, errorCollectorForRequest.UnderlyingError(), errorMessage)
 		return ProbeResult{Alive: false, LastErrorReason: errorMessage}
 	}
@@ -227,4 +234,55 @@ func New(ctx context.Context, config *Config, outboundManager outbound.Manager, 
 		ohm:        outboundManager,
 		dispatcher: dispatcher,
 	}
+}
+
+// Probe refreshes the requested tags or the outbounds matching the subject selectors.
+func (o *Observer) Probe(ctx context.Context, tags []string) error {
+	tags, err := ProbeTargets(o.ohm, o.config.SubjectSelector, tags)
+	if err != nil {
+		return err
+	}
+	probeCtx, cancel := context.WithCancel(o.ctx)
+	defer cancel()
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+	seen := make(map[string]bool, len(tags))
+	for _, tag := range tags {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if seen[tag] {
+			continue
+		}
+		seen[tag] = true
+		result := o.probe(probeCtx, tag)
+		o.updateStatusForResult(tag, &result)
+	}
+	return nil
+}
+
+var ErrUnknownProbeTarget = errors.New("unknown outbound to probe")
+
+// ProbeTargets validates explicit tags and selects the configured subjects, or
+// all named proxy outbounds when the observatory has no selectors.
+func ProbeTargets(manager outbound.Manager, selectors, tags []string) ([]string, error) {
+	if len(tags) > 0 {
+		for _, tag := range tags {
+			if tag == "" || manager.GetHandler(tag) == nil {
+				return nil, ErrUnknownProbeTarget
+			}
+		}
+		return tags, nil
+	}
+	if len(selectors) > 0 {
+		return manager.Select(selectors), nil
+	}
+	tags = nil
+	for _, handler := range manager.ListHandlers(context.Background()) {
+		if handler.Tag() != "" && !outbound.IsVirtual(handler) {
+			tags = append(tags, handler.Tag())
+		}
+	}
+	sort.Strings(tags)
+	return tags, nil
 }

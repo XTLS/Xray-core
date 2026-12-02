@@ -1,6 +1,7 @@
 package all
 
 import (
+	"github.com/xtls/xray-core/main/commands/all/api"
 	"github.com/xtls/xray-core/main/commands/all/base64"
 	// TODO: Restore this import and lua.CmdLua when Lua privileged signature authorization is re-enabled.
 	// "github.com/xtls/xray-core/main/commands/all/lua"
@@ -10,6 +11,7 @@ import (
 
 // Commands contains the additional top-level Xray commands.
 var Commands = []*base.Command{
+	api.CmdAPI,
 	base64.CmdBase64,
 	// lua.CmdLua,
 	tls.CmdTLS,

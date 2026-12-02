@@ -24,28 +24,6 @@ import (
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
-func getStatCounter(policyManager *policy.Instance, statsManager *stats.Instance, tag string) (stats.Counter, stats.Counter) {
-	var uplinkCounter stats.Counter
-	var downlinkCounter stats.Counter
-
-	if len(tag) > 0 && policyManager.ForSystem().Stats.OutboundUplink {
-		name := "outbound>>>" + tag + ">>>traffic>>>uplink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
-		if c != nil {
-			uplinkCounter = c
-		}
-	}
-	if len(tag) > 0 && policyManager.ForSystem().Stats.OutboundDownlink {
-		name := "outbound>>>" + tag + ">>>traffic>>>downlink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
-		if c != nil {
-			downlinkCounter = c
-		}
-	}
-
-	return uplinkCounter, downlinkCounter
-}
-
 type handlerKey struct{}
 
 // FromContext returns the parent handler during outbound construction.
@@ -64,8 +42,7 @@ type Handler struct {
 	Transport       internet.Dialer
 	proxyConfig     interface{}
 	Proxy           proxy.Outbound
-	UplinkCounter   stats.Counter
-	DownlinkCounter stats.Counter
+	trafficCounters func() (stats.Counter, stats.Counter)
 }
 
 // CreateProxy builds an outbound proxy and returns the proxy config.
@@ -73,11 +50,9 @@ type CreateProxy func(context.Context, interface{}) (proxy.Outbound, interface{}
 
 // NewHandler creates a new Handler based on the given configuration.
 func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, pm *policy.Instance, sm *stats.Instance, create CreateProxy) (outbound.Handler, error) {
-	uplinkCounter, downlinkCounter := getStatCounter(pm, sm, config.Tag)
 	h := &Handler{
 		tag:             config.Tag,
-		UplinkCounter:   uplinkCounter,
-		DownlinkCounter: downlinkCounter,
+		trafficCounters: proxyman.TrafficCounters(pm, sm, "outbound", config.Tag),
 	}
 
 	var streamSettings *internet.StreamConfig
@@ -251,12 +226,23 @@ func (h *Handler) SetOutboundGateway(ctx context.Context, ob *session.Outbound) 
 	}
 }
 
+func (h *Handler) TrafficCounters() (stats.Counter, stats.Counter) {
+	if h.trafficCounters == nil {
+		return nil, nil
+	}
+	return h.trafficCounters()
+}
+
 func (h *Handler) WrapStatConn(conn stat.Connection) stat.Connection {
-	if h.UplinkCounter != nil || h.DownlinkCounter != nil {
+	if h.trafficCounters == nil {
+		return conn
+	}
+	uplink, downlink := h.trafficCounters()
+	if uplink != nil || downlink != nil {
 		return &stat.CounterConnection{
 			Connection:   conn,
-			ReadCounter:  h.DownlinkCounter,
-			WriteCounter: h.UplinkCounter,
+			ReadCounter:  downlink,
+			WriteCounter: uplink,
 		}
 	}
 	return conn

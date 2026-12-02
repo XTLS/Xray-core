@@ -265,8 +265,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 	t.ctx, t.cancel = context.WithCancel(ctx)
 	t.policyManager = instance.Policy
 	t.dispatcher = instance.Dispatcher
-	t.uplinkCounter = parent.UplinkCounter
-	t.downlinkCounter = parent.DownlinkCounter
+	t.uplinkCounter, t.downlinkCounter = parent.TrafficCounters()
 
 	return t, nil
 }

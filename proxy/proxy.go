@@ -88,6 +88,17 @@ type UserManager interface {
 	GetUsersCount(context.Context) int64
 }
 
+// UserReplacer swaps a user's credentials without removing the user on failure.
+type UserReplacer interface {
+	ReplaceUser(context.Context, string, *protocol.MemoryUser) error
+}
+
+type GetInbound interface {
+	GetInbound() Inbound
+}
+type GetOutbound interface {
+	GetOutbound() Outbound
+}
 // TrafficState is used to track uplink and downlink of one connection
 // It is used by XTLS to determine if switch to raw copy mode, It is used by Vision to calculate padding
 type TrafficState struct {

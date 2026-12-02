@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -79,6 +80,11 @@ func MustFromContext(ctx context.Context) *Instance {
 // AddComponents appends runnables in startup order.
 func (s *Instance) AddComponents(components ...common.Runnable) {
 	s.components = append(s.components, components...)
+}
+
+// ListComponents returns a snapshot of registered components.
+func (s *Instance) ListComponents() []common.Runnable {
+	return slices.Clone(s.components)
 }
 
 func (s *Instance) IsRunning() bool { return s.running.Load() }

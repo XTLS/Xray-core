@@ -16,28 +16,6 @@ import (
 	"github.com/xtls/xray-core/transport/internet"
 )
 
-func getStatCounter(policyManager *policy.Instance, statsManager *stats.Instance, tag string) (stats.Counter, stats.Counter) {
-	var uplinkCounter stats.Counter
-	var downlinkCounter stats.Counter
-
-	if len(tag) > 0 && policyManager.ForSystem().Stats.InboundUplink {
-		name := "inbound>>>" + tag + ">>>traffic>>>uplink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
-		if c != nil {
-			uplinkCounter = c
-		}
-	}
-	if len(tag) > 0 && policyManager.ForSystem().Stats.InboundDownlink {
-		name := "inbound>>>" + tag + ">>>traffic>>>downlink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
-		if c != nil {
-			downlinkCounter = c
-		}
-	}
-
-	return uplinkCounter, downlinkCounter
-}
-
 type handlerKey struct{}
 
 func ContextWithHandler(ctx context.Context, h *AlwaysOnInboundHandler) context.Context {
@@ -57,8 +35,7 @@ type AlwaysOnInboundHandler struct {
 	StreamSettings  *internet.MemoryStreamConfig
 	SniffingRequest session.SniffingRequest
 	Proxy           proxy.Inbound
-	UplinkCounter   stats.Counter
-	DownlinkCounter stats.Counter
+	trafficCounters func() (stats.Counter, stats.Counter)
 
 	proxyConfig    interface{}
 	receiverConfig *proxyman.ReceiverConfig
@@ -99,15 +76,13 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 		mss.SocketSettings.ReceiveOriginalDestAddress = true
 	}
 
-	uplinkCounter, downlinkCounter := getStatCounter(pm, sm, tag)
 	h := &AlwaysOnInboundHandler{
 		receiverConfig:  receiverConfig,
 		StreamSettings:  mss,
 		Source:          src,
 		SniffingRequest: sniffingRequest,
 		Tag:             tag,
-		UplinkCounter:   uplinkCounter,
-		DownlinkCounter: downlinkCounter,
+		trafficCounters: proxyman.TrafficCounters(pm, sm, "inbound", tag),
 		dispatcher:      dispatcher,
 	}
 	h.Ctx, h.cancel = context.WithCancel(ContextWithHandler(ctx, h))
@@ -253,4 +228,12 @@ func (h *AlwaysOnInboundHandler) ReceiverSettings() interface{} {
 // ProxySettings returns the proxy configuration.
 func (h *AlwaysOnInboundHandler) ProxySettings() interface{} {
 	return h.proxyConfig
+}
+
+// TrafficCounters returns the current uplink and downlink counters for a new connection.
+func (h *AlwaysOnInboundHandler) TrafficCounters() (stats.Counter, stats.Counter) {
+	if h.trafficCounters == nil {
+		return nil, nil
+	}
+	return h.trafficCounters()
 }

@@ -107,7 +107,7 @@ func (g *Instance) reloadWithUpdate() error {
 }
 
 func reload() error {
-	return errors.Combine(commongeodata.IPReg.Reload(), commongeodata.DomainReg.Reload())
+	return commongeodata.ReloadAll()
 }
 
 func (g *Instance) Start() error {

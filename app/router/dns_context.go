@@ -67,3 +67,6 @@ func ContextWithDNSClient(ctx routing.Context, client dns.Client) routing.Contex
 func contextWithDNSClient(base context.Context, ctx routing.Context, client dns.Client) routing.Context {
 	return &ResolvableContext{Context: ctx, ctx: base, dnsClient: client}
 }
+
+// ResolvedIPs returns a prior lookup result without triggering DNS.
+func (ctx *ResolvableContext) ResolvedIPs() []net.IP { return ctx.cacheIPs }

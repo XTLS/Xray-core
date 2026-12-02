@@ -3,83 +3,130 @@ package trojan
 import (
 	"context"
 	"strings"
+	"sync"
 
-	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/utils"
 )
 
 // Validator stores valid trojan users.
 type Validator struct {
-	ctx context.Context
-	// Considering email's usage here, map + sync.Mutex/RWMutex may have better performance.
-	email utils.TypedSyncMap[string, *protocol.MemoryUser]
-	users utils.TypedSyncMap[string, *protocol.MemoryUser]
+	ctx   context.Context
+	mu    sync.RWMutex
+	email map[string]*protocol.MemoryUser
+	users map[string]*protocol.MemoryUser
 }
 
 func NewValidator(ctx context.Context) *Validator {
 	return &Validator{ctx: ctx}
 }
 
-// Add a trojan user, Email must be empty or unique.
+func userKey(user *protocol.MemoryUser) string {
+	account := user.Account.(*MemoryAccount)
+	return hexString(account.Key)
+}
+
 func (v *Validator) Add(u *protocol.MemoryUser) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	email := strings.ToLower(u.Email)
+	key := userKey(u)
+	if (email != "" && v.email[email] != nil) || v.users[key] != nil {
+		return protocol.ErrUserExists
+	}
+	if v.users == nil {
+		v.users = make(map[string]*protocol.MemoryUser)
+		v.email = make(map[string]*protocol.MemoryUser)
+	}
 	a := u.Account.(*MemoryAccount)
-	a.Ctx, a.Cancel = context.WithCancel(v.ctx)
-	if u.Email != "" {
-		_, loaded := v.email.LoadOrStore(strings.ToLower(u.Email), u)
-		if loaded {
-			return errors.New("User ", u.Email, " already exists.")
+	if a.Ctx == nil {
+		base := v.ctx
+		if base == nil {
+			base = context.Background()
 		}
+		a.Ctx, a.Cancel = context.WithCancel(base)
 	}
-	v.users.Store(hexString(a.Key), u)
+	v.users[key] = u
+	if email != "" {
+		v.email[email] = u
+	}
 	return nil
 }
 
-// Del a trojan user with a non-empty Email.
-func (v *Validator) Del(e string) error {
-	if e == "" {
-		return errors.New("Email must not be empty.")
+func (v *Validator) Del(email string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	email = strings.ToLower(email)
+	user := v.email[email]
+	if user == nil {
+		return protocol.ErrUserNotFound
 	}
-	le := strings.ToLower(e)
-	u, _ := v.email.Load(le)
-	if u == nil {
-		return errors.New("User ", e, " not found.")
+	delete(v.email, email)
+	delete(v.users, userKey(user))
+	if a := user.Account.(*MemoryAccount); a.Cancel != nil {
+		a.Cancel()
 	}
-	v.email.Delete(le)
-	a := u.Account.(*MemoryAccount)
-	v.users.Delete(hexString(a.Key))
-	a.Cancel()
 	return nil
 }
 
-// Get a trojan user with hashed key, nil if user doesn't exist.
+// Replace updates both indexes under the same lock used by authentication.
+func (v *Validator) Replace(email string, next *protocol.MemoryUser) (*protocol.MemoryUser, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	email = strings.ToLower(email)
+	previous := v.email[email]
+	if previous == nil {
+		return nil, protocol.ErrUserNotFound
+	}
+	oldKey, newKey := userKey(previous), userKey(next)
+	if newKey != oldKey {
+		if v.users[newKey] != nil {
+			return nil, protocol.ErrUserExists
+		}
+		delete(v.users, oldKey)
+	}
+	if a := next.Account.(*MemoryAccount); a.Ctx == nil {
+		base := v.ctx
+		if base == nil {
+			base = context.Background()
+		}
+		a.Ctx, a.Cancel = context.WithCancel(base)
+	}
+	v.users[newKey] = next
+	v.email[email] = next
+	if a := previous.Account.(*MemoryAccount); a.Cancel != nil {
+		a.Cancel()
+	}
+	return previous, nil
+}
+
+// Get looks up the user by its authentication key.
 func (v *Validator) Get(hash string) *protocol.MemoryUser {
-	u, _ := v.users.Load(hash)
-	return u
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.users[hash]
 }
 
-// Get a trojan user with hashed key, nil if user doesn't exist.
 func (v *Validator) GetByEmail(email string) *protocol.MemoryUser {
-	u, _ := v.email.Load(strings.ToLower(email))
-	return u
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.email[strings.ToLower(email)]
 }
 
-// Get all users
 func (v *Validator) GetAll() []*protocol.MemoryUser {
-	u := make([]*protocol.MemoryUser, 0, 100)
-	v.email.Range(func(key string, value *protocol.MemoryUser) bool {
-		u = append(u, value)
-		return true
-	})
-	return u
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	result := make([]*protocol.MemoryUser, 0, len(v.users))
+	for _, user := range v.users {
+		result = append(result, user)
+	}
+	return result
 }
 
-// Get users count
 func (v *Validator) GetCount() int64 {
-	var c int64 = 0
-	v.email.Range(func(key string, value *protocol.MemoryUser) bool {
-		c++
-		return true
-	})
-	return c
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return int64(len(v.users))
 }

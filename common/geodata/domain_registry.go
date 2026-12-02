@@ -34,6 +34,16 @@ func (r *DomainRegistry) Reload() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	commit, err := r.prepareReload()
+	if err != nil {
+		return err
+	}
+	commit()
+	return nil
+}
+
+// prepareReload requires r.mu to be held through the returned commit.
+func (r *DomainRegistry) prepareReload() (commit func(), err error) {
 	var matchers []*DynamicDomainMatcher
 	r.matchers.Range(func(_ uuid.UUID, matcher *DynamicDomainMatcher) bool {
 		matchers = append(matchers, matcher)
@@ -51,16 +61,17 @@ func (r *DomainRegistry) Reload() error {
 		m, err := factory.BuildMatcher(d.rules)
 		if err != nil {
 			errors.LogErrorInner(context.Background(), err, "failed to reload GeoSite data for domain matcher ", i)
-			return err
+			return nil, err
 		}
 		reloaded[i] = reloadEntry{dynamic: d, matcher: m}
 	}
-	for _, entry := range reloaded {
-		entry.dynamic.Reload(entry.matcher)
-	}
-	r.factory = factory
-	errors.LogInfo(context.Background(), "reloaded GeoSite data for ", len(matchers), " domain matcher(s)")
-	return nil
+	return func() {
+		for _, entry := range reloaded {
+			entry.dynamic.Reload(entry.matcher)
+		}
+		r.factory = factory
+		errors.LogInfo(context.Background(), "reloaded GeoSite data for ", len(reloaded), " domain matcher(s)")
+	}, nil
 }
 
 func newDomainRegistry() *DomainRegistry {

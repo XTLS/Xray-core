@@ -2,6 +2,7 @@ package burst
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"github.com/xtls/xray-core/app/observatory"
@@ -83,4 +84,15 @@ func New(ctx context.Context, config *Config, outboundManager outbound.Manager, 
 		ohm:    outboundManager,
 		hp:     hp,
 	}
+}
+
+func (o *Observer) ProbeTags(tags []string) error {
+	tags, err := observatory.ProbeTargets(o.ohm, o.config.SubjectSelector, tags)
+	if err != nil {
+		return err
+	}
+	tags = slices.Clone(tags)
+	slices.Sort(tags)
+	o.Check(slices.Compact(tags))
+	return nil
 }

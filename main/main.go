@@ -4,6 +4,7 @@ import (
 	"flag"
 	"os"
 
+	_ "github.com/xtls/xray-core/app/api"
 	"github.com/xtls/xray-core/main/commands/all"
 	"github.com/xtls/xray-core/main/commands/base"
 )
