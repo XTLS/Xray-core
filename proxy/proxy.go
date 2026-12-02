@@ -464,6 +464,29 @@ func IsCompleteRecord(buffer buf.MultiBuffer) bool {
 
 // ReshapeMultiBuffer prepare multi buffer for padding structure (max 21 bytes)
 func ReshapeMultiBuffer(ctx context.Context, buffer buf.MultiBuffer) buf.MultiBuffer {
+	// Transports such as gRPC hand over a received hunk as one Buffer of any length (buf.NewExisted),
+	// which can exceed buf.Size. Split such buffers first, otherwise the half cut below can still be
+	// longer than buf.Size-21 and XtlsPadding would overflow the padded buffer.
+	oversize := false
+	for _, b := range buffer {
+		if b != nil && b.Len() > buf.Size {
+			oversize = true
+			break
+		}
+	}
+	if oversize {
+		split := make(buf.MultiBuffer, 0, len(buffer)+2)
+		for _, b := range buffer {
+			for b != nil && b.Len() > buf.Size {
+				head := buf.New()
+				head.Write(b.BytesTo(buf.Size / 2))
+				b.Advance(buf.Size / 2)
+				split = append(split, head)
+			}
+			split = append(split, b)
+		}
+		buffer = split
+	}
 	needReshape := 0
 	for _, b := range buffer {
 		if b.Len() >= buf.Size-21 {
