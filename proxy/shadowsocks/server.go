@@ -61,6 +61,10 @@ func (s *Server) RemoveUser(ctx context.Context, e string) error {
 	return s.validator.Del(e)
 }
 
+func (s *Server) ReplaceUser(ctx context.Context, email string, next *protocol.MemoryUser) error {
+	return s.validator.Replace(email, next)
+}
+
 // GetUser implements proxy.UserManager.GetUser().
 func (s *Server) GetUser(ctx context.Context, email string) *protocol.MemoryUser {
 	return s.validator.GetByEmail(email)

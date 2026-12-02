@@ -9,37 +9,10 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
 	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet"
 )
-
-func getStatCounter(v *core.Instance, tag string) (stats.Counter, stats.Counter) {
-	var uplinkCounter stats.Counter
-	var downlinkCounter stats.Counter
-
-	policy := v.GetFeature(policy.ManagerType()).(policy.Manager)
-	if len(tag) > 0 && policy.ForSystem().Stats.InboundUplink {
-		statsManager := v.GetFeature(stats.ManagerType()).(stats.Manager)
-		name := "inbound>>>" + tag + ">>>traffic>>>uplink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
-		if c != nil {
-			uplinkCounter = c
-		}
-	}
-	if len(tag) > 0 && policy.ForSystem().Stats.InboundDownlink {
-		statsManager := v.GetFeature(stats.ManagerType()).(stats.Manager)
-		name := "inbound>>>" + tag + ">>>traffic>>>downlink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
-		if c != nil {
-			downlinkCounter = c
-		}
-	}
-
-	return uplinkCounter, downlinkCounter
-}
 
 type AlwaysOnInboundHandler struct {
 	proxyConfig    interface{}
@@ -90,7 +63,7 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 		tag:            tag,
 	}
 
-	uplinkCounter, downlinkCounter := getStatCounter(core.MustFromContext(ctx), tag)
+	trafficCounters := proxyman.TrafficCounters(core.MustFromContext(ctx), "inbound", tag)
 
 	nl := p.Network()
 	pl := receiverConfig.PortList
@@ -119,8 +92,7 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 				tag:             tag,
 				dispatcher:      dispatcher,
 				sniffingRequest: sniffingRequest,
-				uplinkCounter:   uplinkCounter,
-				downlinkCounter: downlinkCounter,
+				trafficCounters: trafficCounters,
 				ctx:             ctx,
 			}
 			h.workers = append(h.workers, worker)
@@ -141,8 +113,7 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 						tag:             tag,
 						dispatcher:      dispatcher,
 						sniffingRequest: sniffingRequest,
-						uplinkCounter:   uplinkCounter,
-						downlinkCounter: downlinkCounter,
+						trafficCounters: trafficCounters,
 						ctx:             ctx,
 					}
 					h.workers = append(h.workers, worker)
@@ -156,8 +127,7 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 						port:            net.Port(port),
 						dispatcher:      dispatcher,
 						sniffingRequest: sniffingRequest,
-						uplinkCounter:   uplinkCounter,
-						downlinkCounter: downlinkCounter,
+						trafficCounters: trafficCounters,
 						stream:          mss,
 						ctx:             ctx,
 					}

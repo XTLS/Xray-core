@@ -72,6 +72,10 @@ type TrojanUserConfig struct {
 	Email    string `json:"email"`
 }
 
+func (u *TrojanUserConfig) build() *protocol.User {
+	return &protocol.User{Level: uint32(u.Level), Email: u.Email, Account: &trojan.Account{Password: u.Password}}
+}
+
 // TrojanServerConfig is Inbound configuration
 type TrojanServerConfig struct {
 	Users     []*TrojanUserConfig      `json:"users"`
@@ -93,14 +97,11 @@ func (c *TrojanServerConfig) Build() (interface{}, error) {
 
 	processClient := func(idx int) error {
 		rawUser := c.Users[idx]
-
-		config.Users[idx] = &protocol.User{
-			Level: uint32(rawUser.Level),
-			Email: rawUser.Email,
-			Account: &trojan.Account{
-				Password: rawUser.Password,
-			},
+		if rawUser == nil {
+			return errors.New("null user configuration")
 		}
+
+		config.Users[idx] = rawUser.build()
 		return nil
 	}
 	if err := task.ParallelForN(len(c.Users), processClient); err != nil {

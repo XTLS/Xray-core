@@ -48,3 +48,9 @@ type Manager interface {
 func ManagerType() interface{} {
 	return (*Manager)(nil)
 }
+
+// IsVirtual reports whether a handler represents an internal endpoint.
+func IsVirtual(handler Handler) bool {
+	virtual, ok := handler.(interface{ IsVirtual() bool })
+	return ok && virtual.IsVirtual()
+}

@@ -4,7 +4,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/uuid"
 )
@@ -26,73 +25,97 @@ func ProcessUUID(id [16]byte) [16]byte {
 
 // MemoryValidator stores valid VLESS users.
 type MemoryValidator struct {
-	// Considering email's usage here, map + sync.Mutex/RWMutex may have better performance.
-	email sync.Map
-	users sync.Map
+	mu    sync.RWMutex
+	email map[string]*protocol.MemoryUser
+	users map[[16]byte]*protocol.MemoryUser
 }
 
-// Add a VLESS user, Email must be empty or unique.
+func userKey(user *protocol.MemoryUser) [16]byte {
+	account := user.Account.(*MemoryAccount)
+	return ProcessUUID(account.ID.UUID())
+}
+
 func (v *MemoryValidator) Add(u *protocol.MemoryUser) error {
-	if u.Email != "" {
-		_, loaded := v.email.LoadOrStore(strings.ToLower(u.Email), u)
-		if loaded {
-			return errors.New("User ", u.Email, " already exists.")
-		}
-	}
-	v.users.Store(ProcessUUID(u.Account.(*MemoryAccount).ID.UUID()), u)
-	return nil
-}
+	v.mu.Lock()
+	defer v.mu.Unlock()
 
-// Del a VLESS user with a non-empty Email.
-func (v *MemoryValidator) Del(e string) error {
-	if e == "" {
-		return errors.New("Email must not be empty.")
+	email := strings.ToLower(u.Email)
+	key := userKey(u)
+	if (email != "" && v.email[email] != nil) || v.users[key] != nil {
+		return protocol.ErrUserExists
 	}
-	le := strings.ToLower(e)
-	u, _ := v.email.Load(le)
-	if u == nil {
-		return errors.New("User ", e, " not found.")
+	if v.users == nil {
+		v.users = make(map[[16]byte]*protocol.MemoryUser)
+		v.email = make(map[string]*protocol.MemoryUser)
 	}
-	v.email.Delete(le)
-	v.users.Delete(ProcessUUID(u.(*protocol.MemoryUser).Account.(*MemoryAccount).ID.UUID()))
-	return nil
-}
-
-// Get a VLESS user with UUID, nil if user doesn't exist.
-func (v *MemoryValidator) Get(id uuid.UUID) *protocol.MemoryUser {
-	u, _ := v.users.Load(ProcessUUID(id))
-	if u != nil {
-		return u.(*protocol.MemoryUser)
+	v.users[key] = u
+	if email != "" {
+		v.email[email] = u
 	}
 	return nil
 }
 
-// Get a VLESS user with email, nil if user doesn't exist.
-func (v *MemoryValidator) GetByEmail(email string) *protocol.MemoryUser {
+func (v *MemoryValidator) Del(email string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
 	email = strings.ToLower(email)
-	u, _ := v.email.Load(email)
-	if u != nil {
-		return u.(*protocol.MemoryUser)
+	user := v.email[email]
+	if user == nil {
+		return protocol.ErrUserNotFound
 	}
+	delete(v.email, email)
+	delete(v.users, userKey(user))
 	return nil
 }
 
-// Get all users
-func (v *MemoryValidator) GetAll() []*protocol.MemoryUser {
-	u := make([]*protocol.MemoryUser, 0, 100)
-	v.email.Range(func(key, value interface{}) bool {
-		u = append(u, value.(*protocol.MemoryUser))
-		return true
-	})
-	return u
+// Replace updates both indexes under the same lock used by authentication.
+func (v *MemoryValidator) Replace(email string, next *protocol.MemoryUser) (*protocol.MemoryUser, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	email = strings.ToLower(email)
+	previous := v.email[email]
+	if previous == nil {
+		return nil, protocol.ErrUserNotFound
+	}
+	oldKey, newKey := userKey(previous), userKey(next)
+	if newKey != oldKey {
+		if v.users[newKey] != nil {
+			return nil, protocol.ErrUserExists
+		}
+		delete(v.users, oldKey)
+	}
+	v.users[newKey] = next
+	v.email[email] = next
+	return previous, nil
 }
 
-// Get users count
+// Get looks up the user by its authentication key.
+func (v *MemoryValidator) Get(id uuid.UUID) *protocol.MemoryUser {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.users[ProcessUUID(id)]
+}
+
+func (v *MemoryValidator) GetByEmail(email string) *protocol.MemoryUser {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.email[strings.ToLower(email)]
+}
+
+func (v *MemoryValidator) GetAll() []*protocol.MemoryUser {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	result := make([]*protocol.MemoryUser, 0, len(v.users))
+	for _, user := range v.users {
+		result = append(result, user)
+	}
+	return result
+}
+
 func (v *MemoryValidator) GetCount() int64 {
-	var c int64 = 0
-	v.email.Range(func(key, value interface{}) bool {
-		c++
-		return true
-	})
-	return c
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return int64(len(v.users))
 }

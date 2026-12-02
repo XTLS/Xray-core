@@ -40,7 +40,7 @@ type VLessInboundConfig struct {
 
 // Build implements Buildable
 func (c *VLessInboundConfig) Build() (interface{}, error) {
-	config := new(inbound.Config)
+	config := &inbound.Config{UserFlow: c.Flow, UserTestseed: c.Testseed}
 
 	if c.Clients != nil {
 		c.Users = c.Clients

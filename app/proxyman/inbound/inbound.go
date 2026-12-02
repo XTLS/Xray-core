@@ -2,6 +2,7 @@ package inbound
 
 import (
 	"context"
+	stderrors "errors"
 	"sync"
 
 	"github.com/xtls/xray-core/app/proxyman"
@@ -42,7 +43,7 @@ func (m *Manager) AddHandler(ctx context.Context, handler inbound.Handler) error
 	tag := handler.Tag()
 	if len(tag) > 0 {
 		if _, found := m.taggedHandlers[tag]; found {
-			return errors.New("existing tag found: " + tag)
+			return ErrHandlerExists
 		}
 		m.taggedHandlers[tag] = handler
 	} else {
@@ -63,6 +64,49 @@ func (m *Manager) AddHandler(ctx context.Context, handler inbound.Handler) error
 		}
 	}
 
+	return nil
+}
+
+var (
+	ErrHandlerExists   = stderrors.New("inbound tag already exists")
+	ErrHandlerNotFound = stderrors.New("inbound handler not found")
+	ErrRestoreHandler  = stderrors.New("failed to restore previous inbound")
+)
+
+// ReplaceHandler serializes the listener handoff with other lifecycle changes.
+// A fresh copy of the previous handler is needed if the new listener fails.
+func (m *Manager) ReplaceHandler(ctx context.Context, next inbound.Handler, restore func() (inbound.Handler, error)) error {
+	m.access.Lock()
+	defer m.access.Unlock()
+
+	tag := next.Tag()
+	old := m.taggedHandlers[tag]
+	if old == nil {
+		_ = next.Close()
+		return ErrHandlerNotFound
+	}
+	if err := old.Close(); err != nil {
+		errors.LogWarning(ctx, "failed to close replaced inbound")
+	}
+	if m.running {
+		if err := next.Start(); err != nil {
+			_ = next.Close()
+			previous, restoreErr := restore()
+			if restoreErr == nil {
+				restoreErr = previous.Start()
+				if restoreErr != nil {
+					_ = previous.Close()
+				}
+			}
+			if restoreErr != nil {
+				delete(m.taggedHandlers, tag)
+				return stderrors.Join(ErrRestoreHandler, err, restoreErr)
+			}
+			m.taggedHandlers[tag] = previous
+			return err
+		}
+	}
+	m.taggedHandlers[tag] = next
 	return nil
 }
 

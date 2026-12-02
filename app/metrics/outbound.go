@@ -118,3 +118,5 @@ func (co *Outbound) SenderSettings() interface{} {
 func (co *Outbound) ProxySettings() interface{} {
 	return nil
 }
+
+func (*Outbound) IsVirtual() bool { return true }

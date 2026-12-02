@@ -23,11 +23,13 @@ func TestRunConfigCommands(t *testing.T) {
 	script := filepath.Join(dir, "config.lua")
 	binary := filepath.Join(dir, "config.pb")
 	apiConfig := filepath.Join(dir, "api.json")
+	invalidAPIConfig := filepath.Join(dir, "invalid-api.json")
 	for path, body := range map[string]string{
-		config:    "{}",
-		script:    "{}",
-		binary:    "",
-		apiConfig: `{"api":{}}`,
+		config:           "{}",
+		script:           "{}",
+		binary:           "",
+		apiConfig:        `{"api":{"listen":"127.0.0.1:0"}}`,
+		invalidAPIConfig: `{"api":{}}`,
 	} {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -50,7 +52,8 @@ func TestRunConfigCommands(t *testing.T) {
 		{"protobuf config", []string{"run", "-test", "-c", binary}, 23, nil},
 		{"protobuf format", []string{"run", "-test", "-format", "pb", "-c", config}, 23, nil},
 		{"protobuf error", []string{"run", "-test", "-format", "protobuf", "-c", script}, 23, nil},
-		{"removed api", []string{"run", "-test", "-format", "json", "-c", apiConfig}, 23, nil},
+		{"management api", []string{"run", "-test", "-format", "json", "-c", apiConfig}, 0, nil},
+		{"invalid management api", []string{"run", "-test", "-format", "json", "-c", invalidAPIConfig}, 23, nil},
 		{"merged source", []string{"run", "-test", "-format", "json", "-c", config, "-c", script}, 23, nil},
 		{"dump", []string{"run", "-dump", "-c", config}, 0, nil},
 		{"dump protobuf format", []string{"run", "-dump", "-format", "pb", "-c", config}, 23, nil},

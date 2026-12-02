@@ -31,6 +31,7 @@ func (x LogType) String() string {
 }
 
 type Config struct {
+	Disabled      bool         `json:"disabled,omitempty"`
 	ErrorLogType  LogType      `json:"errorLogType,omitempty"`
 	ErrorLogLevel log.Severity `json:"errorLogLevel,omitempty"`
 	ErrorLogPath  string       `json:"errorLogPath,omitempty"`

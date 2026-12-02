@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"reflect"
+	"slices"
 	"sync"
 
 	"github.com/xtls/xray-core/common"
@@ -371,6 +372,13 @@ func (s *Instance) AddFeature(feature features.Feature) error {
 // GetFeature returns a feature of the given type, or nil if such feature is not registered.
 func (s *Instance) GetFeature(featureType interface{}) features.Feature {
 	return getFeature(s.features, reflect.TypeOf(featureType))
+}
+
+// ListFeatures returns a snapshot of the registered features.
+func (s *Instance) ListFeatures() []features.Feature {
+	s.resolveLock.Lock()
+	defer s.resolveLock.Unlock()
+	return slices.Clone(s.features)
 }
 
 // Start starts the Xray instance, including all registered features. When Start returns error, the state of the instance is unknown.

@@ -164,6 +164,7 @@ type Rule struct {
 	Balancer  *Balancer
 	Condition Condition
 	Webhook   *WebhookNotifier
+	summary   RuleSummary
 }
 
 func (r *Rule) GetTag() (string, error) {
@@ -220,7 +221,11 @@ func (rr *RoutingRule) BuildCondition() (Condition, error) {
 	if len(rr.Attributes) > 0 {
 		configuredKeys := make(map[string]*regexp.Regexp)
 		for key, value := range rr.Attributes {
-			configuredKeys[strings.ToLower(key)] = regexp.MustCompile(value)
+			pattern, err := regexp.Compile(value)
+			if err != nil {
+				return nil, err
+			}
+			configuredKeys[strings.ToLower(key)] = pattern
 		}
 		conds.Add(&AttributeMatcher{configuredKeys})
 	}
@@ -274,17 +279,21 @@ func (br *BalancingRule) Build(ohm outbound.Manager, dispatcher routing.Dispatch
 	switch strings.ToLower(br.Strategy) {
 	case "leastping":
 		return &Balancer{
-			selectors:   br.OutboundSelector,
-			strategy:    &LeastPingStrategy{},
-			fallbackTag: br.FallbackTag,
-			ohm:         ohm,
+			tag:          br.Tag,
+			strategyName: strings.ToLower(br.Strategy),
+			selectors:    br.OutboundSelector,
+			strategy:     &LeastPingStrategy{},
+			fallbackTag:  br.FallbackTag,
+			ohm:          ohm,
 		}, nil
 	case "roundrobin":
 		return &Balancer{
-			selectors:   br.OutboundSelector,
-			strategy:    &RoundRobinStrategy{FallbackTag: br.FallbackTag},
-			fallbackTag: br.FallbackTag,
-			ohm:         ohm,
+			tag:          br.Tag,
+			strategyName: strings.ToLower(br.Strategy),
+			selectors:    br.OutboundSelector,
+			strategy:     &RoundRobinStrategy{FallbackTag: br.FallbackTag},
+			fallbackTag:  br.FallbackTag,
+			ohm:          ohm,
 		}, nil
 	case "leastload":
 		s, ok := br.StrategySettings.(*StrategyLeastLoadConfig)
@@ -293,19 +302,23 @@ func (br *BalancingRule) Build(ohm outbound.Manager, dispatcher routing.Dispatch
 		}
 		leastLoadStrategy := NewLeastLoadStrategy(s)
 		return &Balancer{
-			selectors:   br.OutboundSelector,
-			ohm:         ohm,
-			fallbackTag: br.FallbackTag,
-			strategy:    leastLoadStrategy,
+			tag:          br.Tag,
+			strategyName: strings.ToLower(br.Strategy),
+			selectors:    br.OutboundSelector,
+			ohm:          ohm,
+			fallbackTag:  br.FallbackTag,
+			strategy:     leastLoadStrategy,
 		}, nil
 	case "random":
 		fallthrough
 	case "":
 		return &Balancer{
-			selectors:   br.OutboundSelector,
-			ohm:         ohm,
-			fallbackTag: br.FallbackTag,
-			strategy:    &RandomStrategy{FallbackTag: br.FallbackTag},
+			tag:          br.Tag,
+			strategyName: strings.ToLower(br.Strategy),
+			selectors:    br.OutboundSelector,
+			ohm:          ohm,
+			fallbackTag:  br.FallbackTag,
+			strategy:     &RandomStrategy{FallbackTag: br.FallbackTag},
 		}, nil
 	default:
 		return nil, errors.New("unrecognized balancer type")

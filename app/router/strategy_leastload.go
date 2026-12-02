@@ -27,7 +27,7 @@ type LeastLoadStrategy struct {
 
 func (l *LeastLoadStrategy) GetPrincipleTarget(strings []string) []string {
 	var ret []string
-	nodes := l.pickOutbounds(strings)
+	nodes := l.pickOutbounds(strings, true)
 	for _, v := range nodes {
 		ret = append(ret, v.Tag)
 	}
@@ -68,18 +68,25 @@ func (s *LeastLoadStrategy) InjectContext(ctx context.Context) {
 }
 
 func (s *LeastLoadStrategy) PickOutbound(candidates []string) string {
-	selects := s.pickOutbounds(candidates)
+	return s.pickOutbound(candidates, false)
+}
+
+func (s *LeastLoadStrategy) pickOutbound(candidates []string, preview bool) string {
+	selects := s.pickOutbounds(candidates, preview)
 	count := len(selects)
 	if count == 0 {
 		// goes to fallbackTag
 		return ""
 	}
+	if preview {
+		return selects[0].Tag
+	}
 	return selects[dice.Roll(count)].Tag
 }
 
-func (s *LeastLoadStrategy) pickOutbounds(candidates []string) []*node {
-	qualified := s.getNodes(candidates)
-	selects := s.selectLeastLoad(qualified)
+func (s *LeastLoadStrategy) pickOutbounds(candidates []string, preview bool) []*node {
+	qualified := s.getNodesWithMode(candidates, preview)
+	selects := s.selectLeastLoadWithMode(qualified, preview)
 	return selects
 }
 
@@ -100,8 +107,14 @@ func (s *LeastLoadStrategy) pickOutbounds(candidates []string) []*node {
 // go through all baselines until find selects, if not, select none. Used in combination
 // with 'balancer.fallbackTag', it means: selects qualified nodes or use the fallback.
 func (s *LeastLoadStrategy) selectLeastLoad(nodes []*node) []*node {
+	return s.selectLeastLoadWithMode(nodes, false)
+}
+
+func (s *LeastLoadStrategy) selectLeastLoadWithMode(nodes []*node, preview bool) []*node {
 	if len(nodes) == 0 {
-		errors.LogInfo(s.ctx, "least load: no qualified outbound")
+		if !preview {
+			errors.LogInfo(s.ctx, "least load: no qualified outbound")
+		}
 		return nil
 	}
 	expected := int(s.settings.Expected)
@@ -129,7 +142,9 @@ func (s *LeastLoadStrategy) selectLeastLoad(nodes []*node) []*node {
 		}
 		// don't continue if find expected selects
 		if count >= expected {
-			errors.LogDebug(s.ctx, "applied baseline: ", baseline)
+			if !preview {
+				errors.LogDebug(s.ctx, "applied baseline: ", baseline)
+			}
 			break
 		}
 	}
@@ -139,36 +154,47 @@ func (s *LeastLoadStrategy) selectLeastLoad(nodes []*node) []*node {
 	return nodes[:count]
 }
 
-func (s *LeastLoadStrategy) getNodes(candidates []string) []*node {
+func (s *LeastLoadStrategy) getNodesWithMode(candidates []string, preview bool) []*node {
 	if s.observer == nil {
-		errors.LogError(s.ctx, "observer is nil")
+		if !preview {
+			errors.LogError(s.ctx, "observer is nil")
+		}
 		return make([]*node, 0)
 	}
 	observeResult, err := s.observer.GetObservation(s.ctx)
 	if err != nil {
-		errors.LogInfoInner(s.ctx, err, "cannot get observation")
+		if !preview {
+			errors.LogInfoInner(s.ctx, err, "cannot get observation")
+		}
 		return make([]*node, 0)
 	}
 
-	results := observeResult.(*observatory.ObservationResult)
+	results, ok := observeResult.(*observatory.ObservationResult)
+	if !ok || results == nil {
+		return nil
+	}
+	weigh := s.costs.Apply
+	if preview {
+		weigh = s.costs.preview
+	}
 
 	var ret []*node
 
 	for _, v := range results.Status {
-		if s.shouldSelectNode(v, candidates) {
+		if v != nil && s.shouldSelectNode(v, candidates) {
 			record := &node{
 				Tag:              v.OutboundTag,
 				CountAll:         1,
 				CountFail:        1,
 				RTTAverage:       time.Duration(v.Delay) * time.Millisecond,
 				RTTDeviation:     time.Duration(v.Delay) * time.Millisecond,
-				RTTDeviationCost: time.Duration(s.costs.Apply(v.OutboundTag, float64(time.Duration(v.Delay)*time.Millisecond))),
+				RTTDeviationCost: time.Duration(weigh(v.OutboundTag, float64(time.Duration(v.Delay)*time.Millisecond))),
 			}
 
 			if v.HealthPing != nil {
 				record.RTTAverage = time.Duration(v.HealthPing.Average)
 				record.RTTDeviation = time.Duration(v.HealthPing.Deviation)
-				record.RTTDeviationCost = time.Duration(s.costs.Apply(v.OutboundTag, float64(v.HealthPing.Deviation)))
+				record.RTTDeviationCost = time.Duration(weigh(v.OutboundTag, float64(v.HealthPing.Deviation)))
 				record.CountAll = int(v.HealthPing.All)
 				record.CountFail = int(v.HealthPing.Fail)
 			}

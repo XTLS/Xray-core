@@ -221,3 +221,5 @@ func (w *PublicWorker) writeControl(s *multiplex.Session, state Control_State) e
 	w.timer.Update()
 	return s.WriteMultiBuffer(buf.MergeBytes(nil, b))
 }
+
+func (*PublicEndpoint) IsVirtual() bool { return true }

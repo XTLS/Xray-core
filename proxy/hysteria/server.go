@@ -63,6 +63,10 @@ func (s *Server) AddUser(ctx context.Context, user *protocol.MemoryUser) error {
 	return s.validator.Add(user)
 }
 
+func (s *Server) ReplaceUser(ctx context.Context, email string, user *protocol.MemoryUser) error {
+	return s.validator.Replace(email, user)
+}
+
 func (s *Server) RemoveUser(ctx context.Context, email string) error {
 	return s.validator.DelByEmail(email)
 }

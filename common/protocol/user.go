@@ -1,9 +1,15 @@
 package protocol
 
 import (
+	stderrors "errors"
 	"reflect"
 
 	"github.com/xtls/xray-core/common/errors"
+)
+
+var (
+	ErrUserExists   = stderrors.New("user email or credential already exists")
+	ErrUserNotFound = stderrors.New("user not found")
 )
 
 // User is a generic user for all protocols.

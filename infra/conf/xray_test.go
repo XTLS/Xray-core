@@ -415,12 +415,33 @@ func TestConfig_Override(t *testing.T) {
 	}
 }
 
-func TestRemovedAPIConfig(t *testing.T) {
-	var config Config
-	if err := json.Unmarshal([]byte(`{"api":{"tag":"api"}}`), &config); err != nil {
-		t.Fatalf("Unmarshal failed: %v", err)
-	}
-	if _, err := config.Build(); err == nil {
-		t.Fatal("expected error for removed top-level api config, got nil")
+func TestAPIConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		valid        bool
+	}{
+		{"tag", `{"tag":"control"}`, true},
+		{"TCP", `{"listen":"127.0.0.1:10085","token":"secret"}`, true},
+		{"Unix", `{"listen":"unix:/run/xray/api.sock","tag":"api"}`, true},
+		{"empty", `{}`, false},
+		{"relative Unix path", `{"listen":"unix:api.sock"}`, false},
+		{"missing TCP port", `{"listen":"127.0.0.1"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var config Config
+			if err := json.Unmarshal([]byte(`{"api":`+tc.config+`}`), &config); err != nil {
+				t.Fatal(err)
+			}
+			built, err := config.Build()
+			if (err == nil) != tc.valid {
+				t.Fatalf("Build error = %v, valid = %t", err, tc.valid)
+			}
+			if tc.valid {
+				want, _ := config.API.Build()
+				if diff := cmp.Diff(want, built.App[len(built.App)-1]); diff != "" {
+					t.Fatalf("API config mismatch (-want +got):\n%s", diff)
+				}
+			}
+		})
 	}
 }

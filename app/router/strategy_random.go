@@ -33,6 +33,10 @@ func (s *RandomStrategy) GetPrincipleTarget(strings []string) []string {
 }
 
 func (s *RandomStrategy) PickOutbound(candidates []string) string {
+	return s.pickOutbound(candidates, false)
+}
+
+func (s *RandomStrategy) pickOutbound(candidates []string, preview bool) string {
 	if s.observatory != nil {
 		observeReport, err := s.observatory.GetObservation(s.ctx)
 		if err == nil {
@@ -62,6 +66,9 @@ func (s *RandomStrategy) PickOutbound(candidates []string) string {
 	if count == 0 {
 		// goes to fallbackTag
 		return ""
+	}
+	if preview {
+		return candidates[0]
 	}
 	return candidates[dice.Roll(count)]
 }

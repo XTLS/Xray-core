@@ -447,7 +447,7 @@ type Config struct {
 	InboundConfigs   []InboundDetourConfig   `json:"inbounds"`
 	OutboundConfigs  []OutboundDetourConfig  `json:"outbounds"`
 	Policy           *PolicyConfig           `json:"policy"`
-	API              *json.RawMessage        `json:"api"`
+	API              *APIConfig              `json:"api"`
 	Metrics          *MetricsConfig          `json:"metrics"`
 	Stats            *StatsConfig            `json:"stats"`
 	Reverse          *json.RawMessage        `json:"reverse"`
@@ -594,10 +594,6 @@ func (c *Config) Build() (*core.Config, error) {
 		},
 	}
 
-	if c.API != nil {
-		return nil, errors.PrintRemovedFeatureError(`"api"`, "")
-	}
-
 	if c.Metrics != nil {
 		metricsConf, err := c.Metrics.Build()
 		if err != nil {
@@ -721,6 +717,14 @@ func (c *Config) Build() (*core.Config, error) {
 			return nil, errors.New("failed to build outbound config with tag ", rawOutboundConfig.Tag).Base(err)
 		}
 		config.Outbound = append(config.Outbound, oc)
+	}
+
+	if c.API != nil {
+		apiConfig, err := c.API.Build()
+		if err != nil {
+			return nil, errors.New("failed to build API configuration").Base(err)
+		}
+		config.App = append(config.App, apiConfig)
 	}
 
 	return config, nil

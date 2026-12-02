@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	stderrors "errors"
 	"maps"
 	"sync"
 	"sync/atomic"
@@ -13,20 +14,26 @@ import (
 	"github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/features/routing"
 	routing_dns "github.com/xtls/xray-core/features/routing/dns"
+	"github.com/xtls/xray-core/features/stats"
 )
 
 // Router is an implementation of routing.Router.
 type Router struct {
 	domainStrategy Config_DomainStrategy
-	rules          atomic.Pointer[[]*Rule]
+	table          atomic.Pointer[routingTable]
 	script         *scriptEngine
-	balancers      atomic.Pointer[map[string]*Balancer]
 	dns            dns.Client
 
 	ctx        context.Context
 	ohm        outbound.Manager
 	dispatcher routing.Dispatcher
 	mu         sync.Mutex
+	events     atomic.Pointer[routeEvents]
+}
+
+type routingTable struct {
+	rules     []*Rule
+	balancers map[string]*Balancer
 }
 
 // Route is an implementation of routing.Route.
@@ -53,30 +60,79 @@ func (r *Router) Init(ctx context.Context, config *Config, d dns.Client, ohm out
 		r.script = script
 	}
 
-	r.rules.Store(new([]*Rule))
-	r.balancers.Store(&map[string]*Balancer{})
+	r.table.Store(&routingTable{})
 	return r.ReloadRules(config, false)
 }
 
+var (
+	ErrRuleExists    = stderrors.New("duplicate rule tag")
+	ErrRuleNotFound  = stderrors.New("rule not found")
+	ErrScriptRouting = stderrors.New("operation requires declarative routing rules")
+)
+
 // PickRoute implements routing.Router.
 func (r *Router) PickRoute(ctx routing.Context) (routing.Route, error) {
+	var route routing.Route
+	var err error
 	if r.script != nil {
-		return r.script.pickRoute(ctx)
+		route, err = r.script.pickRoute(ctx)
+	} else {
+		route, err = r.pickRoute(ctx, false)
 	}
+	if err == nil {
+		r.publishRoute(ctx, route)
+	}
+	return route, err
+}
 
+type routeTestContext struct{ routing.Context }
+
+func (routeTestContext) GetSkipDNSResolve() bool { return true }
+
+// TestRoute simulates forwarding without publishing events, firing webhooks,
+// or advancing the balancer's selection state.
+func (r *Router) TestRoute(ctx routing.Context, resolveDNS bool) (routing.Route, error) {
+	if r.script != nil {
+		return nil, ErrScriptRouting
+	}
+	if !resolveDNS {
+		ctx = routeTestContext{ctx}
+	}
+	return r.pickRoute(ctx, true)
+}
+
+func (r *Router) pickRoute(ctx routing.Context, test bool) (routing.Route, error) {
 	originalCtx := ctx
 	rule, ctx, err := r.pickRouteInternal(ctx)
 	if err != nil {
 		return nil, err
 	}
-	tag, err := rule.GetTag()
-	if err != nil {
-		return nil, err
+	tag := rule.Tag
+	var groups []string
+	if rule.Balancer != nil {
+		tag, err = rule.Balancer.pickOutbound(test)
+		if err != nil {
+			return nil, err
+		}
+		groups = []string{rule.Balancer.tag}
 	}
-	if rule.Webhook != nil {
+	if !test && rule.Webhook != nil {
 		rule.Webhook.Fire(originalCtx, tag)
 	}
-	return &Route{Context: ctx, outboundTag: tag, ruleTag: rule.RuleTag}, nil
+	return &Route{Context: ctx, outboundTag: tag, ruleTag: rule.RuleTag, outboundGroupTags: groups}, nil
+}
+
+type routeEvents struct {
+	channel stats.Channel
+}
+
+// SetRoutingChannel sets the optional destination for successful routing decisions.
+func (r *Router) SetRoutingChannel(channel stats.Channel) {
+	if channel == nil {
+		r.events.Store(nil)
+		return
+	}
+	r.events.Store(&routeEvents{channel: channel})
 }
 
 // AddRule implements routing.Router.
@@ -90,23 +146,48 @@ func (r *Router) AddRule(config interface{}, shouldAppend bool) error {
 func (r *Router) ReloadRules(config *Config, shouldAppend bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.updateRules(config, shouldAppend, false, shouldAppend)
+}
 
-	oldRules := *r.rules.Load()
-	oldBalancers := *r.balancers.Load()
+// ReplaceRules atomically installs a new rule table, keeping the live balancers.
+func (r *Router) ReplaceRules(rules []*RoutingRule) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.script != nil {
+		return ErrScriptRouting
+	}
+	return r.updateRules(&Config{Rule: rules}, false, false, true)
+}
 
-	var newRules []*Rule
-	newBalancers := make(map[string]*Balancer)
-	existTags := make(map[string]bool, len(oldRules)+len(config.Rule))
-	if shouldAppend {
-		newRules = append(newRules, oldRules...)
-		maps.Copy(newBalancers, oldBalancers)
-		for _, rule := range oldRules {
-			existTags[rule.RuleTag] = true
-		}
+// ReplaceRulesAndBalancers installs a new routing table with its balancers.
+func (r *Router) ReplaceRulesAndBalancers(config *Config) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.script != nil {
+		return ErrScriptRouting
+	}
+	return r.updateRules(config, false, false, false)
+}
+
+// InsertRules adds rules at either end of the live table.
+func (r *Router) InsertRules(rules []*RoutingRule, appendRules bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.script != nil {
+		return ErrScriptRouting
+	}
+	return r.updateRules(&Config{Rule: rules}, true, !appendRules, true)
+}
+
+func (r *Router) updateRules(config *Config, keepRules, prepend, keepBalancers bool) error {
+	oldRules := r.table.Load().rules
+	balancers := make(map[string]*Balancer)
+	if keepBalancers {
+		maps.Copy(balancers, r.table.Load().balancers)
 	}
 
 	for _, rule := range config.BalancingRule {
-		if _, found := newBalancers[rule.Tag]; found {
+		if _, found := balancers[rule.Tag]; found {
 			return errors.New("duplicate balancer tag")
 		}
 		balancer, err := rule.Build(r.ohm, r.dispatcher)
@@ -114,43 +195,61 @@ func (r *Router) ReloadRules(config *Config, shouldAppend bool) error {
 			return err
 		}
 		balancer.InjectContext(r.ctx)
-		newBalancers[rule.Tag] = balancer
+		balancers[rule.Tag] = balancer
 	}
 
+	existing := make(map[string]bool, len(oldRules)+len(config.Rule))
+	if keepRules {
+		for _, rule := range oldRules {
+			existing[rule.RuleTag] = true
+		}
+	}
+	var added []*Rule
+	installed := false
+	defer func() {
+		if !installed {
+			closeWebhooks(added)
+		}
+	}()
 	for _, rule := range config.Rule {
+		if rule.RuleTag != "" && existing[rule.RuleTag] {
+			return ErrRuleExists
+		}
+		existing[rule.RuleTag] = true
 		cond, err := rule.BuildCondition()
 		if err != nil {
 			return err
 		}
-		rr := &Rule{
-			Condition: cond,
-			Tag:       rule.GetTag(),
-			RuleTag:   rule.GetRuleTag(),
+		rr := &Rule{Condition: cond, Tag: rule.GetTag(), RuleTag: rule.RuleTag, summary: summarizeRule(rule)}
+		if tag := rule.GetBalancingTag(); tag != "" {
+			rr.Balancer = balancers[tag]
+			if rr.Balancer == nil {
+				return errors.New("balancer ", tag, " not found")
+			}
 		}
-		if rr.RuleTag != "" && existTags[rr.RuleTag] {
-			return errors.New("duplicate ruleTag ", rr.RuleTag)
-		}
-		existTags[rr.RuleTag] = true
 		if wh := rule.GetWebhook(); wh != nil {
-			notifier, err := NewWebhookNotifier(wh)
+			rr.Webhook, err = NewWebhookNotifier(wh)
 			if err != nil {
 				return err
 			}
-			rr.Webhook = notifier
 		}
-		if btag := rule.GetBalancingTag(); len(btag) > 0 {
-			brule, found := newBalancers[btag]
-			if !found {
-				return errors.New("balancer ", btag, " not found")
-			}
-			rr.Balancer = brule
-		}
-		newRules = append(newRules, rr)
+		added = append(added, rr)
 	}
 
-	r.balancers.Store(&newBalancers)
-	r.rules.Store(&newRules)
-	if !shouldAppend {
+	newRules := added
+	if keepRules {
+		newRules = make([]*Rule, 0, len(oldRules)+len(added))
+		if prepend {
+			newRules = append(newRules, added...)
+			newRules = append(newRules, oldRules...)
+		} else {
+			newRules = append(newRules, oldRules...)
+			newRules = append(newRules, added...)
+		}
+	}
+	r.table.Store(&routingTable{rules: newRules, balancers: balancers})
+	installed = true
+	if !keepRules {
 		closeWebhooks(oldRules)
 	}
 	return nil
@@ -165,7 +264,7 @@ func (r *Router) RemoveRule(tag string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	oldRules := *r.rules.Load()
+	oldRules := r.table.Load().rules
 	newRules := make([]*Rule, 0, len(oldRules))
 	var removed []*Rule
 	for _, rule := range oldRules {
@@ -175,14 +274,17 @@ func (r *Router) RemoveRule(tag string) error {
 			removed = append(removed, rule)
 		}
 	}
-	r.rules.Store(&newRules)
+	if len(removed) == 0 {
+		return ErrRuleNotFound
+	}
+	r.table.Store(&routingTable{rules: newRules, balancers: r.table.Load().balancers})
 	closeWebhooks(removed)
 	return nil
 }
 
 // ListRule implements routing.Router
 func (r *Router) ListRule() []routing.Route {
-	rules := *r.rules.Load()
+	rules := r.table.Load().rules
 	ruleList := make([]routing.Route, 0, len(rules))
 	for _, rule := range rules {
 		ruleList = append(ruleList, &Route{
@@ -203,7 +305,7 @@ func (r *Router) pickRouteInternal(ctx routing.Context) (*Rule, routing.Context,
 		ctx = routing_dns.ContextWithDNSClient(ctx, r.dns)
 	}
 
-	rules := *r.rules.Load()
+	rules := r.table.Load().rules
 
 	for _, rule := range rules {
 		if rule.Apply(ctx) {
@@ -253,7 +355,7 @@ func (r *Router) Close() error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	closeWebhooks(*r.rules.Load())
+	closeWebhooks(r.table.Load().rules)
 	return nil
 }
 

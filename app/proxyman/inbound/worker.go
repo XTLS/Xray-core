@@ -43,8 +43,7 @@ type tcpWorker struct {
 	tag             string
 	dispatcher      routing.Dispatcher
 	sniffingRequest session.SniffingRequest
-	uplinkCounter   stats.Counter
-	downlinkCounter stats.Counter
+	trafficCounters func() (stats.Counter, stats.Counter)
 
 	hub internet.Listener
 
@@ -101,11 +100,12 @@ func (w *tcpWorker) callback(conn stat.Connection) {
 	}
 	ctx = session.ContextWithOutbounds(ctx, outbounds)
 
-	if w.uplinkCounter != nil || w.downlinkCounter != nil {
+	uplink, downlink := workerCounters(w.trafficCounters)
+	if uplink != nil || downlink != nil {
 		conn = &stat.CounterConnection{
 			Connection:   conn,
-			ReadCounter:  w.uplinkCounter,
-			WriteCounter: w.downlinkCounter,
+			ReadCounter:  uplink,
+			WriteCounter: downlink,
 		}
 	}
 	ctx = session.ContextWithInbound(ctx, &session.Inbound{
@@ -267,8 +267,7 @@ type udpWorker struct {
 	stream          *internet.MemoryStreamConfig
 	dispatcher      routing.Dispatcher
 	sniffingRequest session.SniffingRequest
-	uplinkCounter   stats.Counter
-	downlinkCounter stats.Counter
+	trafficCounters func() (stats.Counter, stats.Counter)
 
 	checker    *task.Periodic
 	activeConn map[connID]*udpConn
@@ -286,6 +285,7 @@ func (w *udpWorker) getConnection(id connID) (*udpConn, bool) {
 	}
 
 	pReader, pWriter := pipe.New(pipe.DiscardOverflow(), pipe.WithSizeLimit(16*1024))
+	uplink, downlink := workerCounters(w.trafficCounters)
 	conn := &udpConn{
 		reader: pReader,
 		writer: pWriter,
@@ -301,8 +301,8 @@ func (w *udpWorker) getConnection(id connID) (*udpConn, bool) {
 			Port: int(w.port),
 		},
 		done:     done.New(),
-		uplink:   w.uplinkCounter,
-		downlink: w.downlinkCounter,
+		uplink:   uplink,
+		downlink: downlink,
 	}
 	w.activeConn[id] = conn
 
@@ -467,8 +467,7 @@ type dsWorker struct {
 	tag             string
 	dispatcher      routing.Dispatcher
 	sniffingRequest session.SniffingRequest
-	uplinkCounter   stats.Counter
-	downlinkCounter stats.Counter
+	trafficCounters func() (stats.Counter, stats.Counter)
 
 	hub internet.Listener
 
@@ -480,11 +479,12 @@ func (w *dsWorker) callback(conn stat.Connection) {
 	sid := session.NewID()
 	ctx = c.ContextWithID(ctx, sid)
 
-	if w.uplinkCounter != nil || w.downlinkCounter != nil {
+	uplink, downlink := workerCounters(w.trafficCounters)
+	if uplink != nil || downlink != nil {
 		conn = &stat.CounterConnection{
 			Connection:   conn,
-			ReadCounter:  w.uplinkCounter,
-			WriteCounter: w.downlinkCounter,
+			ReadCounter:  uplink,
+			WriteCounter: downlink,
 		}
 	}
 	ctx = session.ContextWithInbound(ctx, &session.Inbound{
@@ -558,4 +558,11 @@ func IsLocal(ip net.IP) bool {
 		}
 	}
 	return false
+}
+
+func workerCounters(counters func() (stats.Counter, stats.Counter)) (stats.Counter, stats.Counter) {
+	if counters == nil {
+		return nil, nil
+	}
+	return counters()
 }
