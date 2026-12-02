@@ -29,6 +29,10 @@ func (s *RoundRobinStrategy) GetPrincipleTarget(strings []string) []string {
 }
 
 func (s *RoundRobinStrategy) PickOutbound(tags []string) string {
+	return s.pickOutbound(tags, false)
+}
+
+func (s *RoundRobinStrategy) pickOutbound(tags []string, test bool) string {
 	if s.observatory != nil {
 		observeReport, err := s.observatory.GetObservation(s.ctx)
 		if err == nil {
@@ -63,25 +67,35 @@ func (s *RoundRobinStrategy) PickOutbound(tags []string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tag := tags[s.index%n]
-	s.index = (s.index + 1) % n
+	if !test {
+		s.index = (s.index + 1) % n
+	}
 	return tag
 }
 
 type Balancer struct {
-	selectors   []string
-	strategy    BalancingStrategy
-	ohm         outbound.Manager
-	fallbackTag string
+	tag          string
+	strategyName string
+	selectors    []string
+	strategy     BalancingStrategy
+	ohm          outbound.Manager
+	fallbackTag  string
 
 	override override
 }
 
 // PickOutbound picks the tag of a outbound
 func (b *Balancer) PickOutbound() (string, error) {
+	return b.pickOutbound(false)
+}
+
+func (b *Balancer) pickOutbound(test bool) (string, error) {
 	candidates, err := b.SelectOutbounds()
 	if err != nil {
 		if b.fallbackTag != "" {
-			errors.LogInfo(context.Background(), "fallback to [", b.fallbackTag, "], due to error: ", err)
+			if !test {
+				errors.LogInfo(context.Background(), "fallback to [", b.fallbackTag, "], due to error: ", err)
+			}
 			return b.fallbackTag, nil
 		}
 		return "", err
@@ -90,11 +104,17 @@ func (b *Balancer) PickOutbound() (string, error) {
 	if o := b.override.Get(); o != "" {
 		tag = o
 	} else {
-		tag = b.strategy.PickOutbound(candidates)
+		if strategy, ok := b.strategy.(interface{ pickOutbound([]string, bool) string }); ok {
+			tag = strategy.pickOutbound(candidates, test)
+		} else {
+			tag = b.strategy.PickOutbound(candidates)
+		}
 	}
 	if tag == "" {
 		if b.fallbackTag != "" {
-			errors.LogInfo(context.Background(), "fallback to [", b.fallbackTag, "], due to empty tag returned")
+			if !test {
+				errors.LogInfo(context.Background(), "fallback to [", b.fallbackTag, "], due to empty tag returned")
+			}
 			return b.fallbackTag, nil
 		}
 		// will use default handler
@@ -126,6 +146,8 @@ func (r *Router) GetPrincipleTarget(tag string) ([]string, error) {
 }
 
 func (r *Router) SetOverrideTarget(tag, target string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if b, ok := r.balancer(tag); ok {
 		b.override.Put(target)
 		return nil
@@ -141,10 +163,10 @@ func (r *Router) GetOverrideTarget(tag string) (string, error) {
 }
 
 func (r *Router) balancer(tag string) (*Balancer, bool) {
-	balancers := r.balancers.Load()
-	if balancers == nil {
+	table := r.table.Load()
+	if table == nil {
 		return nil, false
 	}
-	balancer, ok := (*balancers)[tag]
+	balancer, ok := table.balancers[tag]
 	return balancer, ok
 }

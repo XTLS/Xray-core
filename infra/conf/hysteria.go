@@ -34,6 +34,10 @@ type HysteriaUserConfig struct {
 	Email string `json:"email"`
 }
 
+func (u *HysteriaUserConfig) build() *protocol.User {
+	return &protocol.User{Email: u.Email, Level: u.Level, Account: &account.Account{Auth: u.Auth}}
+}
+
 type HysteriaServerConfig struct {
 	Version int32                 `json:"version"`
 	Users   []*HysteriaUserConfig `json:"users"`
@@ -54,14 +58,10 @@ func (c *HysteriaServerConfig) Build() (interface{}, error) {
 		config.Users = make([]*protocol.User, len(c.Users))
 		processUser := func(idx int) error {
 			user := c.Users[idx]
-			acc := &account.Account{
-				Auth: user.Auth,
+			if user == nil {
+				return errors.New("null user configuration")
 			}
-			config.Users[idx] = &protocol.User{
-				Email:   user.Email,
-				Level:   user.Level,
-				Account: acc,
-			}
+			config.Users[idx] = user.build()
 			return nil
 		}
 		if err := task.ParallelForN(len(c.Users), processUser); err != nil {

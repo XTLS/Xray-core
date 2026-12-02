@@ -3,9 +3,11 @@ package core
 import (
 	"context"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 
+	apiconfig "github.com/xtls/xray-core/app/api/config"
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/dns"
 	"github.com/xtls/xray-core/app/dns/fakedns"
@@ -16,6 +18,7 @@ import (
 	"github.com/xtls/xray-core/app/metrics"
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/observatory/burst"
+	appoutbound "github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/app/proxyman/inbound"
@@ -66,8 +69,18 @@ func (s *Instance) IsRunning() bool { return s.running.Load() }
 
 func (s *Instance) DNS() dnstypes.Client               { return s.dns }
 func (s *Instance) Router() *router.Router             { return s.router }
+func (s *Instance) InboundManager() *inbound.Manager   { return s.inbound }
 func (s *Instance) OutboundManager() *outbound.Manager { return s.outbound }
+func (s *Instance) Policy() *policy.Instance           { return s.policy }
+func (s *Instance) Stats() *stats.Instance             { return s.stats }
+func (s *Instance) Observatory() observatory.Observatory {
+	return s.observer
+}
 func (s *Instance) Logger() *log.Instance              { return s.logger }
+func (s *Instance) ListComponents() []common.Runnable  { return slices.Clone(s.components) }
+
+// NewAPIServer is registered by app/api to construct the management API server.
+var NewAPIServer func(ctx context.Context, cfg *apiconfig.Config, instance *Instance) (common.Runnable, error)
 
 func (s *Instance) proxyDependencies() proxy.Dependencies {
 	var dispatch routing.Dispatcher
@@ -80,11 +93,19 @@ func (s *Instance) proxyDependencies() proxy.Dependencies {
 	}
 }
 
-func AddInboundHandler(server *Instance, config *InboundHandlerConfig) error {
-	if server.dispatcher == nil {
-		return errors.New("inbound handler requires a dispatcher")
+func (s *Instance) NewInboundHandler(config *InboundHandlerConfig) (*inbound.AlwaysOnInboundHandler, error) {
+	if s.dispatcher == nil {
+		return nil, errors.New("inbound handler requires a dispatcher")
 	}
-	handler, err := inbound.NewHandler(server.ctx, config, server.proxyDependencies(), NewInboundProxy)
+	return inbound.NewHandler(s.ctx, config, s.proxyDependencies(), NewInboundProxy)
+}
+
+func (s *Instance) NewOutboundHandler(config *OutboundHandlerConfig) (appoutbound.Handler, error) {
+	return outbound.NewHandler(s.ctx, config, s.proxyDependencies(), NewOutboundProxy)
+}
+
+func AddInboundHandler(server *Instance, config *InboundHandlerConfig) error {
+	handler, err := server.NewInboundHandler(config)
 	if err != nil {
 		return err
 	}
@@ -92,7 +113,7 @@ func AddInboundHandler(server *Instance, config *InboundHandlerConfig) error {
 }
 
 func AddOutboundHandler(server *Instance, config *OutboundHandlerConfig) error {
-	handler, err := outbound.NewHandler(server.ctx, config, server.proxyDependencies(), NewOutboundProxy)
+	handler, err := server.NewOutboundHandler(config)
 	if err != nil {
 		return err
 	}
@@ -116,6 +137,7 @@ type appConfig struct {
 	preferBurst bool
 	geodata     *geodata.Config
 	metrics     *metrics.Config
+	api         *apiconfig.Config
 }
 
 func decodeApps(config *Config) (appConfig, error) {
@@ -162,6 +184,8 @@ func decodeApps(config *Config) (appConfig, error) {
 			apps.geodata = cfg
 		case *metrics.Config:
 			apps.metrics = cfg
+		case *apiconfig.Config:
+			apps.api = cfg
 		default:
 			return apps, errors.New("unsupported app configuration: ", typ)
 		}
@@ -303,6 +327,16 @@ func (s *Instance) initInstanceWithConfig(apps appConfig, config *Config) error 
 	if apps.metrics != nil {
 		handler := metrics.NewMetricsHandler(apps.metrics, s.outbound, s.stats, s.observer)
 		s.components = append(s.components, handler)
+	}
+	if apps.api != nil {
+		if NewAPIServer == nil {
+			return errors.New("API server package is not registered")
+		}
+		server, err := NewAPIServer(ctx, apps.api, s)
+		if err != nil {
+			return err
+		}
+		s.components = append(s.components, server)
 	}
 	s.components = append(s.components, observers...)
 	if apps.geodata != nil {

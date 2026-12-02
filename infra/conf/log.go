@@ -55,8 +55,7 @@ func (v *LogConfig) Build() *log.Config {
 	case "error":
 		config.ErrorLogLevel = clog.Severity_Error
 	case "none":
-		config.ErrorLogType = log.LogType_None
-		config.AccessLogType = log.LogType_None
+		config.Disabled = true
 	default:
 		config.ErrorLogLevel = clog.Severity_Warning
 	}

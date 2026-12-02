@@ -8,7 +8,6 @@ import (
 	"math/big"
 
 	"github.com/xtls/xray-core/app/outbound"
-	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
@@ -23,28 +22,6 @@ import (
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
-func getStatCounter(policyManager *policy.Instance, statsManager *stats.Instance, tag string) (stats.Counter, stats.Counter) {
-	var uplinkCounter stats.Counter
-	var downlinkCounter stats.Counter
-
-	if len(tag) > 0 && policyManager.ForSystem().Stats.OutboundUplink {
-		name := "outbound>>>" + tag + ">>>traffic>>>uplink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
-		if c != nil {
-			uplinkCounter = c
-		}
-	}
-	if len(tag) > 0 && policyManager.ForSystem().Stats.OutboundDownlink {
-		name := "outbound>>>" + tag + ">>>traffic>>>downlink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
-		if c != nil {
-			downlinkCounter = c
-		}
-	}
-
-	return uplinkCounter, downlinkCounter
-}
-
 // Handler implements outbound.Handler.
 type Handler struct {
 	tag             string
@@ -52,8 +29,7 @@ type Handler struct {
 	streamSettings  *internet.MemoryStreamConfig
 	proxyConfig     interface{}
 	proxy           proxy.Outbound
-	uplinkCounter   stats.Counter
-	downlinkCounter stats.Counter
+	trafficCounters func() (stats.Counter, stats.Counter)
 }
 
 // CreateProxy builds an outbound proxy and returns the proxy config.
@@ -61,11 +37,9 @@ type CreateProxy func(context.Context, interface{}, proxy.Dependencies) (proxy.O
 
 // NewHandler creates a new Handler based on the given configuration.
 func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, deps proxy.Dependencies, create CreateProxy) (outbound.Handler, error) {
-	uplinkCounter, downlinkCounter := getStatCounter(deps.Policy, deps.Stats, config.Tag)
 	h := &Handler{
 		tag:             config.Tag,
-		uplinkCounter:   uplinkCounter,
-		downlinkCounter: downlinkCounter,
+		trafficCounters: proxyman.TrafficCounters(deps.Policy, deps.Stats, "outbound", config.Tag),
 	}
 
 	if config.SenderSettings != nil {
@@ -214,11 +188,15 @@ func (h *Handler) SetOutboundGateway(ctx context.Context, ob *session.Outbound) 
 }
 
 func (h *Handler) getStatCouterConnection(conn stat.Connection) stat.Connection {
-	if h.uplinkCounter != nil || h.downlinkCounter != nil {
+	if h.trafficCounters == nil {
+		return conn
+	}
+	uplink, downlink := h.trafficCounters()
+	if uplink != nil || downlink != nil {
 		return &stat.CounterConnection{
 			Connection:   conn,
-			ReadCounter:  h.downlinkCounter,
-			WriteCounter: h.uplinkCounter,
+			ReadCounter:  downlink,
+			WriteCounter: uplink,
 		}
 	}
 	return conn

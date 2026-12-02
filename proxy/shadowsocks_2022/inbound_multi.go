@@ -25,7 +25,7 @@ import (
 )
 
 type MultiUserInbound struct {
-	sync.Mutex
+	sync.RWMutex
 	networks      []net.Network
 	method        *CipherMethod
 	masterPSK     []byte
@@ -102,7 +102,7 @@ func (i *MultiUserInbound) AddUser(ctx context.Context, u *protocol.MemoryUser) 
 	if u.Email != "" {
 		emailKey = strings.ToLower(u.Email)
 		if _, exists := i.usersByEmail.Load(emailKey); exists {
-			return errors.New("user ", u.Email, " already exists")
+			return protocol.ErrUserExists
 		}
 	}
 
@@ -118,6 +118,9 @@ func (i *MultiUserInbound) AddUser(ctx context.Context, u *protocol.MemoryUser) 
 	memAcc.Ctx, memAcc.Cancel = context.WithCancel(context.Background())
 
 	pskHash := DeriveUserPSKHash(memAcc.Key)
+	if _, exists := i.usersByHash.Load(pskHash); exists {
+		return protocol.ErrUserExists
+	}
 	i.usersByHash.Store(pskHash, u)
 	if emailKey != "" {
 		i.usersByEmail.Store(emailKey, u)
@@ -125,6 +128,38 @@ func (i *MultiUserInbound) AddUser(ctx context.Context, u *protocol.MemoryUser) 
 	i.userCount.Add(1)
 
 	return nil
+}
+
+func (i *MultiUserInbound) ReplaceUser(ctx context.Context, email string, next *protocol.MemoryUser) error {
+	account, ok := next.Account.(*MemoryAccount)
+	if !ok || len(account.Key) != i.method.KeySaltLength {
+		return ErrBadKey
+	}
+	i.Lock()
+	defer i.Unlock()
+
+	key := strings.ToLower(email)
+	previous, found := i.usersByEmail.Load(key)
+	if !found {
+		return protocol.ErrUserNotFound
+	}
+	oldHash := DeriveUserPSKHash(previous.Account.(*MemoryAccount).Key)
+	newHash := DeriveUserPSKHash(account.Key)
+	if oldHash != newHash {
+		if _, found := i.usersByHash.Load(newHash); found {
+			return protocol.ErrUserExists
+		}
+		i.usersByHash.Delete(oldHash)
+	}
+	i.usersByHash.Store(newHash, next)
+	i.usersByEmail.Store(key, next)
+	return nil
+}
+
+func (i *MultiUserInbound) lookupUser(key [AESBlockSize]byte) (*protocol.MemoryUser, bool) {
+	i.RLock()
+	defer i.RUnlock()
+	return i.usersByHash.Load(key)
 }
 
 // RemoveUser implements proxy.UserManager.RemoveUser()
@@ -220,7 +255,7 @@ func (i *MultiUserInbound) processTCP(ctx context.Context, conn net.Conn, dispat
 	}
 
 	// Lookup user
-	user, ok := i.usersByHash.Load(decryptedHash)
+	user, ok := i.lookupUser(decryptedHash)
 	if !ok {
 		ResetTCPConn(conn)
 		return ErrInvalidRequest
@@ -280,7 +315,7 @@ func (i *MultiUserInbound) processUDP(ctx context.Context, conn stat.Connection,
 
 		for _, b := range mb {
 			sessionItem, decoded, user, err := i.udpCodec.DecodePacket(b.Bytes(), func(hash [AESBlockSize]byte) (*protocol.MemoryUser, []byte, bool) {
-				u, ok := i.usersByHash.Load(hash)
+				u, ok := i.lookupUser(hash)
 				if !ok {
 					return nil, nil, false
 				}

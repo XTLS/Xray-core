@@ -27,3 +27,9 @@ type Manager interface {
 	AddHandler(context.Context, Handler) error
 	RemoveHandler(context.Context, string) error
 }
+
+// IsVirtual reports whether a handler represents an internal endpoint.
+func IsVirtual(handler Handler) bool {
+	virtual, ok := handler.(interface{ IsVirtual() bool })
+	return ok && virtual.IsVirtual()
+}
