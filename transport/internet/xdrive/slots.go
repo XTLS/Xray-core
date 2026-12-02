@@ -27,7 +27,7 @@ const (
 	slotHeaderLen = len(slotMagic) + 8 + 1 + 4 + 4
 	// slotInlineLimit is how large a segment is at most to go in the description
 	// of its slot, which takes one request less than a body
-	slotInlineLimit = 14 << 10
+	slotInlineLimit = 18 << 10
 	// inlineRampSegments segments of one size in a row double it, from
 	// slotInlineLimit up to segmentBytes
 	inlineRampSegments = 8
