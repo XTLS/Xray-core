@@ -369,10 +369,12 @@ func (d *closingDispatcher) DispatchLink(_ context.Context, _ net.Destination, l
 func TestServerKeepsConnectionOpenWhenWriterCloses(t *testing.T) {
 	conn := &stackConn{}
 	dispatcher := &closingDispatcher{conn: conn}
+	userCtx, userCancel := context.WithCancel(context.Background())
+	defer userCancel()
 	s := &Server{
 		ctx:        context.Background(),
 		dispatcher: dispatcher,
-		tunnels:    map[netip.Addr]*serverTunnel{netip.MustParseAddr("10.13.0.2"): newServerTunnel(nil, &protocol.MemoryUser{})},
+		tunnels:    map[netip.Addr]*serverTunnel{netip.MustParseAddr("10.13.0.2"): newServerTunnel(nil, &protocol.MemoryUser{Account: &MemoryAccount{Ctx: userCtx, Cancel: userCancel}})},
 	}
 	s.HandleConnection(conn, net.TCPDestination(net.ParseAddress("192.0.2.1"), 443))
 
