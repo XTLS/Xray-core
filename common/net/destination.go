@@ -145,6 +145,13 @@ func (d Destination) IsValid() bool {
 	return d.Network != Network_Unknown
 }
 
+// Endpoint identifies a network connection by its network, address, and port.
+type Endpoint struct {
+	Network Network     `json:"network,omitempty"`
+	Address *IPOrDomain `json:"address,omitempty"`
+	Port    uint32      `json:"port,omitempty"`
+}
+
 // AsDestination converts current Endpoint into Destination.
 func (p *Endpoint) AsDestination() Destination {
 	return Destination{

@@ -241,3 +241,82 @@ func paddingScheduleFromConfig(paddings []*Padding) ([]paddingTurn, error) {
 	}
 	return schedule, nil
 }
+
+type Profile struct {
+	// Resolve the UUID from https://api.mojang.com/users/profiles/minecraft/{username}.
+	Username string `json:"username,omitempty"`
+	Uuid     []byte `json:"uuid,omitempty"`
+	// Copy the signed textures property returned by
+	// https://sessionserver.mojang.com/session/minecraft/profile/{uuid}?unsigned=false.
+	TexturesValue     string `json:"texturesValue,omitempty"`
+	TexturesSignature string `json:"texturesSignature,omitempty"`
+}
+
+type Yggdrasil struct {
+	// API root of a third-party Yggdrasil API server, for example
+	// https://skin.example.com/api/yggdrasil. The client logs in to this API
+	// and joins the session with the server's actual public key, while the
+	// server verifies players through
+	// sessionserver/session/minecraft/hasJoined. The API's
+	// signaturePublickey is used to verify the signed textures property.
+	Api string `json:"api,omitempty"`
+	// Account used by the client to authenticate with the API. Usually an
+	// email address, depending on the API implementation.
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+	// Optional player name. Required when the account owns several players.
+	Player string `json:"player,omitempty"`
+}
+
+type Config struct {
+	// Legacy mode only: seeds the derived RSA key pair and is the pre-shared
+	// password checked during login. Ignored in Yggdrasil mode, where the RSA
+	// key pair is generated randomly and players are authenticated through the
+	// Yggdrasil API.
+	Password      string     `json:"password,omitempty"`
+	RsaPrivateKey []byte     `json:"rsaPrivateKey,omitempty"`
+	RsaPublicKey  []byte     `json:"rsaPublicKey,omitempty"`
+	Hostname      string     `json:"hostname,omitempty"`
+	Profiles      []*Profile `json:"profiles,omitempty"`
+	// Padding turns. Empty uses the built-in preset, unless NoPadding is set.
+	// A configured list is the complete schedule and replaces the preset
+	// entirely: the preset's Play-state join tail runs only with the preset.
+	Paddings []*Padding `json:"paddings,omitempty"`
+	// Optional third-party Yggdrasil login.
+	Yggdrasil *Yggdrasil `json:"yggdrasil,omitempty"`
+	// Disables startup padding. The configuration sets this for an explicit
+	// empty "paddings" array.
+	NoPadding bool `json:"noPadding,omitempty"`
+	// Custom payload channel that carries the tunnel byte stream, and the one
+	// that carries startup padding. Both ends must use the same pair; empty
+	// keeps the built-in default. Both are namespace:path resource locations,
+	// so vanilla's "minecraft" namespace is rejected: those ids belong to the
+	// game, and reusing one would collide with a vanilla payload.
+	DataChannel    string `json:"dataChannel,omitempty"`
+	PaddingChannel string `json:"paddingChannel,omitempty"`
+	// Minecraft release the client advertises in its handshake, as a network
+	// protocol number (for example 777 for 26.3). Zero probes the peer: the
+	// client asks for its status and advertises the protocol the peer reports,
+	// falling back to the newest version the mask knows when the peer does not
+	// answer (the probe result is cached per destination). Set it to skip the
+	// probe or to pin a version; the server always follows the version the
+	// client names.
+	ProtocolVersion uint32 `json:"protocolVersion,omitempty"`
+}
+
+type Padding struct {
+	LengthMin int64 `json:"lengthMin,omitempty"`
+	LengthMax int64 `json:"lengthMax,omitempty"`
+	// 1 = client to server, 2 = server to client
+	Direction int32 `json:"direction,omitempty"`
+	// Millisecond pause that leads into this turn: it sits between the previous
+	// padding turn (or Login Acknowledged, for the first turn) and this turn's
+	// bytes, so a captured gap is written on the turn that follows it. The side
+	// that sends the turn waits for a uniformly selected value in
+	// [delay_min, delay_max]; the peer spends exactly delay_min at the same
+	// place, so only the sending side jitters: use delay_min == delay_max to
+	// reproduce a captured gap. Nothing pauses after the last turn. Zero means
+	// no pause.
+	DelayMin int64 `json:"delayMin,omitempty"`
+	DelayMax int64 `json:"delayMax,omitempty"`
+}

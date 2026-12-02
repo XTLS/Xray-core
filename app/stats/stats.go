@@ -14,7 +14,7 @@ type Manager struct {
 	access     sync.RWMutex
 	counters   map[string]*Counter
 	onlineMaps map[string]*OnlineMap
-	channels   map[string]*Channel
+	channels   map[string]stats.Channel
 	running    bool
 }
 
@@ -23,7 +23,7 @@ func NewManager(ctx context.Context, config *Config) (*Manager, error) {
 	m := &Manager{
 		counters:   make(map[string]*Counter),
 		onlineMaps: make(map[string]*OnlineMap),
-		channels:   make(map[string]*Channel),
+		channels:   make(map[string]stats.Channel),
 	}
 
 	return m, nil
@@ -160,6 +160,13 @@ func (m *Manager) VisitOnlineMaps(visitor func(string, stats.OnlineMap) bool) {
 	}
 }
 
+func newManagedChannel(name string) stats.Channel {
+	if name == RoutingChannelName {
+		return new(routingChannel)
+	}
+	return NewChannel(&ChannelConfig{BufferSize: 64, Blocking: false})
+}
+
 // RegisterChannel implements stats.Manager.
 func (m *Manager) RegisterChannel(name string) (stats.Channel, error) {
 	m.access.Lock()
@@ -169,7 +176,7 @@ func (m *Manager) RegisterChannel(name string) (stats.Channel, error) {
 		return nil, errors.New("Channel ", name, " already registered.")
 	}
 	errors.LogDebug(context.Background(), "create new channel ", name)
-	c := NewChannel(&ChannelConfig{BufferSize: 64, Blocking: false})
+	c := newManagedChannel(name)
 	m.channels[name] = c
 	if m.running {
 		return c, c.Start()
@@ -186,7 +193,7 @@ func (m *Manager) GetOrRegisterChannel(name string) (stats.Channel, error) {
 		return c, nil
 	}
 	errors.LogDebug(context.Background(), "create new channel ", name)
-	c := NewChannel(&ChannelConfig{BufferSize: 64, Blocking: false})
+	c := newManagedChannel(name)
 	if m.running {
 		// Start before publishing so no goroutine can observe an unstarted channel.
 		if err := c.Start(); err != nil {

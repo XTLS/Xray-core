@@ -13,7 +13,6 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
 	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy/freedom"
 	"github.com/xtls/xray-core/proxy/masque"
@@ -21,7 +20,6 @@ import (
 	"github.com/xtls/xray-core/proxy/vless/inbound"
 	"github.com/xtls/xray-core/proxy/vless/outbound"
 	"github.com/xtls/xray-core/transport/internet"
-	"google.golang.org/protobuf/proto"
 )
 
 var (
@@ -195,8 +193,8 @@ func (c *InboundDetourConfig) Build() (*core.InboundHandlerConfig, error) {
 
 	return &core.InboundHandlerConfig{
 		Tag:              c.Tag,
-		ReceiverSettings: serial.ToTypedMessage(receiverSettings),
-		ProxySettings:    serial.ToTypedMessage(ts),
+		ReceiverSettings: receiverSettings,
+		ProxySettings:    ts,
 	}, nil
 }
 
@@ -247,17 +245,13 @@ func validateOutboundTransportSecurity(rawConfig interface{}, senderSettings *pr
 }
 
 // validateXDrive allows only encrypted VLESS on xdrive, with native multiplex on every client connection.
-func validateXDrive(ts proto.Message, ss *internet.StreamConfig, pl *net.PortList) error {
+func validateXDrive(ts interface{}, ss *internet.StreamConfig, pl *net.PortList) error {
 	if ss == nil || ss.ProtocolName != "xdrive" {
 		return nil
 	}
 	switch c := ts.(type) {
 	case *outbound.Config:
-		a, err := c.Vnext.User.Account.GetInstance()
-		if err != nil {
-			return err
-		}
-		account := a.(*vless.Account)
+		account := c.Vnext.User.Account.(*vless.Account)
 		if account.Flow != "" {
 			return errors.New(`the xdrive transport doesn't support VLESS "flow"`)
 		}
@@ -281,11 +275,7 @@ func validateXDrive(ts proto.Message, ss *internet.StreamConfig, pl *net.PortLis
 			return errors.New(`the xdrive transport needs VLESS "decryption", run "xray vlessenc" to get one`)
 		}
 		for _, user := range c.Users {
-			a, err := user.Account.GetInstance()
-			if err != nil {
-				return err
-			}
-			if a.(*vless.Account).Flow != "" {
+			if user.Account.(*vless.Account).Flow != "" {
 				return errors.New(`the xdrive transport doesn't support VLESS "flow"`)
 			}
 		}
@@ -424,9 +414,9 @@ func (c *OutboundDetourConfig) Build() (*core.OutboundHandlerConfig, error) {
 	}
 
 	return &core.OutboundHandlerConfig{
-		SenderSettings: serial.ToTypedMessage(senderSettings),
+		SenderSettings: senderSettings,
 		Tag:            c.Tag,
-		ProxySettings:  serial.ToTypedMessage(ts),
+		ProxySettings:  ts,
 	}, nil
 }
 
@@ -598,50 +588,40 @@ func (c *Config) Build() (*core.Config, error) {
 	}
 
 	config := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
+		App: []interface{}{
+			&dispatcher.Config{},
+			&proxyman.OutboundConfig{},
 		},
 	}
 
-	if c.API != nil {
-		apiConf, err := c.API.Build()
-		if err != nil {
-			return nil, errors.New("failed to build API configuration").Base(err)
-		}
-		config.App = append(config.App, serial.ToTypedMessage(apiConf))
-	}
 	if c.Metrics != nil {
 		metricsConf, err := c.Metrics.Build()
 		if err != nil {
 			return nil, errors.New("failed to build metrics configuration").Base(err)
 		}
-		config.App = append(config.App, serial.ToTypedMessage(metricsConf))
+		config.App = append(config.App, metricsConf)
 	}
 	if c.Stats != nil {
 		statsConf, err := c.Stats.Build()
 		if err != nil {
 			return nil, errors.New("failed to build stats configuration").Base(err)
 		}
-		config.App = append(config.App, serial.ToTypedMessage(statsConf))
+		config.App = append(config.App, statsConf)
 	}
 
-	var logConfMsg *serial.TypedMessage
+	logConfig := DefaultLogConfig()
 	if c.LogConfig != nil {
-		logConfMsg = serial.ToTypedMessage(c.LogConfig.Build())
-	} else {
-		logConfMsg = serial.ToTypedMessage(DefaultLogConfig())
+		logConfig = c.LogConfig.Build()
 	}
-	// let logger module be the first App to start,
-	// so that other modules could print log during initiating
-	config.App = append([]*serial.TypedMessage{logConfMsg}, config.App...)
+	// Start the logger first so other features can log during startup.
+	config.App = append([]interface{}{logConfig}, config.App...)
 
 	if c.RouterConfig != nil {
 		routerConfig, err := c.RouterConfig.Build()
 		if err != nil {
 			return nil, errors.New("failed to build routing configuration").Base(err)
 		}
-		config.App = append(config.App, serial.ToTypedMessage(routerConfig))
+		config.App = append(config.App, routerConfig)
 	}
 
 	if c.DNSConfig != nil {
@@ -649,7 +629,7 @@ func (c *Config) Build() (*core.Config, error) {
 		if err != nil {
 			return nil, errors.New("failed to build DNS configuration").Base(err)
 		}
-		config.App = append(config.App, serial.ToTypedMessage(dnsApp))
+		config.App = append(config.App, dnsApp)
 	}
 
 	if c.Policy != nil {
@@ -657,7 +637,7 @@ func (c *Config) Build() (*core.Config, error) {
 		if err != nil {
 			return nil, errors.New("failed to build policy configuration").Base(err)
 		}
-		config.App = append(config.App, serial.ToTypedMessage(pc))
+		config.App = append(config.App, pc)
 	}
 
 	if c.Reverse != nil {
@@ -669,7 +649,7 @@ func (c *Config) Build() (*core.Config, error) {
 		if err != nil {
 			return nil, errors.New("failed to build fake DNS configuration").Base(err)
 		}
-		config.App = append([]*serial.TypedMessage{serial.ToTypedMessage(r)}, config.App...)
+		config.App = append([]interface{}{r}, config.App...)
 	}
 
 	if c.Observatory != nil {
@@ -677,7 +657,7 @@ func (c *Config) Build() (*core.Config, error) {
 		if err != nil {
 			return nil, errors.New("failed to build observatory configuration").Base(err)
 		}
-		config.App = append(config.App, serial.ToTypedMessage(r))
+		config.App = append(config.App, r)
 	}
 
 	if c.BurstObservatory != nil {
@@ -685,7 +665,7 @@ func (c *Config) Build() (*core.Config, error) {
 		if err != nil {
 			return nil, errors.New("failed to build burst observatory configuration").Base(err)
 		}
-		config.App = append(config.App, serial.ToTypedMessage(r))
+		config.App = append(config.App, r)
 	}
 
 	if c.Version != nil {
@@ -693,7 +673,7 @@ func (c *Config) Build() (*core.Config, error) {
 		if err != nil {
 			return nil, errors.New("failed to build version configuration").Base(err)
 		}
-		config.App = append(config.App, serial.ToTypedMessage(r))
+		config.App = append(config.App, r)
 	}
 
 	if c.Geodata != nil {
@@ -701,11 +681,11 @@ func (c *Config) Build() (*core.Config, error) {
 		if err != nil {
 			return nil, errors.New("failed to build geodata configuration").Base(err)
 		}
-		config.App = append(config.App, serial.ToTypedMessage(r))
+		config.App = append(config.App, r)
 	}
 
 	// Initialize the inbound module last to ensure inbound connections are handled correctly.
-	config.App = append(config.App, serial.ToTypedMessage(&proxyman.InboundConfig{}))
+	config.App = append(config.App, &proxyman.InboundConfig{})
 
 	var inbounds []InboundDetourConfig
 
@@ -737,6 +717,14 @@ func (c *Config) Build() (*core.Config, error) {
 			return nil, errors.New("failed to build outbound config with tag ", rawOutboundConfig.Tag).Base(err)
 		}
 		config.Outbound = append(config.Outbound, oc)
+	}
+
+	if c.API != nil {
+		apiConfig, err := c.API.Build()
+		if err != nil {
+			return nil, errors.New("failed to build API configuration").Base(err)
+		}
+		config.App = append(config.App, apiConfig)
 	}
 
 	return config, nil

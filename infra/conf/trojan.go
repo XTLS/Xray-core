@@ -11,10 +11,8 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/proxy/trojan"
-	"google.golang.org/protobuf/proto"
 )
 
 // TrojanClientConfig is configuration of trojan servers
@@ -27,7 +25,7 @@ type TrojanClientConfig struct {
 }
 
 // Build implements Buildable
-func (c *TrojanClientConfig) Build() (proto.Message, error) {
+func (c *TrojanClientConfig) Build() (interface{}, error) {
 	errors.PrintNonRemovalDeprecatedFeatureWarning("Trojan (with no Flow, etc.)", "VLESS with Flow & Seed")
 
 	config := &trojan.ClientConfig{}
@@ -48,9 +46,9 @@ func (c *TrojanClientConfig) Build() (proto.Message, error) {
 		User: &protocol.User{
 			Level: uint32(c.Level),
 			Email: c.Email,
-			Account: serial.ToTypedMessage(&trojan.Account{
+			Account: &trojan.Account{
 				Password: c.Password,
-			}),
+			},
 		},
 	}
 
@@ -74,6 +72,10 @@ type TrojanUserConfig struct {
 	Email    string `json:"email"`
 }
 
+func (u *TrojanUserConfig) build() *protocol.User {
+	return &protocol.User{Level: uint32(u.Level), Email: u.Email, Account: &trojan.Account{Password: u.Password}}
+}
+
 // TrojanServerConfig is Inbound configuration
 type TrojanServerConfig struct {
 	Users     []*TrojanUserConfig      `json:"users"`
@@ -82,7 +84,7 @@ type TrojanServerConfig struct {
 }
 
 // Build implements Buildable
-func (c *TrojanServerConfig) Build() (proto.Message, error) {
+func (c *TrojanServerConfig) Build() (interface{}, error) {
 	errors.PrintNonRemovalDeprecatedFeatureWarning("Trojan (with no Flow, etc.)", "VLESS with Flow & Seed")
 
 	if c.Clients != nil {
@@ -95,14 +97,11 @@ func (c *TrojanServerConfig) Build() (proto.Message, error) {
 
 	processClient := func(idx int) error {
 		rawUser := c.Users[idx]
-
-		config.Users[idx] = &protocol.User{
-			Level: uint32(rawUser.Level),
-			Email: rawUser.Email,
-			Account: serial.ToTypedMessage(&trojan.Account{
-				Password: rawUser.Password,
-			}),
+		if rawUser == nil {
+			return errors.New("null user configuration")
 		}
+
+		config.Users[idx] = rawUser.build()
 		return nil
 	}
 	if err := task.ParallelForN(len(c.Users), processClient); err != nil {

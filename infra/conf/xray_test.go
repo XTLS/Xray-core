@@ -3,10 +3,12 @@ package conf_test
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/log"
 	"github.com/xtls/xray-core/app/proxyman"
@@ -15,7 +17,6 @@ import (
 	clog "github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	core "github.com/xtls/xray-core/core"
 	. "github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/proxy/vless"
@@ -24,12 +25,11 @@ import (
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/tls"
 	"github.com/xtls/xray-core/transport/internet/websocket"
-	"google.golang.org/protobuf/proto"
 )
 
 func TestXrayConfig(t *testing.T) {
-	createParser := func() func(string) (proto.Message, error) {
-		return func(s string) (proto.Message, error) {
+	createParser := func() func(string) (interface{}, error) {
+		return func(s string) (interface{}, error) {
 			config := new(Config)
 			if err := json.Unmarshal([]byte(s), config); err != nil {
 				return nil, err
@@ -82,17 +82,17 @@ func TestXrayConfig(t *testing.T) {
 			}`,
 			Parser: createParser(),
 			Output: &core.Config{
-				App: []*serial.TypedMessage{
-					serial.ToTypedMessage(&log.Config{
+				App: []interface{}{
+					&log.Config{
 						ErrorLogType:  log.LogType_File,
 						ErrorLogPath:  "/var/log/xray/error.log",
 						ErrorLogLevel: clog.Severity_Error,
 						AccessLogType: log.LogType_File,
 						AccessLogPath: "/var/log/xray/access.log",
-					}),
-					serial.ToTypedMessage(&dispatcher.Config{}),
-					serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-					serial.ToTypedMessage(&router.Config{
+					},
+					&dispatcher.Config{},
+					&proxyman.OutboundConfig{},
+					&router.Config{
 						DomainStrategy: router.Config_AsIs,
 						Rule: []*router.RoutingRule{
 							{
@@ -110,12 +110,12 @@ func TestXrayConfig(t *testing.T) {
 								},
 							},
 						},
-					}),
-					serial.ToTypedMessage(&proxyman.InboundConfig{}),
+					},
+					&proxyman.InboundConfig{},
 				},
 				Inbound: []*core.InboundHandlerConfig{
 					{
-						ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+						ReceiverSettings: &proxyman.ReceiverConfig{
 							PortList: &net.PortList{Range: []*net.PortRange{{
 								From: 443,
 								To:   500,
@@ -125,32 +125,32 @@ func TestXrayConfig(t *testing.T) {
 								TransportSettings: []*internet.TransportConfig{
 									{
 										ProtocolName: "websocket",
-										Settings: serial.ToTypedMessage(&websocket.Config{
+										Settings: &websocket.Config{
 											Host: "example.domain",
-										}),
+										},
 									},
 								},
-								SecurityType: "xray.transport.internet.tls.Config",
-								SecuritySettings: []*serial.TypedMessage{
-									serial.ToTypedMessage(&tls.Config{
+								SecurityType: "tls",
+								SecuritySettings: []interface{}{
+									&tls.Config{
 										NextProtocol: []string{"h2"},
-									}),
+									},
 								},
 							},
-						}),
-						ProxySettings: serial.ToTypedMessage(&inbound.Config{
+						},
+						ProxySettings: &inbound.Config{
 							User: []*protocol.User{
 								{
 									Level: 0,
-									Account: serial.ToTypedMessage(&vmess.Account{
+									Account: &vmess.Account{
 										Id: "0cdf8a45-303d-4fed-9780-29aa7f54175e",
 										SecuritySettings: &protocol.SecurityConfig{
 											Type: protocol.SecurityType_AES128_GCM,
 										},
-									}),
+									},
 								},
 							},
-						}),
+						},
 					},
 				},
 			},
@@ -247,7 +247,7 @@ func TestMultiplexConfig_Build(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := config.Build()
-			if (err != nil) != tc.bad || !proto.Equal(got, tc.want) {
+			if (err != nil) != tc.bad || !cmp.Equal(got, tc.want, cmpopts.EquateEmpty()) {
 				t.Fatalf("Build() = %v, %v, want config %v, error %t", got, err, tc.want, tc.bad)
 			}
 		})
@@ -317,12 +317,9 @@ func TestOutboundMultiplexConfig(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				proxyConfig, err := built.ProxySettings.GetInstance()
-				if err != nil {
-					t.Fatal(err)
-				}
+				proxyConfig := built.ProxySettings
 				got := proxyConfig.(interface{ GetMultiplex() *vless.Multiplex }).GetMultiplex()
-				if !proto.Equal(got, tc.want) {
+				if !cmp.Equal(got, tc.want, cmpopts.EquateEmpty()) {
 					t.Errorf("multiplex = %v, want %v", got, tc.want)
 				}
 			})
@@ -347,7 +344,6 @@ func TestConfig_Override(t *testing.T) {
 				RouterConfig: &RouterConfig{},
 				DNSConfig:    &DNSConfig{},
 				Policy:       &PolicyConfig{},
-				API:          &APIConfig{},
 				Stats:        &StatsConfig{},
 				Reverse:      &legacyReverse,
 			},
@@ -357,7 +353,6 @@ func TestConfig_Override(t *testing.T) {
 				RouterConfig: &RouterConfig{},
 				DNSConfig:    &DNSConfig{},
 				Policy:       &PolicyConfig{},
-				API:          &APIConfig{},
 				Stats:        &StatsConfig{},
 				Reverse:      &legacyReverse,
 			},
@@ -416,6 +411,42 @@ func TestConfig_Override(t *testing.T) {
 			tt.orig.Override(tt.over, tt.fn)
 			if r := cmp.Diff(tt.orig, tt.want); r != "" {
 				t.Error(r)
+			}
+		})
+	}
+}
+
+func TestAPIConfig(t *testing.T) {
+	unixListen, err := json.Marshal("unix:" + filepath.Join(t.TempDir(), "api.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, config string
+		valid        bool
+	}{
+		{"tag", `{"tag":"control"}`, true},
+		{"TCP", `{"listen":"127.0.0.1:10085","token":"secret"}`, true},
+		{"Unix", `{"listen":` + string(unixListen) + `,"tag":"api"}`, true},
+		{"empty", `{}`, false},
+		{"relative Unix path", `{"listen":"unix:api.sock"}`, false},
+		{"missing TCP port", `{"listen":"127.0.0.1"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var config Config
+			if err := json.Unmarshal([]byte(`{"api":`+tc.config+`}`), &config); err != nil {
+				t.Fatal(err)
+			}
+			built, err := config.Build()
+			if (err == nil) != tc.valid {
+				t.Fatalf("Build error = %v, valid = %t", err, tc.valid)
+			}
+			if tc.valid {
+				want, _ := config.API.Build()
+				if diff := cmp.Diff(want, built.App[len(built.App)-1]); diff != "" {
+					t.Fatalf("API config mismatch (-want +got):\n%s", diff)
+				}
 			}
 		})
 	}

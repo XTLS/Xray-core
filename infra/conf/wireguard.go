@@ -8,10 +8,8 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/proxy/wireguard"
-	"google.golang.org/protobuf/proto"
 )
 
 type WireGuardPeerConfig struct {
@@ -26,6 +24,9 @@ type WireGuardPeerConfig struct {
 }
 
 func (c *WireGuardPeerConfig) Build() (*wireguard.PeerConfig, error) {
+	if c == nil {
+		return nil, errors.New("null peer configuration")
+	}
 	var err error
 	config := new(wireguard.PeerConfig)
 
@@ -56,6 +57,17 @@ func (c *WireGuardPeerConfig) Build() (*wireguard.PeerConfig, error) {
 	return config, nil
 }
 
+func (p *WireGuardPeerConfig) buildUser() (*protocol.User, error) {
+	if p == nil {
+		return nil, errors.New("null user configuration")
+	}
+	peer, err := p.Build()
+	if err != nil {
+		return nil, err
+	}
+	return &protocol.User{Email: p.Email, Level: p.Level, Account: peer}, nil
+}
+
 type WireGuardConfig struct {
 	IsClient bool `json:""`
 
@@ -68,7 +80,7 @@ type WireGuardConfig struct {
 	DNS         []string               `json:"remoteDNS"`
 }
 
-func (c *WireGuardConfig) Build() (proto.Message, error) {
+func (c *WireGuardConfig) Build() (interface{}, error) {
 	config := new(wireguard.DeviceConfig)
 
 	var err error
@@ -96,17 +108,9 @@ func (c *WireGuardConfig) Build() (proto.Message, error) {
 	} else {
 		config.Users = make([]*protocol.User, len(c.Peers))
 		processUser := func(idx int) error {
-			p := c.Peers[idx]
-			m, err := p.Build()
-			if err != nil {
-				return err
-			}
-			config.Users[idx] = &protocol.User{
-				Email:   p.Email,
-				Level:   p.Level,
-				Account: serial.ToTypedMessage(m),
-			}
-			return nil
+			user, err := c.Peers[idx].buildUser()
+			config.Users[idx] = user
+			return err
 		}
 		if err := task.ParallelForN(len(c.Peers), processUser); err != nil {
 			return nil, err

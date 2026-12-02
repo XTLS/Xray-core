@@ -1,8 +1,11 @@
 package realm
 
 import (
+	"strconv"
+
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
 func (c *Config) WrapPacketConnClient(conn net.PacketConn, dest *net.Destination, dialer *finalmask.Dialer) (net.PacketConn, error) {
@@ -11,4 +14,42 @@ func (c *Config) WrapPacketConnClient(conn net.PacketConn, dest *net.Destination
 
 func (c *Config) WrapPacketConnServer(conn net.PacketConn, addr net.Addr, lc *finalmask.ListenConfig) (net.PacketConn, error) {
 	return NewConnServer(c, conn)
+}
+
+type Family int32
+
+const (
+	Family_Dual Family = 0
+	Family_V4   Family = 1
+	Family_V6   Family = 2
+)
+
+func (x Family) String() string {
+	switch x {
+	case Family_Dual:
+		return "Dual"
+	case Family_V4:
+		return "V4"
+	case Family_V6:
+		return "V6"
+	}
+	return strconv.Itoa(int(x))
+}
+
+type PortMapping struct {
+	Enabled  bool  `json:"enabled,omitempty"`
+	Timeout  int64 `json:"timeout,omitempty"`
+	Lifetime int64 `json:"lifetime,omitempty"`
+}
+
+type Config struct {
+	Scheme      string       `json:"scheme,omitempty"`
+	Host        string       `json:"host,omitempty"`
+	Port        string       `json:"port,omitempty"`
+	Token       string       `json:"token,omitempty"`
+	ID          string       `json:"id,omitempty"`
+	StunServers []string     `json:"stunServers,omitempty"`
+	TlsConfig   *tls.Config  `json:"tlsConfig,omitempty"`
+	IPMode      string       `json:"ipMode,omitempty"`
+	PortMapping *PortMapping `json:"portMapping,omitempty"`
 }

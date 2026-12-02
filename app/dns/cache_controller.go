@@ -37,6 +37,7 @@ type CacheController struct {
 	pub           *pubsub.Service
 	cacheCleanup  *task.Periodic
 	highWatermark int
+	generation    uint64
 	requestGroup  singleflight.Group
 }
 
@@ -168,7 +169,7 @@ func (c *CacheController) writeAndShrink(expiredKeys []string) {
 		c.dirtyips = c.ips
 		c.ips = make(map[string]*record, int(float64(lenAfter)*1.1))
 		c.highWatermark = lenAfter
-		go c.migrate()
+		go c.migrate(c.generation, c.dirtyips)
 	}
 }
 
@@ -177,26 +178,17 @@ type migrationEntry struct {
 	value *record
 }
 
-func (c *CacheController) migrate() {
+func (c *CacheController) migrate(generation uint64, dirtyips map[string]*record) {
 	defer func() {
 		if r := recover(); r != nil {
 			errors.LogError(context.Background(), c.name, " panic during cache migration: ", r)
 			c.Lock()
-			c.dirtyips = nil
-			// c.ips = make(map[string]*record)
-			// c.highWatermark = 0
+			if c.generation == generation {
+				c.dirtyips = nil
+			}
 			c.Unlock()
 		}
 	}()
-
-	c.RLock()
-	dirtyips := c.dirtyips
-	c.RUnlock()
-
-	// double check to prevent upper call multiple cleanup tasks
-	if dirtyips == nil {
-		return
-	}
 
 	errors.LogDebug(context.Background(), c.name, " starting background cache migration for ", len(dirtyips), " items")
 
@@ -205,26 +197,31 @@ func (c *CacheController) migrate() {
 		batch = append(batch, migrationEntry{domain, recD})
 
 		if len(batch) >= migrationBatchSize {
-			c.flush(batch)
+			c.flush(generation, batch)
 			batch = batch[:0]
 			runtime.Gosched()
 		}
 	}
 	if len(batch) > 0 {
-		c.flush(batch)
+		c.flush(generation, batch)
 	}
 
 	c.Lock()
-	c.dirtyips = nil
+	if c.generation == generation {
+		c.dirtyips = nil
+	}
 	c.Unlock()
 
 	errors.LogDebug(context.Background(), c.name, " cache migration completed")
 }
 
-func (c *CacheController) flush(batch []migrationEntry) {
+func (c *CacheController) flush(generation uint64, batch []migrationEntry) {
 	c.Lock()
 	defer c.Unlock()
 
+	if c.generation != generation {
+		return
+	}
 	for _, dirty := range batch {
 		if cur := c.ips[dirty.key]; cur != nil {
 			merge := &record{}
@@ -340,4 +337,13 @@ func closeSubscribers(sub4 *pubsub.Subscriber, sub6 *pubsub.Subscriber) {
 	if sub6 != nil {
 		sub6.Close()
 	}
+}
+
+func (c *CacheController) Clear() {
+	c.Lock()
+	defer c.Unlock()
+	c.generation++
+	c.ips = make(map[string]*record)
+	c.dirtyips = nil
+	c.highWatermark = 0
 }

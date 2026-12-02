@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
@@ -16,13 +17,15 @@ import (
 // Instance is a log.Handler that handles logs.
 type Instance struct {
 	sync.RWMutex
-	config       *Config
-	accessLogger log.Handler
-	errorLogger  log.Handler
-	active       bool
-	dns          bool
-	mask4        int
-	mask6        int
+	config        *Config
+	accessLogger  log.Handler
+	errorLogger   log.Handler
+	active        bool
+	dns           bool
+	mask4         int
+	mask6         int
+	subscriptions map[*Subscription]struct{}
+	severity      atomic.Int32
 }
 
 // New creates a new log.Instance based on the given config.
@@ -32,13 +35,15 @@ func New(ctx context.Context, config *Config) (*Instance, error) {
 		return nil, err
 	}
 
+	settings := *config
 	g := &Instance{
-		config: config,
+		config: &settings,
 		active: false,
 		dns:    config.EnableDnsLog,
 		mask4:  m4,
 		mask6:  m6,
 	}
+	g.updateSeverity()
 	log.RegisterHandler(g)
 
 	// start logger now,
@@ -49,28 +54,6 @@ func New(ctx context.Context, config *Config) (*Instance, error) {
 
 	errors.LogDebug(ctx, "Logger started")
 	return g, nil
-}
-
-func (g *Instance) initAccessLogger() error {
-	handler, err := createHandler(g.config.AccessLogType, HandlerCreatorOptions{
-		Path: g.config.AccessLogPath,
-	})
-	if err != nil {
-		return err
-	}
-	g.accessLogger = handler
-	return nil
-}
-
-func (g *Instance) initErrorLogger() error {
-	handler, err := createHandler(g.config.ErrorLogType, HandlerCreatorOptions{
-		Path: g.config.ErrorLogPath,
-	})
-	if err != nil {
-		return err
-	}
-	g.errorLogger = handler
-	return nil
 }
 
 // Type implements common.HasType.
@@ -86,15 +69,37 @@ func (g *Instance) startInternal() error {
 		return nil
 	}
 
-	g.active = true
+	return g.open()
+}
 
-	if err := g.initAccessLogger(); err != nil {
+// Restart opens both replacement log handlers before discarding the old ones.
+func (g *Instance) Restart() error {
+	g.Lock()
+	defer g.Unlock()
+	if !g.active {
+		return errors.New("logger is not active")
+	}
+	return g.open()
+}
+
+func (g *Instance) open() error {
+	accessType, errorType := g.config.AccessLogType, g.config.ErrorLogType
+	if g.config.Disabled {
+		accessType, errorType = LogType_None, LogType_None
+	}
+	accessLogger, err := createHandler(accessType, HandlerCreatorOptions{Path: g.config.AccessLogPath})
+	if err != nil {
 		return errors.New("failed to initialize access logger").Base(err)
 	}
-	if err := g.initErrorLogger(); err != nil {
+	errorLogger, err := createHandler(errorType, HandlerCreatorOptions{Path: g.config.ErrorLogPath})
+	if err != nil {
+		common.Close(accessLogger)
 		return errors.New("failed to initialize error logger").Base(err)
 	}
-
+	common.Close(g.accessLogger)
+	common.Close(g.errorLogger)
+	g.accessLogger, g.errorLogger = accessLogger, errorLogger
+	g.active = true
 	return nil
 }
 
@@ -123,6 +128,10 @@ func (g *Instance) Handle(msg log.Message) {
 		Msg = msg
 	}
 
+	if len(g.subscriptions) != 0 {
+		g.publish(msg, Msg)
+	}
+
 	switch msg := msg.(type) {
 	case *log.AccessMessage:
 		if g.accessLogger != nil {
@@ -142,7 +151,7 @@ func (g *Instance) Handle(msg log.Message) {
 }
 
 func (g *Instance) Severity() log.Severity {
-	return g.config.ErrorLogLevel
+	return log.Severity(g.severity.Load())
 }
 
 // Close implements common.Closable.Close().
@@ -180,6 +189,9 @@ func ParseMaskAddress(c string) (int, int, error) {
 		// do nothing
 	default:
 		if parts := strings.Split(c, "+"); len(parts) > 0 {
+			if len(parts) > 2 {
+				return 32, 128, errors.New("Log Mask: expected IPv4 and optional IPv6 masks")
+			}
 			if len(parts) >= 1 && parts[0] != "" {
 				i, err := strconv.Atoi(strings.TrimPrefix(parts[0], "/"))
 				if err != nil {
@@ -201,6 +213,9 @@ func ParseMaskAddress(c string) (int, int, error) {
 		return 32, 128, errors.New("Log Mask: ipv4 mask must be divisible by 8 and between 0-32")
 	}
 
+	if m6 < 0 || m6 > 128 {
+		return 32, 128, errors.New("Log Mask: ipv6 mask must be between 0-128")
+	}
 	return m4, m6, nil
 }
 

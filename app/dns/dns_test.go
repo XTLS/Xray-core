@@ -15,7 +15,6 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
 	feature_dns "github.com/xtls/xray-core/features/dns"
 	"github.com/xtls/xray-core/proxy/freedom"
@@ -124,8 +123,8 @@ func TestUDPServerSubnet(t *testing.T) {
 	time.Sleep(time.Second)
 
 	config := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&Config{
+		App: []interface{}{
+			&Config{
 				NameServer: []*NameServer{
 					{
 						Address: &net.Endpoint{
@@ -140,16 +139,16 @@ func TestUDPServerSubnet(t *testing.T) {
 					},
 				},
 				ClientIp: []byte{7, 8, 9, 10},
-			}),
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-			serial.ToTypedMessage(&policy.Config{}),
+			},
+			&dispatcher.Config{},
+			&proxyman.OutboundConfig{},
+			&policy.Config{},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&freedom.Config{
+				ProxySettings: &freedom.Config{
 					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
-				}),
+				},
 			},
 		},
 	}
@@ -187,8 +186,8 @@ func TestUDPServer(t *testing.T) {
 	time.Sleep(time.Second)
 
 	config := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&Config{
+		App: []interface{}{
+			&Config{
 				NameServer: []*NameServer{
 					{
 						Address: &net.Endpoint{
@@ -202,16 +201,16 @@ func TestUDPServer(t *testing.T) {
 						},
 					},
 				},
-			}),
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-			serial.ToTypedMessage(&policy.Config{}),
+			},
+			&dispatcher.Config{},
+			&proxyman.OutboundConfig{},
+			&policy.Config{},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&freedom.Config{
+				ProxySettings: &freedom.Config{
 					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
-				}),
+				},
 			},
 		},
 	}
@@ -311,8 +310,8 @@ func TestPrioritizedDomain(t *testing.T) {
 	time.Sleep(time.Second)
 
 	config := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&Config{
+		App: []interface{}{
+			&Config{
 				NameServer: []*NameServer{
 					{
 						Address: &net.Endpoint{
@@ -342,16 +341,16 @@ func TestPrioritizedDomain(t *testing.T) {
 						},
 					},
 				},
-			}),
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-			serial.ToTypedMessage(&policy.Config{}),
+			},
+			&dispatcher.Config{},
+			&proxyman.OutboundConfig{},
+			&policy.Config{},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&freedom.Config{
+				ProxySettings: &freedom.Config{
 					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
-				}),
+				},
 			},
 		},
 	}
@@ -398,8 +397,8 @@ func TestUDPServerIPv6(t *testing.T) {
 	time.Sleep(time.Second)
 
 	config := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&Config{
+		App: []interface{}{
+			&Config{
 				NameServer: []*NameServer{
 					{
 						Address: &net.Endpoint{
@@ -413,16 +412,16 @@ func TestUDPServerIPv6(t *testing.T) {
 						},
 					},
 				},
-			}),
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-			serial.ToTypedMessage(&policy.Config{}),
+			},
+			&dispatcher.Config{},
+			&proxyman.OutboundConfig{},
+			&policy.Config{},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&freedom.Config{
+				ProxySettings: &freedom.Config{
 					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
-				}),
+				},
 			},
 		},
 	}
@@ -461,8 +460,8 @@ func TestStaticHostDomain(t *testing.T) {
 	time.Sleep(time.Second)
 
 	config := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&Config{
+		App: []interface{}{
+			&Config{
 				NameServer: []*NameServer{
 					{
 						Address: &net.Endpoint{
@@ -482,16 +481,16 @@ func TestStaticHostDomain(t *testing.T) {
 						ProxiedDomain: "google.com",
 					},
 				},
-			}),
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-			serial.ToTypedMessage(&policy.Config{}),
+			},
+			&dispatcher.Config{},
+			&proxyman.OutboundConfig{},
+			&policy.Config{},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&freedom.Config{
+				ProxySettings: &freedom.Config{
 					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
-				}),
+				},
 			},
 		},
 	}
@@ -533,8 +532,8 @@ func TestIPMatch(t *testing.T) {
 	time.Sleep(time.Second)
 
 	config := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&Config{
+		App: []interface{}{
+			&Config{
 				NameServer: []*NameServer{
 					// private dns, not match
 					{
@@ -569,16 +568,16 @@ func TestIPMatch(t *testing.T) {
 						},
 					},
 				},
-			}),
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-			serial.ToTypedMessage(&policy.Config{}),
+			},
+			&dispatcher.Config{},
+			&proxyman.OutboundConfig{},
+			&policy.Config{},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&freedom.Config{
+				ProxySettings: &freedom.Config{
 					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
-				}),
+				},
 			},
 		},
 	}
@@ -625,8 +624,8 @@ func TestLocalDomain(t *testing.T) {
 	time.Sleep(time.Second)
 
 	config := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&Config{
+		App: []interface{}{
+			&Config{
 				NameServer: []*NameServer{
 					{
 						Address: &net.Endpoint{
@@ -688,16 +687,16 @@ func TestLocalDomain(t *testing.T) {
 						ProxiedDomain: "hostname.localdomain",
 					},
 				},
-			}),
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-			serial.ToTypedMessage(&policy.Config{}),
+			},
+			&dispatcher.Config{},
+			&proxyman.OutboundConfig{},
+			&policy.Config{},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&freedom.Config{
+				ProxySettings: &freedom.Config{
 					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
-				}),
+				},
 			},
 		},
 	}
@@ -849,8 +848,8 @@ func TestMultiMatchPrioritizedDomain(t *testing.T) {
 	time.Sleep(time.Second)
 
 	config := &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&Config{
+		App: []interface{}{
+			&Config{
 				NameServer: []*NameServer{
 					{
 						Address: &net.Endpoint{
@@ -945,16 +944,16 @@ func TestMultiMatchPrioritizedDomain(t *testing.T) {
 						},
 					},
 				},
-			}),
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-			serial.ToTypedMessage(&policy.Config{}),
+			},
+			&dispatcher.Config{},
+			&proxyman.OutboundConfig{},
+			&policy.Config{},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{
-				ProxySettings: serial.ToTypedMessage(&freedom.Config{
+				ProxySettings: &freedom.Config{
 					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
-				}),
+				},
 			},
 		},
 	}

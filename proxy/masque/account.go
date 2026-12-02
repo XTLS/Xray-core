@@ -7,7 +7,6 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
-	"google.golang.org/protobuf/proto"
 )
 
 func (a *Account) AsAccount() (protocol.Account, error) {
@@ -21,10 +20,6 @@ type MemoryAccount struct {
 func (a *MemoryAccount) Equals(other protocol.Account) bool {
 	b, ok := other.(*MemoryAccount)
 	return ok && a.Password == b.Password
-}
-
-func (a *MemoryAccount) ToProto() proto.Message {
-	return &Account{Password: a.Password}
 }
 
 type validator struct {
@@ -54,6 +49,21 @@ func (v *validator) add(user *protocol.MemoryUser) error {
 		return errors.New("user ", user.Email, " already exists")
 	}
 	v.users[email] = user
+	return nil
+}
+
+func (v *validator) replace(email string, user *protocol.MemoryUser) error {
+	account, ok := user.Account.(*MemoryAccount)
+	if !ok || account.Password == "" || !strings.EqualFold(email, user.Email) {
+		return errors.New("invalid MASQUE user")
+	}
+	key := strings.ToLower(email)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if _, found := v.users[key]; !found {
+		return protocol.ErrUserNotFound
+	}
+	v.users[key] = user
 	return nil
 }
 

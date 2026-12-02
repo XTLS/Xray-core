@@ -5,7 +5,6 @@ import (
 
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	. "github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/inbound"
@@ -37,11 +36,11 @@ func TestVLessOutbound(t *testing.T) {
 					},
 					Port: 443,
 					User: &protocol.User{
-						Account: serial.ToTypedMessage(&vless.Account{
+						Account: &vless.Account{
 							Id:         "27848739-7e62-4138-9fd3-098a63964b6b",
 							Flow:       "xtls-rprx-vision-udp443",
 							Encryption: "none",
-						}),
+						},
 						Level: 0,
 					},
 				},
@@ -86,10 +85,10 @@ func TestVLessInbound(t *testing.T) {
 			Output: &inbound.Config{
 				Users: []*protocol.User{
 					{
-						Account: serial.ToTypedMessage(&vless.Account{
+						Account: &vless.Account{
 							Id:   "27848739-7e62-4138-9fd3-098a63964b6b",
 							Flow: "xtls-rprx-vision",
-						}),
+						},
 						Level: 0,
 						Email: "love@example.com",
 					},

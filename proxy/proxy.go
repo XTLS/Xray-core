@@ -91,6 +91,11 @@ type UserManager interface {
 	GetUsersCount(context.Context) int64
 }
 
+// UserReplacer swaps a user's credentials without removing the user on failure.
+type UserReplacer interface {
+	ReplaceUser(context.Context, string, *protocol.MemoryUser) error
+}
+
 type GetInbound interface {
 	GetInbound() Inbound
 }

@@ -45,5 +45,4 @@ func TestAccount(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, account.Equals(&MemoryAccount{Password: "p"}))
 	require.False(t, account.Equals(&MemoryAccount{Password: "x"}))
-	require.Equal(t, &Account{Password: "p"}, account.ToProto())
 }

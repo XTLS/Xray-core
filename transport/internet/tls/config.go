@@ -9,10 +9,12 @@ import (
 	"crypto/x509"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/ocsp"
@@ -46,7 +48,7 @@ func (c *Config) loadSelfCertPool() (*x509.CertPool, error) {
 	return root, nil
 }
 
-// BuildCertificates builds a list of TLS certificates from proto definition.
+// BuildCertificates builds TLS certificates from the configuration.
 func (c *Config) BuildCertificates() []*tls.Certificate {
 	certs := make([]*tls.Certificate, 0, len(c.Certificate))
 	for _, entry := range c.Certificate {
@@ -525,6 +527,10 @@ func ConfigFromStreamSettings(settings *internet.MemoryStreamConfig) *Config {
 	return config
 }
 
+func init() {
+	common.Must(internet.RegisterSecurityConfigCreator("tls", func() interface{} { return new(Config) }))
+}
+
 func ParseCurveName(curveNames []string) []tls.CurveID {
 	curveMap := map[string]tls.CurveID{
 		"curvep256":          tls.CurveP256,
@@ -614,4 +620,72 @@ func loadCA(useSystem bool) *x509.CertPool {
 		pool = bundleCertPool()
 	}
 	return pool
+}
+
+type Certificate_Usage int32
+
+const (
+	Certificate_ENCIPHERMENT     Certificate_Usage = 0
+	Certificate_AUTHORITY_VERIFY Certificate_Usage = 1
+	Certificate_AUTHORITY_ISSUE  Certificate_Usage = 2
+)
+
+func (x Certificate_Usage) String() string {
+	switch x {
+	case Certificate_ENCIPHERMENT:
+		return "ENCIPHERMENT"
+	case Certificate_AUTHORITY_VERIFY:
+		return "AUTHORITY_VERIFY"
+	case Certificate_AUTHORITY_ISSUE:
+		return "AUTHORITY_ISSUE"
+	}
+	return strconv.Itoa(int(x))
+}
+
+type Certificate struct {
+	// TLS certificate in x509 format.
+	Certificate []byte `json:"certificate,omitempty"`
+	// TLS key in x509 format.
+	Key          []byte            `json:"key,omitempty"`
+	Usage        Certificate_Usage `json:"usage,omitempty"`
+	OcspStapling uint64            `json:"ocspStapling,omitempty"`
+	// TLS certificate path
+	CertificatePath string `json:"certificatePath,omitempty"`
+	// TLS Key path
+	KeyPath string `json:"keyPath,omitempty"`
+	// If true, one-Time Loading
+	OneTimeLoading bool `json:"oneTimeLoading,omitempty"`
+	BuildChain     bool `json:"buildChain,omitempty"`
+}
+
+type Config struct {
+	// List of certificates to be served on server.
+	Certificate []*Certificate `json:"certificate,omitempty"`
+	// Override server name.
+	ServerName string `json:"serverName,omitempty"`
+	// Lists of string as ALPN values.
+	NextProtocol []string `json:"nextProtocol,omitempty"`
+	// Whether or not to enable session (ticket) resumption.
+	EnableSessionResumption bool `json:"enableSessionResumption,omitempty"`
+	// If true, root certificates on the system will not be loaded for
+	// verification.
+	DisableSystemRoot bool `json:"disableSystemRoot,omitempty"`
+	// The minimum TLS version.
+	MinVersion string `json:"minVersion,omitempty"`
+	// The maximum TLS version.
+	MaxVersion string `json:"maxVersion,omitempty"`
+	// Specify cipher suites, except for TLS 1.3.
+	CipherSuites string `json:"cipherSuites,omitempty"`
+	// TLS Client Hello fingerprint (uTLS).
+	Fingerprint      string `json:"fingerprint,omitempty"`
+	RejectUnknownSni bool   `json:"rejectUnknownSni,omitempty"`
+	MasterKeyLog     string `json:"masterKeyLog,omitempty"`
+	// Lists of string as CurvePreferences values.
+	CurvePreferences     []string               `json:"curvePreferences,omitempty"`
+	VerifyPeerCertByName []string               `json:"verifyPeerCertByName,omitempty"`
+	EchServerKeys        []byte                 `json:"echServerKeys,omitempty"`
+	EchConfigList        string                 `json:"echConfigList,omitempty"`
+	EchSocketSettings    *internet.SocketConfig `json:"echSocketSettings,omitempty"`
+	PinnedPeerCertSha256 [][]byte               `json:"pinnedPeerCertSha256,omitempty"`
+	UseSystemCa          bool                   `json:"useSystemCa,omitempty"`
 }

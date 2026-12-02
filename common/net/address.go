@@ -184,6 +184,54 @@ func (a domainAddress) String() string {
 	return a.Domain()
 }
 
+// IPOrDomain holds either an IP address or a domain name.
+type IPOrDomain struct {
+	Address isIPOrDomain_Address `json:"address,omitempty"`
+}
+
+func (x *IPOrDomain) GetAddress() isIPOrDomain_Address {
+	if x != nil {
+		return x.Address
+	}
+	return nil
+}
+
+func (x *IPOrDomain) GetIp() []byte {
+	if x != nil {
+		if x, ok := x.Address.(*IPOrDomain_Ip); ok {
+			return x.Ip
+		}
+	}
+	return nil
+}
+
+func (x *IPOrDomain) GetDomain() string {
+	if x != nil {
+		if x, ok := x.Address.(*IPOrDomain_Domain); ok {
+			return x.Domain
+		}
+	}
+	return ""
+}
+
+type isIPOrDomain_Address interface {
+	isIPOrDomain_Address()
+}
+
+type IPOrDomain_Ip struct {
+	// IP address. Must be either 4 or 16 bytes.
+	Ip []byte `json:"ip,omitempty"`
+}
+
+type IPOrDomain_Domain struct {
+	// Domain address.
+	Domain string `json:"domain,omitempty"`
+}
+
+func (*IPOrDomain_Ip) isIPOrDomain_Address() {}
+
+func (*IPOrDomain_Domain) isIPOrDomain_Address() {}
+
 // AsAddress translates IPOrDomain to Address.
 func (d *IPOrDomain) AsAddress() Address {
 	if d == nil {

@@ -22,7 +22,6 @@ import (
 	"github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/transport/internet/tagged"
-	"google.golang.org/protobuf/proto"
 )
 
 type Observer struct {
@@ -38,8 +37,15 @@ type Observer struct {
 	dispatcher routing.Dispatcher
 }
 
-func (o *Observer) GetObservation(ctx context.Context) (proto.Message, error) {
-	return &ObservationResult{Status: o.status}, nil
+func (o *Observer) GetObservation(ctx context.Context) (interface{}, error) {
+	o.statusLock.Lock()
+	defer o.statusLock.Unlock()
+	status := make([]*OutboundStatus, 0, len(o.status))
+	for _, entry := range o.status {
+		snapshot := *entry
+		status = append(status, &snapshot)
+	}
+	return &ObservationResult{Status: status}, nil
 }
 
 func (o *Observer) Type() interface{} {
@@ -87,7 +93,7 @@ func (o *Observer) background() {
 		if !o.config.EnableConcurrency {
 			sort.Strings(outbounds)
 			for _, v := range outbounds {
-				result := o.probe(v)
+				result := o.probe(o.ctx, v)
 				o.updateStatusForResult(v, &result)
 				if o.finished.Done() {
 					return
@@ -101,7 +107,7 @@ func (o *Observer) background() {
 
 		for _, v := range outbounds {
 			go func(v string) {
-				result := o.probe(v)
+				result := o.probe(o.ctx, v)
 				o.updateStatusForResult(v, &result)
 				ch <- struct{}{}
 			}(v)
@@ -133,7 +139,7 @@ func (o *Observer) clearRemovedOutbounds(outbounds []string) {
 	o.status = pruned
 }
 
-func (o *Observer) probe(outbound string) ProbeResult {
+func (o *Observer) probe(ctx context.Context, outbound string) ProbeResult {
 	errorCollectorForRequest := newErrorCollector()
 
 	httpTransport := http.Transport{
@@ -148,7 +154,7 @@ func (o *Observer) probe(outbound string) ProbeResult {
 				if err != nil {
 					return errors.New("cannot understand address").Base(err)
 				}
-				trackedCtx := session.TrackedConnectionError(o.ctx, errorCollectorForRequest)
+				trackedCtx := session.TrackedConnectionError(ctx, errorCollectorForRequest)
 				conn, err := tagged.Dialer(trackedCtx, o.dispatcher, dest, outbound)
 				if err != nil {
 					return errors.New("cannot dial remote address ", dest).Base(err)
@@ -172,13 +178,16 @@ func (o *Observer) probe(outbound string) ProbeResult {
 		Timeout: time.Second * 5,
 	}
 	var GETTime time.Duration
-	err := task.Run(o.ctx, func() error {
+	err := task.Run(ctx, func() error {
 		startTime := time.Now()
 		probeURL := "https://www.google.com/generate_204"
 		if o.config.ProbeUrl != "" {
 			probeURL = o.config.ProbeUrl
 		}
-		req, _ := http.NewRequest(http.MethodGet, probeURL, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+		if err != nil {
+			return errors.New("invalid probe URL")
+		}
 		utils.TryDefaultHeadersWith(req.Header, "nav")
 		response, err := httpClient.Do(req)
 		if err != nil {
@@ -192,7 +201,7 @@ func (o *Observer) probe(outbound string) ProbeResult {
 		return nil
 	})
 	if err != nil {
-		errorMessage := "the outbound " + outbound + " is dead: GET request failed:" + err.Error() + "with outbound handler report underlying connection failed"
+		errorMessage := "the outbound " + outbound + " is dead: GET request failed"
 		errors.LogInfoInner(o.ctx, errorCollectorForRequest.UnderlyingError(), errorMessage)
 		return ProbeResult{Alive: false, LastErrorReason: errorMessage}
 	}
@@ -255,4 +264,55 @@ func init() {
 	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
 		return New(ctx, config.(*Config))
 	}))
+}
+
+// Probe refreshes the requested tags or the outbounds matching the subject selectors.
+func (o *Observer) Probe(ctx context.Context, tags []string) error {
+	tags, err := ProbeTargets(o.ohm, o.config.SubjectSelector, tags)
+	if err != nil {
+		return err
+	}
+	probeCtx, cancel := context.WithCancel(o.ctx)
+	defer cancel()
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+	seen := make(map[string]bool, len(tags))
+	for _, tag := range tags {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if seen[tag] {
+			continue
+		}
+		seen[tag] = true
+		result := o.probe(probeCtx, tag)
+		o.updateStatusForResult(tag, &result)
+	}
+	return nil
+}
+
+var ErrUnknownProbeTarget = errors.New("unknown outbound to probe")
+
+// ProbeTargets validates explicit tags and selects the configured subjects, or
+// all named proxy outbounds when the observatory has no selectors.
+func ProbeTargets(manager outbound.Manager, selectors, tags []string) ([]string, error) {
+	if len(tags) > 0 {
+		for _, tag := range tags {
+			if tag == "" || manager.GetHandler(tag) == nil {
+				return nil, ErrUnknownProbeTarget
+			}
+		}
+		return tags, nil
+	}
+	if selector, ok := manager.(outbound.HandlerSelector); ok && len(selectors) > 0 {
+		return selector.Select(selectors), nil
+	}
+	tags = nil
+	for _, handler := range manager.ListHandlers(context.Background()) {
+		if handler.Tag() != "" && !outbound.IsVirtual(handler) {
+			tags = append(tags, handler.Tag())
+		}
+	}
+	sort.Strings(tags)
+	return tags, nil
 }

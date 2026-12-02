@@ -4,7 +4,6 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/proxy/dokodemo"
-	"google.golang.org/protobuf/proto"
 )
 
 type DokodemoConfig struct {
@@ -19,7 +18,7 @@ type DokodemoConfig struct {
 	UserLevel      uint32            `json:"userLevel"`
 }
 
-func (v *DokodemoConfig) Build() (proto.Message, error) {
+func (v *DokodemoConfig) Build() (interface{}, error) {
 	if v.Network != nil {
 		v.AllowedNetwork = v.Network
 	}

@@ -35,7 +35,7 @@ func (r *Router) RegisterLua(L *lua.LState) {
 				L.ArgError(1, "balancer tag must be a string")
 				return 0
 			}
-			balancer, found := (*r.balancers.Load())[string(tag)]
+			balancer, found := r.table.Load().balancers[string(tag)]
 			if !found {
 				xlua.PushNil(L)
 				xlua.PushError(L, errors.New("balancer ", tag, " not found"))

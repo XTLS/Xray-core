@@ -132,6 +132,30 @@ func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
 	return s, nil
 }
 
+func peerSettings(peer *MemoryAccount) string {
+	var config strings.Builder
+	config.WriteString("public_key=" + hex.EncodeToString(peer.Pub[:]) + "\n")
+	config.WriteString("replace_allowed_ips=true\n")
+	for _, address := range peer.AllowedIPs {
+		config.WriteString("allowed_ip=" + address.String() + "\n")
+	}
+	psk := peer.PreSharedKey
+	if psk == "" {
+		psk = strings.Repeat("0", 64)
+	}
+	config.WriteString("preshared_key=" + psk + "\n")
+	keepalive := peer.KeepAlive
+	if keepalive == "" {
+		keepalive = "0"
+	}
+	config.WriteString("persistent_keepalive_interval=" + keepalive + "\n")
+	return config.String()
+}
+
+func removePeer(peer *MemoryAccount) string {
+	return "public_key=" + hex.EncodeToString(peer.Pub[:]) + "\nremove=true\n"
+}
+
 func (s *Server) AddUser(ctx context.Context, user *protocol.MemoryUser) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -139,26 +163,56 @@ func (s *Server) AddUser(ctx context.Context, user *protocol.MemoryUser) error {
 		return errors.New("too early")
 	}
 	peer := user.Account.(*MemoryAccount)
-	if peer.Pub == s.pub {
+	if peer.Pub == s.pub || peer.Pub == [32]byte{} {
 		return errors.New("invalid public key")
 	}
-	var sb strings.Builder
-	sb.WriteString("public_key=" + hex.EncodeToString(peer.Pub[:]) + "\n")
-	sb.WriteString("replace_allowed_ips=true\n")
-	for i := range peer.AllowedIPs {
-		sb.WriteString("allowed_ip=" + peer.AllowedIPs[i].String() + "\n")
+	if _, found := s.users.Load(peer.Pub); found || (user.Email != "" && s.GetUser(ctx, user.Email) != nil) {
+		return protocol.ErrUserExists
 	}
-	if peer.PreSharedKey != "" {
-		sb.WriteString("preshared_key=" + peer.PreSharedKey + "\n")
-	}
-	if peer.KeepAlive != "" {
-		sb.WriteString("persistent_keepalive_interval=" + peer.KeepAlive + "\n")
-	}
-	err := s.dev.IpcSet(sb.String())
-	if err != nil {
+	if err := s.dev.IpcSet(peerSettings(peer)); err != nil {
+		_ = s.dev.IpcSet(removePeer(peer))
 		return err
 	}
 	s.users.Store(peer.Pub, user)
+	return nil
+}
+
+func (s *Server) ReplaceUser(ctx context.Context, email string, next *protocol.MemoryUser) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dev == nil {
+		return errors.New("too early")
+	}
+	previous := s.GetUser(ctx, email)
+	if previous == nil {
+		return protocol.ErrUserNotFound
+	}
+	peer, old := next.Account.(*MemoryAccount), previous.Account.(*MemoryAccount)
+	if peer.Pub == s.pub || peer.Pub == [32]byte{} {
+		return errors.New("invalid public key")
+	}
+	config := peerSettings(peer)
+	if peer.Pub != old.Pub {
+		if _, found := s.users.Load(peer.Pub); found {
+			return protocol.ErrUserExists
+		}
+		config += removePeer(old)
+	}
+	// The device serializes the UAPI update. Restore the old peer if applying
+	// the configuration failed after changing any of its settings.
+	if err := s.dev.IpcSet(config); err != nil {
+		if peer.Pub != old.Pub {
+			_ = s.dev.IpcSet(removePeer(peer))
+		}
+		if restoreErr := s.dev.IpcSet(peerSettings(old)); restoreErr != nil {
+			return errors.New("failed to restore previous WireGuard peer").Base(restoreErr)
+		}
+		return err
+	}
+	if peer.Pub != old.Pub {
+		s.users.Delete(old.Pub)
+	}
+	s.users.Store(peer.Pub, next)
 	return nil
 }
 
@@ -170,7 +224,7 @@ func (s *Server) RemoveUser(ctx context.Context, email string) error {
 	}
 	if user := s.GetUser(ctx, email); user != nil {
 		peer := user.Account.(*MemoryAccount)
-		err := s.dev.IpcSet("public_key=" + hex.EncodeToString(peer.Pub[:]) + "\nremove=true\n")
+		err := s.dev.IpcSet(removePeer(peer))
 		if err != nil {
 			return err
 		}

@@ -10,3 +10,5 @@ func init() {
 		return new(Config)
 	}))
 }
+
+type Config struct{}

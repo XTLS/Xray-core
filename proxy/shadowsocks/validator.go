@@ -33,6 +33,11 @@ func (v *Validator) Add(u *protocol.MemoryUser) error {
 	if !account.Cipher.IsAEAD() && len(v.users) > 0 {
 		return errors.New("The cipher is not support Single-port Multi-user")
 	}
+	for _, existing := range v.users {
+		if (u.Email != "" && strings.EqualFold(existing.Email, u.Email)) || existing.Account.Equals(u.Account) {
+			return protocol.ErrUserExists
+		}
+	}
 	v.users = append(v.users, u)
 
 	if !v.behaviorFused {
@@ -41,6 +46,29 @@ func (v *Validator) Add(u *protocol.MemoryUser) error {
 		v.behaviorSeed = crc64.Update(v.behaviorSeed, crc64.MakeTable(crc64.ECMA), hashkdf.Sum(nil))
 	}
 
+	return nil
+}
+
+// Replace uses the same lock as Get, so a failed update keeps the old user.
+func (v *Validator) Replace(email string, next *protocol.MemoryUser) error {
+	v.Lock()
+	defer v.Unlock()
+
+	index := -1
+	for i, user := range v.users {
+		if strings.EqualFold(user.Email, email) {
+			index = i
+		} else if user.Account.Equals(next.Account) {
+			return protocol.ErrUserExists
+		}
+	}
+	if index < 0 {
+		return protocol.ErrUserNotFound
+	}
+	if !next.Account.(*MemoryAccount).Cipher.IsAEAD() && len(v.users) > 1 {
+		return errors.New("The cipher is not support Single-port Multi-user")
+	}
+	v.users[index] = next
 	return nil
 }
 

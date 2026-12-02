@@ -1,12 +1,30 @@
 package wireguard
 
 import (
-	"encoding/hex"
 	"net/netip"
 
 	"github.com/xtls/xray-core/common/protocol"
-	"google.golang.org/protobuf/proto"
 )
+
+type PeerConfig struct {
+	PublicKey    string   `json:"publicKey,omitempty"`
+	PreSharedKey string   `json:"preSharedKey,omitempty"`
+	Endpoint     string   `json:"endpoint,omitempty"`
+	KeepAlive    string   `json:"keepAlive,omitempty"`
+	AllowedIps   []string `json:"allowedIps,omitempty"`
+}
+
+type DeviceConfig struct {
+	SecretKey   string           `json:"secretKey,omitempty"`
+	Endpoint    []string         `json:"endpoint,omitempty"`
+	Peers       []*PeerConfig    `json:"peers,omitempty"`
+	Users       []*protocol.User `json:"users,omitempty"`
+	Mtu         int32            `json:"mtu,omitempty"`
+	Reserved    []byte           `json:"reserved,omitempty"`
+	IsClient    bool             `json:"isClient,omitempty"`
+	NoKernelTun bool             `json:"noKernelTun,omitempty"`
+	DNS         []string         `json:"dns,omitempty"`
+}
 
 func (p *PeerConfig) AsAccount() (protocol.Account, error) {
 	pub, err := ParseKey(p.PublicKey)
@@ -43,18 +61,4 @@ func (a *MemoryAccount) Equals(other protocol.Account) bool {
 		return a.Pub == b.Pub
 	}
 	return false
-}
-
-func (a *MemoryAccount) ToProto() proto.Message {
-	allowedIPs := make([]string, 0, len(a.AllowedIPs))
-	for i := range a.AllowedIPs {
-		allowedIPs = append(allowedIPs, a.AllowedIPs[i].String())
-	}
-
-	return &PeerConfig{
-		PublicKey:    hex.EncodeToString(a.Pub[:]),
-		AllowedIps:   allowedIPs,
-		PreSharedKey: a.PreSharedKey,
-		KeepAlive:    a.KeepAlive,
-	}
 }

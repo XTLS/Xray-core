@@ -16,7 +16,7 @@ type LeastPingStrategy struct {
 }
 
 func (l *LeastPingStrategy) GetPrincipleTarget(strings []string) []string {
-	return []string{l.PickOutbound(strings)}
+	return []string{l.pickOutbound(strings, true)}
 }
 
 func (l *LeastPingStrategy) InjectContext(ctx context.Context) {
@@ -28,22 +28,30 @@ func (l *LeastPingStrategy) InjectContext(ctx context.Context) {
 }
 
 func (l *LeastPingStrategy) PickOutbound(strings []string) string {
+	return l.pickOutbound(strings, false)
+}
+
+func (l *LeastPingStrategy) pickOutbound(strings []string, preview bool) string {
 	if l.observatory == nil {
-		errors.LogError(l.ctx, "observer is nil")
+		if !preview {
+			errors.LogError(l.ctx, "observer is nil")
+		}
 		return ""
 	}
 	observeReport, err := l.observatory.GetObservation(l.ctx)
 	if err != nil {
-		errors.LogInfoInner(l.ctx, err, "cannot get observer report")
+		if !preview {
+			errors.LogInfoInner(l.ctx, err, "cannot get observer report")
+		}
 		return ""
 	}
 	outboundsList := outboundList(strings)
-	if result, ok := observeReport.(*observatory.ObservationResult); ok {
+	if result, ok := observeReport.(*observatory.ObservationResult); ok && result != nil {
 		status := result.Status
 		leastPing := int64(99999999)
 		selectedOutboundName := ""
 		for _, v := range status {
-			if outboundsList.contains(v.OutboundTag) && v.Alive && v.Delay < leastPing {
+			if v != nil && outboundsList.contains(v.OutboundTag) && v.Alive && v.Delay < leastPing {
 				selectedOutboundName = v.OutboundTag
 				leastPing = v.Delay
 			}

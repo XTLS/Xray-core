@@ -5,7 +5,6 @@ import (
 
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	. "github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/proxy/vmess"
 	"github.com/xtls/xray-core/proxy/vmess/inbound"
@@ -38,12 +37,12 @@ func TestVMessOutbound(t *testing.T) {
 					User: &protocol.User{
 						Email: "love@example.com",
 						Level: 255,
-						Account: serial.ToTypedMessage(&vmess.Account{
+						Account: &vmess.Account{
 							Id: "e641f5ad-9397-41e3-bf1a-e8740dfed019",
 							SecuritySettings: &protocol.SecurityConfig{
 								Type: protocol.SecurityType_AUTO,
 							},
-						}),
+						},
 					},
 				},
 			},
@@ -77,12 +76,12 @@ func TestVMessInbound(t *testing.T) {
 					{
 						Level: 0,
 						Email: "love@example.com",
-						Account: serial.ToTypedMessage(&vmess.Account{
+						Account: &vmess.Account{
 							Id: "27848739-7e62-4138-9fd3-098a63964b6b",
 							SecuritySettings: &protocol.SecurityConfig{
 								Type: protocol.SecurityType_AES128_GCM,
 							},
-						}),
+						},
 					},
 				},
 				Default: &inbound.DefaultConfig{

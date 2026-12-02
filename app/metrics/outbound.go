@@ -8,7 +8,6 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/signal/done"
 	"github.com/xtls/xray-core/transport"
 )
@@ -111,11 +110,13 @@ func (co *Outbound) Close() error {
 }
 
 // SenderSettings implements outbound.Handler.
-func (co *Outbound) SenderSettings() *serial.TypedMessage {
+func (co *Outbound) SenderSettings() interface{} {
 	return nil
 }
 
 // ProxySettings implements outbound.Handler.
-func (co *Outbound) ProxySettings() *serial.TypedMessage {
+func (co *Outbound) ProxySettings() interface{} {
 	return nil
 }
+
+func (*Outbound) IsVirtual() bool { return true }
