@@ -100,7 +100,7 @@ func (v *Listener) keepAccepting() {
 			if strings.Contains(errStr, "closed") {
 				break
 			}
-			errors.LogWarningInner(context.Background(), err, "failed to accepted raw connections")
+			errors.LogWarningInner(v.ctx, err, "failed to accepted raw connections")
 			if strings.Contains(errStr, "too many") {
 				time.Sleep(time.Millisecond * 500)
 			}
@@ -111,10 +111,12 @@ func (v *Listener) keepAccepting() {
 			if v.tlsConfig != nil {
 				conn = tls.Server(conn, v.tlsConfig)
 			} else if v.realityConfig != nil {
-				if conn, err = reality.Server(conn, v.realityConfig); err != nil {
-					errors.LogInfo(context.Background(), err.Error())
+				realityConn, err := reality.Server(v.ctx, conn, v.realityConfig)
+				if err != nil {
+					errors.LogInfo(v.ctx, err.Error())
 					return
 				}
+				conn = realityConn
 			}
 			if v.authConfig != nil {
 				conn = v.authConfig.Server(conn)

@@ -94,13 +94,12 @@ func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
 
 			if h.validator != nil {
 				udpSM := &udpSessionManager{
-					ctx:  h.ctx,
+					ctx:  ContextWithUser(h.ctx, h.user),
 					conn: h.conn,
 					m:    make(map[uint32]*InterConn),
 
 					addConn:        h.addConn,
 					udpIdleTimeout: time.Duration(h.config.UdpIdleTimeout) * time.Second,
-					user:           h.user,
 				}
 				go udpSM.clean()
 				go udpSM.run()
@@ -124,7 +123,13 @@ func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *httpHandler) StreamDispatcher(ft http3.FrameType, stream *quic.Stream, err error) (bool, error) {
-	if err != nil || !h.auth {
+	if err != nil {
+		return false, nil
+	}
+	h.Lock()
+	auth, user := h.auth, h.user
+	h.Unlock()
+	if !auth {
 		return false, nil
 	}
 
@@ -134,12 +139,11 @@ func (h *httpHandler) StreamDispatcher(ft http3.FrameType, stream *quic.Stream, 
 			return false, err
 		}
 
-		h.addConn(h.ctx, &interConn{
+		h.addConn(ContextWithUser(h.ctx, user), &interConn{
 			stream: stream,
 			local:  h.conn.LocalAddr(),
 			remote: h.conn.RemoteAddr(),
 
-			user: h.user,
 			lock: make(chan struct{}, 1),
 		})
 		return true, nil
@@ -181,15 +185,15 @@ func (l *Listener) handleClient(conn *quic.Conn) {
 	}
 	err := h3s.ServeQUICConn(conn)
 	_ = conn.CloseWithError(closeErrCodeOK, "")
-	errors.LogDebug(context.Background(), conn.RemoteAddr(), " ServeQUICConn exited with ", err)
+	errors.LogDebug(clientCtx, conn.RemoteAddr(), " ServeQUICConn exited with ", err)
 }
 
 func (l *Listener) keepAccepting() {
 	for {
-		conn, err := l.listener.Accept(context.Background())
+		conn, err := l.listener.Accept(l.ctx)
 		if err != nil {
-			if err != quic.ErrServerClosed {
-				errors.LogErrorInner(context.Background(), err, "failed to serve hysteria")
+			if err != quic.ErrServerClosed && l.ctx.Err() == nil {
+				errors.LogErrorInner(l.ctx, err, "failed to serve hysteria")
 			}
 			break
 		}
@@ -273,7 +277,7 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 			Transport:  transport,
 			BufferPool: newMasqueradeProxyBufferPool(),
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				errors.LogErrorInner(context.Background(), err, "HTTP reverse proxy error")
+				errors.LogErrorInner(ctx, err, "HTTP reverse proxy error")
 				w.WriteHeader(http.StatusBadGateway)
 			},
 		}
@@ -335,9 +339,9 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 	var pktConn net.PacketConn
 	var err error
 	if streamSettings.FinalMask != nil {
-		pktConn, err = streamSettings.FinalMask.ListenPacket(context.Background(), &net.UDPAddr{IP: address.IP(), Port: int(port)})
+		pktConn, err = streamSettings.FinalMask.ListenPacket(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)})
 	} else {
-		pktConn, err = internet.ListenSystemPacket(context.Background(), &net.UDPAddr{IP: address.IP(), Port: int(port)}, streamSettings.SocketSettings)
+		pktConn, err = internet.ListenSystemPacket(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)}, streamSettings.SocketSettings)
 	}
 	if err != nil {
 		return nil, err

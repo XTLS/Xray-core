@@ -59,6 +59,10 @@ func (s *Server) HysteriaInboundValidator() *account.Validator {
 	return s.validator
 }
 
+func (s *Server) ListenerContext(ctx context.Context) context.Context {
+	return hysteria.ContextWithValidator(ctx, s.HysteriaInboundValidator())
+}
+
 func (s *Server) AddUser(ctx context.Context, user *protocol.MemoryUser) error {
 	return s.validator.Add(user)
 }
@@ -91,12 +95,9 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 
 	iConn := stat.TryUnwrapStatsConn(conn)
 
-	if v, ok := iConn.(interface{ User() *protocol.MemoryUser }); ok {
-		user := v.User()
-		if user != nil {
-			inbound.User = user
-			inbound.VlessRoute = user.Account.(*account.MemoryAccount).VR
-		}
+	if user := hysteria.UserFromContext(ctx); user != nil {
+		inbound.User = user
+		inbound.VlessRoute = user.Account.(*account.MemoryAccount).VR
 	}
 
 	if _, ok := iConn.(*hysteria.InterConn); ok {

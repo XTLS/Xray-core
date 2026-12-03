@@ -40,7 +40,7 @@ func (s *server) Handle(conn net.Conn) {
 	upgradedConn, err := s.upgrade(conn)
 	if err != nil {
 		common.CloseIfExists(conn)
-		errors.LogInfoInner(context.Background(), err, "failed to handle request")
+		errors.LogInfoInner(s.ctx, err, "failed to handle request")
 		return
 	}
 	s.addConn(s.ctx, upgradedConn)
@@ -112,7 +112,7 @@ func (s *server) keepAccepting() {
 			if strings.Contains(errStr, "closed") {
 				break
 			}
-			errors.LogWarningInner(context.Background(), err, "failed to accept raw connections")
+			errors.LogWarningInner(s.ctx, err, "failed to accept raw connections")
 			if strings.Contains(errStr, "too many") {
 				time.Sleep(time.Millisecond * 500)
 			}

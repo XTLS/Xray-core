@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/proxy/hysteria/account"
 	"github.com/xtls/xray-core/transport/internet"
 )
@@ -71,6 +72,17 @@ func ContextWithValidator(ctx context.Context, v *account.Validator) context.Con
 func ValidatorFromContext(ctx context.Context) *account.Validator {
 	v, _ := ctx.Value(validatorKey{}).(*account.Validator)
 	return v
+}
+
+type userKey struct{}
+
+func ContextWithUser(ctx context.Context, user *protocol.MemoryUser) context.Context {
+	return context.WithValue(ctx, userKey{}, user)
+}
+
+func UserFromContext(ctx context.Context) *protocol.MemoryUser {
+	user, _ := ctx.Value(userKey{}).(*protocol.MemoryUser)
+	return user
 }
 
 type status int

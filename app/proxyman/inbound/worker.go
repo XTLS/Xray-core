@@ -18,9 +18,7 @@ import (
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/proxy"
-	hysteria_proxy "github.com/xtls/xray-core/proxy/hysteria"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/hysteria"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tcp"
 	"github.com/xtls/xray-core/transport/internet/udp"
@@ -151,8 +149,10 @@ func (w *tcpWorker) Start() error {
 	listenerCtx, cancel := context.WithCancel(parent)
 	ctx := listenerCtx
 
-	if v, ok := w.proxy.(*hysteria_proxy.Server); ok {
-		ctx = hysteria.ContextWithValidator(ctx, v.HysteriaInboundValidator())
+	if provider, ok := w.proxy.(interface {
+		ListenerContext(context.Context) context.Context
+	}); ok {
+		ctx = provider.ListenerContext(ctx)
 	}
 
 	hub, err := internet.ListenTCP(ctx, w.address, w.port, w.stream, func(connCtx context.Context, conn stat.Connection) {

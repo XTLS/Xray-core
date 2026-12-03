@@ -77,7 +77,7 @@ func (l *Listener) OnReceive(payload *buf.Buffer, src net.Destination) {
 	payload.Release()
 
 	if len(segments) == 0 {
-		errors.LogInfo(context.Background(), "discarding invalid payload from ", src)
+		errors.LogInfo(l.ctx, "discarding invalid payload from ", src)
 		return
 	}
 
