@@ -225,6 +225,16 @@ func Test_ListenXHAndDial_H2C(t *testing.T) {
 }
 
 func Test_ListenXHAndDial_QUIC(t *testing.T) {
+	testListenXHAndDialQUIC(t, nil)
+}
+
+// "brutal" is accepted by the config loader and, as in MASQUE, means BBR unless
+// forced; it used to panic on both sides (https://github.com/XTLS/Xray-core/issues/7559).
+func Test_ListenXHAndDial_QUIC_Brutal(t *testing.T) {
+	testListenXHAndDialQUIC(t, &internet.QuicParams{Congestion: "brutal"})
+}
+
+func testListenXHAndDialQUIC(t *testing.T, quicParams *internet.QuicParams) {
 	if runtime.GOARCH == "arm64" {
 		return
 	}
@@ -246,6 +256,7 @@ func Test_ListenXHAndDial_QUIC(t *testing.T) {
 			PinnedPeerCertSha256: [][]byte{ctHash[:]},
 			NextProtocol:         []string{"h3"},
 		},
+		QuicParams: quicParams,
 	}
 
 	serverClosed := false

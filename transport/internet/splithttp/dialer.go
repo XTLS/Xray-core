@@ -236,7 +236,7 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
 
 				switch quicParams.Congestion {
 				case "reno":
-				case "", "bbr":
+				case "", "bbr", "brutal":
 					congestion.UseBBR(conn, bbr.Profile(quicParams.BbrProfile))
 				case "force-brutal":
 					congestion.UseBrutal(conn, quicParams.BrutalUp, quicParams.BrutalDisableLossCompensation)
