@@ -40,6 +40,23 @@ type VLessInboundConfig struct {
 	Testseed   []uint32                `json:"testseed"`
 }
 
+// checkTestseed rejects Vision padding seeds that would panic on the first write:
+// the 2nd and 4th values are the bounds of a random number (crypto/rand.Int
+// panics on 0), and the 3rd must not be below the 1st, or the long padding of a
+// short record comes out negative. Fewer than 4 values means the defaults.
+func checkTestseed(seed []uint32) error {
+	if len(seed) < 4 {
+		return nil
+	}
+	if seed[1] == 0 || seed[3] == 0 {
+		return errors.New(`"testseed": the 2nd and 4th values must be greater than 0`)
+	}
+	if seed[2] < seed[0] {
+		return errors.New(`"testseed": the 3rd value must not be less than the 1st`)
+	}
+	return nil
+}
+
 // Build implements Buildable
 func (c *VLessInboundConfig) Build() (proto.Message, error) {
 	config := new(inbound.Config)
@@ -80,6 +97,9 @@ func (c *VLessInboundConfig) Build() (proto.Message, error) {
 
 		if len(account.Testseed) < 4 {
 			account.Testseed = c.Testseed
+		}
+		if err := checkTestseed(account.Testseed); err != nil {
+			return errors.New(`VLESS users: `).Base(err)
 		}
 
 		if account.Encryption != "" {
@@ -302,6 +322,10 @@ func (c *VLessOutboundConfig) Build() (proto.Message, error) {
 		Level: c.Level,
 		Email: c.Email,
 	}
+	if err := checkTestseed(c.Testseed); err != nil {
+		return nil, errors.New(`VLESS: `).Base(err)
+	}
+
 	account := &vless.Account{
 		Id:   uid.String(),
 		Flow: c.Flow,

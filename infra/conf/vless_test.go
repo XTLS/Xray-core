@@ -1,6 +1,7 @@
 package conf_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/xtls/xray-core/common/net"
@@ -121,4 +122,35 @@ func TestVLessInbound(t *testing.T) {
 			},
 		},
 	})
+}
+
+// A testseed that passes -test but panics at the first Vision write must be
+// refused when the config is loaded (https://github.com/XTLS/Xray-core/issues/7560).
+func TestVLessRejectsTestseedThatPanics(t *testing.T) {
+	user := `{"id": "27848739-7e62-4138-9fd3-098a63964b6b", "flow": "xtls-rprx-vision"`
+	outbound := `{"address": "example.com", "port": 443, "id": "27848739-7e62-4138-9fd3-098a63964b6b", "flow": "xtls-rprx-vision", "encryption": "none", "testseed": `
+	for _, seed := range []string{"[900, 0, 900, 256]", "[900, 500, 900, 0]", "[900, 500, 0, 256]"} {
+		configs := map[string]Buildable{
+			`{"decryption": "none", "clients": [` + user + `}], "testseed": ` + seed + `}`: new(VLessInboundConfig),
+			`{"decryption": "none", "clients": [` + user + `, "testseed": ` + seed + `}]}`: new(VLessInboundConfig),
+			outbound + seed + `}`: new(VLessOutboundConfig),
+		}
+		for input, config := range configs {
+			if err := json.Unmarshal([]byte(input), config); err != nil {
+				t.Fatalf("%s: %v", input, err)
+			}
+			if _, err := config.Build(); err == nil {
+				t.Errorf("%s: built without an error", input)
+			}
+		}
+	}
+	for _, seed := range []string{"[900, 500, 900, 256]", "[1, 1, 1, 1]", "[]"} {
+		config := new(VLessOutboundConfig)
+		if err := json.Unmarshal([]byte(outbound+seed+`}`), config); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := config.Build(); err != nil {
+			t.Errorf("testseed %s: %v", seed, err)
+		}
+	}
 }
