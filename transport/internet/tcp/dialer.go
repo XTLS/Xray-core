@@ -31,8 +31,12 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	}
 
 	if config := tls.ConfigFromStreamSettings(streamSettings); config != nil {
-		mitmServerName := session.MitmServerNameFromContext(ctx)
-		mitmAlpn11 := session.MitmAlpn11FromContext(ctx)
+		var mitmServerName string
+		var mitmAlpn11 bool
+		if s := session.FromContext(ctx); s != nil {
+			mitmServerName = s.Options.MitmServerName
+			mitmAlpn11 = s.Options.MitmAlpn11
+		}
 		var tlsConfig *gotls.Config
 		if tls.IsFromMitm(config.ServerName) {
 			tlsConfig = config.GetTLSConfig(tls.WithOverrideName(mitmServerName))

@@ -88,7 +88,10 @@ func (s *Server) Network() []net.Network {
 }
 
 func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Connection, dispatcher routing.Dispatcher) error {
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	inbound.Name = "hysteria"
 	inbound.CanSpliceCopy = 3
 	inbound.User = &protocol.MemoryUser{}

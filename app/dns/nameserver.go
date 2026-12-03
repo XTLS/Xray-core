@@ -185,7 +185,7 @@ func (c *Client) QueryIP(ctx context.Context, domain string, option dns.IPOption
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, c.timeoutMs)
-	ctx = session.ContextWithInbound(ctx, &session.Inbound{Tag: c.tag})
+	ctx = session.Update(ctx, func(s *session.Session) { s.Inbound = &session.Inbound{Tag: c.tag} })
 	ips, ttl, err := c.server.QueryIP(ctx, domain, option)
 	cancel()
 

@@ -43,14 +43,14 @@ const (
 
 // NewSession prepares initiating metadata before any physical admission lock.
 func NewSession(ctx context.Context, link *transport.Link) *Session {
-	outbounds := session.OutboundsFromContext(ctx)
-	target := outbounds[len(outbounds)-1].Target
+	request := session.FromContext(ctx)
+	target := request.CurrentOutbound().Target
 	s := &Session{
 		input: link.Reader, output: link.Writer, target: target,
 		globalID: xudp.GetGlobalID(ctx), first: true,
 	}
-	if session.IsReverseMuxFromContext(ctx) {
-		s.inbound = session.InboundFromContext(ctx)
+	if request != nil && request.Options.IsReverseMux {
+		s.inbound = request.Inbound
 	}
 	return s
 }

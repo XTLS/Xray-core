@@ -111,23 +111,19 @@ func (d *DokodemoDoor) Process(ctx context.Context, network net.Network, conn st
 
 	destinationOverridden := false
 	if d.config.FollowRedirect {
-		outbounds := session.OutboundsFromContext(ctx)
-		if len(outbounds) > 0 {
-			ob := outbounds[len(outbounds)-1]
-			if ob.Target.IsValid() {
-				dest = ob.Target
-				destinationOverridden = true
-			}
+		if ob := session.FromContext(ctx).CurrentOutbound(); ob != nil && ob.Target.IsValid() {
+			dest = ob.Target
+			destinationOverridden = true
 		}
 		iConn := stat.TryUnwrapStatsConn(conn)
 		if tlsConn, ok := iConn.(tls.Interface); ok && !destinationOverridden {
 			if serverName := tlsConn.HandshakeContextServerName(ctx); serverName != "" {
 				dest.Address = net.DomainAddress(serverName)
 				destinationOverridden = true
-				ctx = session.ContextWithMitmServerName(ctx, serverName)
+				ctx = session.Update(ctx, func(s *session.Session) { s.Options.MitmServerName = serverName })
 			}
 			if tlsConn.NegotiatedProtocol() != "h2" {
-				ctx = session.ContextWithMitmAlpn11(ctx, true)
+				ctx = session.Update(ctx, func(s *session.Session) { s.Options.MitmAlpn11 = true })
 			}
 		}
 	}
@@ -135,7 +131,10 @@ func (d *DokodemoDoor) Process(ctx context.Context, network net.Network, conn st
 		return errors.New("unable to get destination")
 	}
 
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	inbound.Name = "dokodemo-door"
 	inbound.CanSpliceCopy = 1
 	inbound.User = &protocol.MemoryUser{

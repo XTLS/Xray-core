@@ -35,13 +35,13 @@ func newLinkPair() (*transport.Link, *transport.Link) {
 
 func TestRegressionOutboundLeak(t *testing.T) {
 	originalOutbounds := []*session.Outbound{{}}
-	serverCtx := session.ContextWithOutbounds(context.Background(), originalOutbounds)
+	serverCtx := session.WithSession(context.Background(), &session.Session{Outbounds: originalOutbounds})
 
 	websiteUplink, websiteDownlink := newLinkPair()
 
 	dispatch := func(ctx context.Context, dest net.Destination, link *transport.Link) error {
 		// Emulate DefaultDispatcher's context mutation while forwarding real data.
-		ob := session.OutboundsFromContext(ctx)[0]
+		ob := session.FromContext(ctx).CurrentOutbound()
 		ob.Target = dest
 		return task.Run(ctx,
 			func() error { return buf.Copy(link.Reader, websiteDownlink.Writer) },
@@ -53,9 +53,9 @@ func TestRegressionOutboundLeak(t *testing.T) {
 
 	client := multiplex.NewClientWorker(context.Background(), *multiplexServerDownlink, multiplex.ClientStrategy{})
 
-	clientCtx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
+	clientCtx := session.WithSession(context.Background(), &session.Session{Outbounds: []*session.Outbound{{
 		Target: net.TCPDestination(net.DomainAddress("www.example.com"), 80),
-	}})
+	}}})
 
 	multiplexClientUplink, multiplexClientDownlink := newLinkPair()
 
@@ -99,7 +99,7 @@ func TestRegressionOutboundLeak(t *testing.T) {
 		t.Error("download: ", res)
 	}
 
-	outbounds := session.OutboundsFromContext(serverCtx)
+	outbounds := session.FromContext(serverCtx).Outbounds
 	if outbounds[0] != originalOutbounds[0] {
 		t.Error("outbound got reassigned: ", outbounds[0])
 	}

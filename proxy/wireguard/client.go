@@ -206,9 +206,8 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 
 // Process implements proxy.Outbound.Process.
 func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
-	if !ob.Target.IsValid() {
+	ob := session.FromContext(ctx).CurrentOutbound()
+	if ob == nil || !ob.Target.IsValid() {
 		return errors.New("target not specified")
 	}
 	ob.Name = "wireguard"
@@ -221,7 +220,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 
 	var newCtx context.Context
 	var newCancel context.CancelFunc
-	if session.TimeoutOnlyFromContext(ctx) {
+	if s := session.FromContext(ctx); s != nil && s.Options.TimeoutOnly {
 		newCtx, newCancel = context.WithCancel(context.Background())
 	}
 

@@ -64,8 +64,7 @@ func (c *Client) Dispatch(ctx context.Context, link *transport.Link) (bool, erro
 		return false, nil
 	}
 	pool := c.tcp
-	outbounds := session.OutboundsFromContext(ctx)
-	target := outbounds[len(outbounds)-1].Target
+	target := session.FromContext(ctx).CurrentOutbound().Target
 	if target.Network == net.Network_UDP && c.udp != nil {
 		pool = c.udp
 	}
@@ -97,7 +96,7 @@ func Dispatch(ctx context.Context, link *transport.Link, admit func(context.Cont
 	}
 	go fetchInput(ctx, s)
 	callerDone := ctx.Done()
-	if session.TimeoutOnlyFromContext(ctx) {
+	if s := session.FromContext(ctx); s != nil && s.Options.TimeoutOnly {
 		callerDone = nil
 	}
 	select {

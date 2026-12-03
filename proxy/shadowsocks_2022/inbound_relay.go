@@ -115,7 +115,10 @@ func (i *RelayInbound) Network() []net.Network {
 }
 
 func (i *RelayInbound) Process(ctx context.Context, network net.Network, connection stat.Connection, dispatcher routing.Dispatcher) error {
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	inbound.Name = "shadowsocks-2022-relay"
 	inbound.CanSpliceCopy = 3
 
@@ -167,7 +170,10 @@ func (i *RelayInbound) processTCP(ctx context.Context, conn net.Conn, dispatcher
 	}
 	conn.SetReadDeadline(time.Time{})
 
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	inbound.User = &protocol.MemoryUser{
 		Email: targetDest.email,
 		Level: targetDest.level,

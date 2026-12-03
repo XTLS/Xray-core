@@ -157,7 +157,10 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 		Writer: downlinkWriter,
 	}
 
-	sessionInbound := session.InboundFromContext(ctx)
+	var sessionInbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		sessionInbound = s.Inbound
+	}
 	var user *protocol.MemoryUser
 	if sessionInbound != nil {
 		user = sessionInbound.User
@@ -193,7 +196,10 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 }
 
 func WrapLink(ctx context.Context, policyManager policy.Manager, statsManager stats.Manager, link *transport.Link) *transport.Link {
-	sessionInbound := session.InboundFromContext(ctx)
+	var sessionInbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		sessionInbound = s.Inbound
+	}
 	var user *protocol.MemoryUser
 	if sessionInbound != nil {
 		user = sessionInbound.User
@@ -271,24 +277,36 @@ func (d *DefaultDispatcher) shouldOverride(ctx context.Context, result SniffResu
 	return false
 }
 
+func prepareDispatchSession(ctx context.Context, destination net.Destination) (context.Context, *session.Outbound, *session.Content) {
+	s := session.FromContext(ctx)
+	ob := s.CurrentOutbound()
+	var content *session.Content
+	if s != nil {
+		content = s.Content
+	}
+	if ob == nil || content == nil {
+		ctx = session.Update(ctx, func(s *session.Session) {
+			if ob == nil {
+				ob = new(session.Outbound)
+				s.Outbounds = []*session.Outbound{ob}
+			}
+			if content == nil {
+				content = new(session.Content)
+				s.Content = content
+			}
+		})
+	}
+	ob.OriginalTarget = destination
+	ob.Target = destination
+	return ctx, ob, content
+}
+
 // Dispatch implements routing.Dispatcher.
 func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destination) (*transport.Link, error) {
 	if !destination.IsValid() {
 		panic("Dispatcher: Invalid destination.")
 	}
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 {
-		outbounds = []*session.Outbound{{}}
-		ctx = session.ContextWithOutbounds(ctx, outbounds)
-	}
-	ob := outbounds[len(outbounds)-1]
-	ob.OriginalTarget = destination
-	ob.Target = destination
-	content := session.ContentFromContext(ctx)
-	if content == nil {
-		content = new(session.Content)
-		ctx = session.ContextWithContent(ctx, content)
-	}
+	ctx, ob, content := prepareDispatchSession(ctx, destination)
 
 	sniffingRequest := content.SniffingRequest
 	inbound, outbound := d.getLink(ctx)
@@ -333,19 +351,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 	if !destination.IsValid() {
 		return errors.New("Dispatcher: Invalid destination.")
 	}
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 {
-		outbounds = []*session.Outbound{{}}
-		ctx = session.ContextWithOutbounds(ctx, outbounds)
-	}
-	ob := outbounds[len(outbounds)-1]
-	ob.OriginalTarget = destination
-	ob.Target = destination
-	content := session.ContentFromContext(ctx)
-	if content == nil {
-		content = new(session.Content)
-		ctx = session.ContextWithContent(ctx, content)
-	}
+	ctx, ob, content := prepareDispatchSession(ctx, destination)
 	outbound = WrapLink(ctx, d.policy, d.stats, outbound)
 	sniffingRequest := content.SniffingRequest
 	if !sniffingRequest.Enabled {
@@ -440,16 +446,17 @@ func sniffer(ctx context.Context, cReader *cachedReader, metadataOnly bool, netw
 }
 
 func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.Link, destination net.Destination) {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+	s := session.FromContext(ctx)
+	ob := s.CurrentOutbound()
 
 	var handler outbound.Handler
 
 	routingLink := routing_session.AsRoutingContext(ctx)
 	inTag := routingLink.GetInboundTag()
 	isPickRoute := 0
-	if forcedOutboundTag := session.GetForcedOutboundTagFromContext(ctx); forcedOutboundTag != "" {
-		ctx = session.SetForcedOutboundTagToContext(ctx, "")
+	if s != nil && s.Options.ForcedOutbound != "" {
+		forcedOutboundTag := s.Options.ForcedOutbound
+		ctx = session.Update(ctx, func(s *session.Session) { s.Options.ForcedOutbound = "" })
 		if h := d.ohm.GetHandler(forcedOutboundTag); h != nil {
 			isPickRoute = 1
 			errors.LogInfo(ctx, "taking platform initialized detour [", forcedOutboundTag, "] for [", destination, "]")

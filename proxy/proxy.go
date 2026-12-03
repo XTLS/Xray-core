@@ -272,9 +272,9 @@ func (w *VisionReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 		}
 		w.rawInput = nil
 
-		if inbound := session.InboundFromContext(w.ctx); inbound != nil && inbound.Conn != nil {
-			// if w.isUplink && inbound.CanSpliceCopy == 2 { // TODO: enable uplink splice
-			// 	inbound.CanSpliceCopy = 1
+		if s := session.FromContext(w.ctx); s != nil && s.Inbound != nil && s.Inbound.Conn != nil {
+			// if w.isUplink && s.Inbound.CanSpliceCopy == 2 { // TODO: enable uplink splice
+			// 	s.Inbound.CanSpliceCopy = 1
 			// }
 			if !w.isUplink && w.ob != nil && w.ob.CanSpliceCopy == 2 { // ob need to be passed in due to context can have more than one ob
 				w.ob.CanSpliceCopy = 1
@@ -296,7 +296,6 @@ type VisionWriter struct {
 	ctx          context.Context
 	isUplink     bool
 	conn         net.Conn
-	ob           *session.Outbound
 
 	// internal
 	writeOnceUserUUID  []byte
@@ -305,7 +304,7 @@ type VisionWriter struct {
 	testseed []uint32
 }
 
-func NewVisionWriter(writer buf.Writer, trafficState *TrafficState, isUplink bool, ctx context.Context, conn net.Conn, ob *session.Outbound, testseed []uint32) *VisionWriter {
+func NewVisionWriter(writer buf.Writer, trafficState *TrafficState, isUplink bool, ctx context.Context, conn net.Conn, testseed []uint32) *VisionWriter {
 	w := make([]byte, len(trafficState.UserUUID))
 	copy(w, trafficState.UserUUID)
 	if len(testseed) < 4 {
@@ -318,7 +317,6 @@ func NewVisionWriter(writer buf.Writer, trafficState *TrafficState, isUplink boo
 		writeOnceUserUUID: w,
 		isUplink:          isUplink,
 		conn:              conn,
-		ob:                ob,
 		testseed:          testseed,
 	}
 }
@@ -336,13 +334,11 @@ func (w *VisionWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	}
 
 	if *switchToDirectCopy {
-		if inbound := session.InboundFromContext(w.ctx); inbound != nil {
+		if s := session.FromContext(w.ctx); s != nil && s.Inbound != nil {
+			inbound := s.Inbound
 			if !w.isUplink && inbound.CanSpliceCopy == 2 {
 				spliceReadyInbound = inbound
 			}
-			// if w.isUplink && w.ob != nil && w.ob.CanSpliceCopy == 2 { // TODO: enable uplink splice
-			// 	w.ob.CanSpliceCopy = 1
-			// }
 		}
 		SuppressOuterCloseNotify(w.conn)
 		rawConn, _, writerCounter := UnwrapRawConn(w.conn)
@@ -744,25 +740,19 @@ func CopyRawConnIfExist(ctx context.Context, readerConn net.Conn, writerConn net
 	if !ok || readerConn == nil || writerConn == nil {
 		return readV(ctx, reader, writer, timer, readCounter)
 	}
-	inbound := session.InboundFromContext(ctx)
-	if inbound == nil || inbound.CanSpliceCopy == 3 {
+	s := session.FromContext(ctx)
+	if s == nil || s.Inbound == nil || s.Inbound.CanSpliceCopy == 3 || len(s.Outbounds) == 0 {
 		return readV(ctx, reader, writer, timer, readCounter)
 	}
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 {
-		return readV(ctx, reader, writer, timer, readCounter)
-	}
-	for _, ob := range outbounds {
+	for _, ob := range s.Outbounds {
 		if ob.CanSpliceCopy == 3 {
 			return readV(ctx, reader, writer, timer, readCounter)
 		}
 	}
 
 	for {
-		inbound := session.InboundFromContext(ctx)
-		outbounds := session.OutboundsFromContext(ctx)
-		splice := inbound.CanSpliceCopy == 1
-		for _, ob := range outbounds {
+		splice := s.Inbound.CanSpliceCopy == 1
+		for _, ob := range s.Outbounds {
 			if ob.CanSpliceCopy != 1 {
 				splice = false
 			}

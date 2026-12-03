@@ -111,7 +111,6 @@ func (w *tcpWorker) callback(connCtx context.Context, conn stat.Connection) {
 			outbounds[0].Target = dest
 		}
 	}
-	ctx = session.ContextWithOutbounds(ctx, outbounds)
 
 	if w.uplinkCounter != nil || w.downlinkCounter != nil {
 		conn = &stat.CounterConnection{
@@ -120,17 +119,21 @@ func (w *tcpWorker) callback(connCtx context.Context, conn stat.Connection) {
 			WriteCounter: w.downlinkCounter,
 		}
 	}
-	ctx = session.ContextWithInbound(ctx, &session.Inbound{
-		Source:  net.DestinationFromAddr(conn.RemoteAddr()),
-		Local:   net.DestinationFromAddr(conn.LocalAddr()),
-		Gateway: net.TCPDestination(w.address, w.port),
-		Tag:     w.tag,
-		Conn:    conn,
-	})
-
-	content := new(session.Content)
-	content.SniffingRequest = w.sniffingRequest
-	ctx = session.ContextWithContent(ctx, content)
+	s := &session.Session{
+		Inbound: &session.Inbound{
+			Source:  net.DestinationFromAddr(conn.RemoteAddr()),
+			Local:   net.DestinationFromAddr(conn.LocalAddr()),
+			Gateway: net.TCPDestination(w.address, w.port),
+			Tag:     w.tag,
+			Conn:    conn,
+		},
+		Outbounds: outbounds,
+		Content:   &session.Content{SniffingRequest: w.sniffingRequest},
+	}
+	if parent := session.FromContext(ctx); parent != nil {
+		s.Options = parent.Options
+	}
+	ctx = session.WithSession(ctx, s)
 
 	if err := w.proxy.Process(ctx, net.Network_TCP, conn, w.dispatcher); err != nil {
 		errors.LogInfoInner(ctx, err, "connection ends")
@@ -357,7 +360,6 @@ func (w *udpWorker) callback(b *buf.Buffer, source net.Destination, originalDest
 			if originalDest.IsValid() {
 				outbounds[0].Target = originalDest
 			}
-			ctx = session.ContextWithOutbounds(ctx, outbounds)
 			local := net.DestinationFromAddr(w.hub.Addr())
 			if local.Address == net.AnyIP || local.Address == net.AnyIPv6 {
 				if source.Address.Family().IsIPv4() {
@@ -367,15 +369,20 @@ func (w *udpWorker) callback(b *buf.Buffer, source net.Destination, originalDest
 				}
 			}
 
-			ctx = session.ContextWithInbound(ctx, &session.Inbound{
-				Source:  source,
-				Local:   local, // Due to some limitations, in UDP connections, localIP is always equal to listen interface IP
-				Gateway: net.UDPDestination(w.address, w.port),
-				Tag:     w.tag,
-			})
-			content := new(session.Content)
-			content.SniffingRequest = w.sniffingRequest
-			ctx = session.ContextWithContent(ctx, content)
+			s := &session.Session{
+				Inbound: &session.Inbound{
+					Source:  source,
+					Local:   local, // Due to some limitations, in UDP connections, localIP is always equal to listen interface IP
+					Gateway: net.UDPDestination(w.address, w.port),
+					Tag:     w.tag,
+				},
+				Outbounds: outbounds,
+				Content:   &session.Content{SniffingRequest: w.sniffingRequest},
+			}
+			if parent := session.FromContext(ctx); parent != nil {
+				s.Options = parent.Options
+			}
+			ctx = session.WithSession(ctx, s)
 			if err := w.proxy.Process(ctx, net.Network_UDP, conn, w.dispatcher); err != nil {
 				errors.LogInfoInner(ctx, err, "connection ends")
 			}
@@ -527,17 +534,21 @@ func (w *dsWorker) callback(connCtx context.Context, conn stat.Connection) {
 			WriteCounter: w.downlinkCounter,
 		}
 	}
-	ctx = session.ContextWithInbound(ctx, &session.Inbound{
-		Source:  net.DestinationFromAddr(conn.RemoteAddr()),
-		Local:   net.DestinationFromAddr(conn.LocalAddr()),
-		Gateway: net.UnixDestination(w.address),
-		Tag:     w.tag,
-		Conn:    conn,
-	})
-
-	content := new(session.Content)
-	content.SniffingRequest = w.sniffingRequest
-	ctx = session.ContextWithContent(ctx, content)
+	s := &session.Session{
+		Inbound: &session.Inbound{
+			Source:  net.DestinationFromAddr(conn.RemoteAddr()),
+			Local:   net.DestinationFromAddr(conn.LocalAddr()),
+			Gateway: net.UnixDestination(w.address),
+			Tag:     w.tag,
+			Conn:    conn,
+		},
+		Content: &session.Content{SniffingRequest: w.sniffingRequest},
+	}
+	if parent := session.FromContext(ctx); parent != nil {
+		s.Outbounds = parent.Outbounds
+		s.Options = parent.Options
+	}
+	ctx = session.WithSession(ctx, s)
 
 	if err := w.proxy.Process(ctx, net.Network_UNIX, conn, w.dispatcher); err != nil {
 		errors.LogInfoInner(ctx, err, "connection ends")

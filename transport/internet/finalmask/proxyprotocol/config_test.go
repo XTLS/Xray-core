@@ -24,8 +24,10 @@ func TestClientHeader(t *testing.T) {
 				defer listener.Close()
 				ctx := context.Background()
 				if sourceIP != "" {
-					ctx = session.ContextWithInbound(ctx, &session.Inbound{
-						Source: net.TCPDestination(net.ParseAddress(sourceIP), 12345),
+					ctx = session.Update(ctx, func(s *session.Session) {
+						s.Inbound = &session.Inbound{
+							Source: net.TCPDestination(net.ParseAddress(sourceIP), 12345),
+						}
 					})
 				}
 				fm := finalmask.NewFinalMask([]finalmask.TCPMask{&Config{Version: version}}, nil,

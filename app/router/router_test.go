@@ -46,9 +46,9 @@ func TestSimpleRouter(t *testing.T) {
 		HandlerSelector: mockHs,
 	}, nil))
 
-	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
+	ctx := session.WithSession(context.Background(), &session.Session{Outbounds: []*session.Outbound{{
 		Target: net.TCPDestination(net.DomainAddress("example.com"), 80),
-	}})
+	}}})
 	route, err := r.PickRoute(routing_session.AsRoutingContext(ctx))
 	common.Must(err)
 	if tag := route.GetOutboundTag(); tag != "test" {
@@ -89,9 +89,9 @@ func TestSimpleBalancer(t *testing.T) {
 		HandlerSelector: mockHs,
 	}, nil))
 
-	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
+	ctx := session.WithSession(context.Background(), &session.Session{Outbounds: []*session.Outbound{{
 		Target: net.TCPDestination(net.DomainAddress("example.com"), 80),
-	}})
+	}}})
 	route, err := r.PickRoute(routing_session.AsRoutingContext(ctx))
 	common.Must(err)
 	if tag := route.GetOutboundTag(); tag != "test" {
@@ -182,9 +182,9 @@ func TestIPOnDemand(t *testing.T) {
 	r := new(Router)
 	common.Must(r.Init(context.TODO(), config, mockDNS, nil, nil))
 
-	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
+	ctx := session.WithSession(context.Background(), &session.Session{Outbounds: []*session.Outbound{{
 		Target: net.TCPDestination(net.DomainAddress("example.com"), 80),
-	}})
+	}}})
 	route, err := r.PickRoute(routing_session.AsRoutingContext(ctx))
 	common.Must(err)
 	if tag := route.GetOutboundTag(); tag != "test" {
@@ -226,9 +226,9 @@ func TestIPIfNonMatchDomain(t *testing.T) {
 	r := new(Router)
 	common.Must(r.Init(context.TODO(), config, mockDNS, nil, nil))
 
-	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
+	ctx := session.WithSession(context.Background(), &session.Session{Outbounds: []*session.Outbound{{
 		Target: net.TCPDestination(net.DomainAddress("example.com"), 80),
-	}})
+	}}})
 	route, err := r.PickRoute(routing_session.AsRoutingContext(ctx))
 	common.Must(err)
 	if tag := route.GetOutboundTag(); tag != "test" {
@@ -265,9 +265,9 @@ func TestIPIfNonMatchIP(t *testing.T) {
 	r := new(Router)
 	common.Must(r.Init(context.TODO(), config, mockDNS, nil, nil))
 
-	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
+	ctx := session.WithSession(context.Background(), &session.Session{Outbounds: []*session.Outbound{{
 		Target: net.TCPDestination(net.LocalHostIP, 80),
-	}})
+	}}})
 	route, err := r.PickRoute(routing_session.AsRoutingContext(ctx))
 	common.Must(err)
 	if tag := route.GetOutboundTag(); tag != "test" {

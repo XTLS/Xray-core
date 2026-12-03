@@ -68,8 +68,10 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 		return nil, errors.New("failed to parse stream config").Base(err)
 	}
 
-	newCtx := session.ContextWithInbound(ctx, &session.Inbound{Tag: tag, Source: src})
-	newCtx = session.ContextWithContent(newCtx, &session.Content{SniffingRequest: sniffingRequest})
+	newCtx := session.Update(ctx, func(s *session.Session) {
+		s.Inbound = &session.Inbound{Tag: tag, Source: src}
+		s.Content = &session.Content{SniffingRequest: sniffingRequest}
+	})
 	newCtx = session.ContextWithStreamSettings(newCtx, mss)
 
 	rawProxy, err := common.CreateObject(newCtx, proxyConfig)

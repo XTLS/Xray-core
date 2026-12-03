@@ -19,8 +19,10 @@ func DialTaggedOutbound(ctx context.Context, dispatcher routing.Dispatcher, dest
 	content := new(session.Content)
 	content.SkipDNSResolve = tag != ""
 
-	ctx = session.ContextWithContent(ctx, content)
-	ctx = session.SetForcedOutboundTagToContext(ctx, tag)
+	ctx = session.Update(ctx, func(s *session.Session) {
+		s.Content = content
+		s.Options.ForcedOutbound = tag
+	})
 
 	r, err := dispatcher.Dispatch(ctx, dest)
 	if err != nil {

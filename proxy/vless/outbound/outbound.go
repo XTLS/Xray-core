@@ -107,19 +107,23 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 	if a.Reverse == nil {
 		handler.testpre = a.Testpre
 	} else {
-		rvsCtx := session.ContextWithInbound(ctx, &session.Inbound{
-			Tag:           a.Reverse.Tag,
-			Name:          "vless-reverse",
-			User:          handler.server.User, // TODO: email
-			CanSpliceCopy: 3,
+		rvsCtx := session.Update(ctx, func(s *session.Session) {
+			s.Inbound = &session.Inbound{
+				Tag:           a.Reverse.Tag,
+				Name:          "vless-reverse",
+				User:          handler.server.User, // TODO: email
+				CanSpliceCopy: 3,
+			}
 		})
 		if sc := a.Reverse.Sniffing; sc != nil && sc.Enabled {
 			request, err := proxymanConfig.BuildSniffingRequest(sc)
 			if err != nil {
 				return nil, errors.New("failed to build reverse sniffing request").Base(err)
 			}
-			rvsCtx = session.ContextWithContent(rvsCtx, &session.Content{
-				SniffingRequest: request,
+			rvsCtx = session.Update(rvsCtx, func(s *session.Session) {
+				s.Content = &session.Content{
+					SniffingRequest: request,
+				}
 			})
 		}
 		handler.closeReverse = reverse.StartIntranet(rvsCtx,
@@ -164,7 +168,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 func (h *Handler) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, command protocol.RequestCommand) (nativeCtx context.Context, nativeLink *transport.Link, err error) {
 	native := command != 0
 	if native {
-		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: h.server.Destination}})
+		ctx = session.Update(ctx, func(s *session.Session) { s.Outbounds = []*session.Outbound{{Target: h.server.Destination}} })
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	var rawConn stat.Connection
@@ -181,9 +185,8 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 		}
 	}()
 
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
-	if !ob.Target.IsValid() {
+	ob := session.FromContext(ctx).CurrentOutbound()
+	if ob == nil || !ob.Target.IsValid() {
 		return nil, nil, errors.New("target not specified")
 	}
 	ob.Name = "vless"
@@ -319,7 +322,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 
 	var newCtx context.Context
 	var newCancel context.CancelFunc
-	if !native && session.TimeoutOnlyFromContext(ctx) {
+	if s := session.FromContext(ctx); !native && s != nil && s.Options.TimeoutOnly {
 		newCtx, newCancel = context.WithCancel(context.Background())
 	}
 
@@ -357,7 +360,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	}
 
 	// default: serverWriter := bufferWriter
-	serverWriter := encoding.EncodeBodyAddons(bufferWriter, request, requestAddons, trafficState, true, ctx, conn, ob)
+	serverWriter := encoding.EncodeBodyAddons(bufferWriter, request, requestAddons, trafficState, true, ctx, conn)
 	if singleXUDP {
 		serverWriter = xudp.NewPacketWriter(serverWriter, target, xudp.GetGlobalID(ctx))
 	}

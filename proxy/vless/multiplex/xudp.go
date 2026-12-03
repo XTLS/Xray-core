@@ -258,7 +258,7 @@ func (w *ServerWorker) bindXUDP(ctx context.Context, meta *FrameMetadata, reader
 	if err != nil {
 		return err
 	}
-	ctx = session.ContextWithTimeoutOnly(ctx, true)
+	ctx = session.Update(ctx, func(s *session.Session) { s.Options.TimeoutOnly = true })
 	XUDPManager.Lock()
 	for {
 		x := XUDPManager.Map[meta.GlobalID]

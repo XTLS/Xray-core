@@ -62,8 +62,10 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 				if dispatcher != nil {
 					dnsCtx := toDnsContext(ctx, s.dohURL)
 					if h2c {
-						dnsCtx = session.ContextWithMitmAlpn11(dnsCtx, false) // for insurance
-						dnsCtx = session.ContextWithMitmServerName(dnsCtx, url.Hostname())
+						dnsCtx = session.Update(dnsCtx, func(s *session.Session) {
+							s.Options.MitmAlpn11 = false // for insurance
+							s.Options.MitmServerName = url.Hostname()
+						})
 					}
 					link, err := dispatcher.Dispatch(dnsCtx, dest)
 					select {
@@ -175,16 +177,11 @@ func (s *DoHNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- er
 		go func(r *dnsRequest) {
 			// generate new context for each req, using same context
 			// may cause reqs all aborted if any one encounter an error
-			dnsCtx := ctx
-
-			// reserve internal dns server requested Inbound
-			if inbound := session.InboundFromContext(ctx); inbound != nil {
-				dnsCtx = session.ContextWithInbound(dnsCtx, inbound)
-			}
-
-			dnsCtx = session.ContextWithContent(dnsCtx, &session.Content{
-				Protocol:       "https",
-				SkipDNSResolve: true,
+			dnsCtx := session.Update(ctx, func(s *session.Session) {
+				s.Content = &session.Content{
+					Protocol:       "https",
+					SkipDNSResolve: true,
+				}
 			})
 
 			// forced to use mux for DOH

@@ -201,7 +201,7 @@ func (c *carrier) readFrame(ctx context.Context, meta *FrameMetadata, reader *bu
 	switch meta.SessionStatus {
 	case SessionStatusNew:
 		if accept != nil {
-			return accept(session.ContextWithIsReverseMux(ctx, false), meta, reader)
+			return accept(session.Update(ctx, func(s *session.Session) { s.Options.IsReverseMux = false }), meta, reader)
 		}
 	case SessionStatusKeep:
 		if !data {
@@ -238,9 +238,11 @@ func (c *carrier) run(ctx context.Context, accept func(context.Context, *FrameMe
 	defer func() { c.cancel(err) }()
 	reader := &buf.BufferedReader{Reader: c.link.Reader}
 	defer func() { buf.ReleaseMulti(reader.Buffer) }()
+	s := session.FromContext(ctx)
+	isReverseMux := s != nil && s.Options.IsReverseMux
 	for !c.Closed() {
 		var meta FrameMetadata
-		err = meta.Unmarshal(reader, session.IsReverseMuxFromContext(ctx))
+		err = meta.Unmarshal(reader, isReverseMux)
 		if errors.Cause(err) == io.EOF {
 			err = nil // clean EOF before the next metadata prefix
 			return

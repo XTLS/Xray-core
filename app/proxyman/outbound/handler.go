@@ -124,10 +124,10 @@ func (h *Handler) Tag() string {
 
 // Dispatch implements proxy.Outbound.Dispatch.
 func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+	s := session.FromContext(ctx)
+	ob := s.CurrentOutbound()
 	if h.senderSettings != nil && h.senderSettings.TargetStrategy.HasStrategy() && ob.Target.Address.Family().IsDomain() {
-		if session.SkipDNSResolveFromContext(ctx) {
+		if s != nil && s.Content != nil && s.Content.SkipDNSResolve {
 			errors.LogInfo(ctx, "bypassing targetStrategy ", h.senderSettings.TargetStrategy, " for ", ob.Target, "; preserving target domain")
 		} else {
 			strategy := h.senderSettings.TargetStrategy
@@ -139,7 +139,9 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 				errors.LogInfoInner(ctx, err, "failed to resolve ip for target ", ob.Target.Address.Domain())
 				if h.senderSettings.TargetStrategy.ForceIP() {
 					err := errors.New("failed to resolve ip for target ", ob.Target.Address.Domain()).Base(err)
-					session.SubmitOutboundErrorToOriginator(ctx, err)
+					if s != nil && s.Options.ErrorFeedback != nil {
+						s.Options.ErrorFeedback.SubmitError(err)
+					}
 					common.Interrupt(link.Writer)
 					common.Interrupt(link.Reader)
 					return
@@ -174,7 +176,9 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 	if err != nil {
 		// Ensure outbound ray is properly closed.
 		err := errors.New("failed to process outbound traffic").Base(err)
-		session.SubmitOutboundErrorToOriginator(ctx, err)
+		if s != nil && s.Options.ErrorFeedback != nil {
+			s.Options.ErrorFeedback.SubmitError(err)
+		}
 		errors.LogInfo(ctx, err.Error())
 		common.Interrupt(writer)
 	} else {
@@ -194,8 +198,7 @@ func (h *Handler) DestIpAddress() net.IP {
 // Dial implements internet.Dialer.
 func (h *Handler) Dial(ctx context.Context, dest net.Destination) (stat.Connection, error) {
 	if h.senderSettings != nil && h.senderSettings.Via != nil {
-		outbounds := session.OutboundsFromContext(ctx)
-		ob := outbounds[len(outbounds)-1]
+		ob := session.FromContext(ctx).CurrentOutbound()
 		h.SetOutboundGateway(ctx, ob)
 	}
 
@@ -214,14 +217,16 @@ func (h *Handler) SetOutboundGateway(ctx context.Context, ob *session.Outbound) 
 		case h.senderSettings.ViaCidr != "":
 			ob.Gateway = ParseRandomIP(addr, h.senderSettings.ViaCidr)
 		case domain == "origin":
-			if inbound := session.InboundFromContext(ctx); inbound != nil {
+			if s := session.FromContext(ctx); s != nil && s.Inbound != nil {
+				inbound := s.Inbound
 				if inbound.Local.IsValid() && inbound.Local.Address.Family().IsIP() {
 					ob.Gateway = inbound.Local.Address
 					errors.LogDebug(ctx, "use inbound local ip as sendthrough: ", inbound.Local.Address.String())
 				}
 			}
 		case domain == "srcip":
-			if inbound := session.InboundFromContext(ctx); inbound != nil {
+			if s := session.FromContext(ctx); s != nil && s.Inbound != nil {
+				inbound := s.Inbound
 				if inbound.Source.IsValid() && inbound.Source.Address.Family().IsIP() {
 					ob.Gateway = inbound.Source.Address
 					errors.LogDebug(ctx, "use inbound source ip as sendthrough: ", inbound.Source.Address.String())

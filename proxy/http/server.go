@@ -90,7 +90,10 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 // We need to add it back
 // Other parts are the same as the process function
 func (s *Server) ProcessWithFirstbyte(ctx context.Context, network net.Network, conn stat.Connection, dispatcher routing.Dispatcher, firstbyte ...byte) error {
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	inbound.Name = "http"
 	inbound.CanSpliceCopy = 2
 	inbound.User = &protocol.MemoryUser{
@@ -242,7 +245,7 @@ func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, wri
 		content.SetAttribute(strings.ToLower(key), value)
 	}
 
-	ctx = session.ContextWithContent(ctx, content)
+	ctx = session.Update(ctx, func(s *session.Session) { s.Content = content })
 
 	link, err := dispatcher.Dispatch(ctx, dest)
 	if err != nil {

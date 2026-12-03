@@ -120,8 +120,14 @@ func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *in
 			address := net.ParseAddress(rawHost)
 
 			gctx = c.ContextWithID(gctx, c.IDFromContext(ctx))
-			gctx = session.ContextWithOutbounds(gctx, session.OutboundsFromContext(ctx))
-			gctx = session.ContextWithTimeoutOnly(gctx, true)
+			gctx = session.Update(gctx, func(s *session.Session) {
+				if parent := session.FromContext(ctx); parent != nil {
+					s.Outbounds = parent.Outbounds
+				} else {
+					s.Outbounds = nil
+				}
+				s.Options.TimeoutOnly = true
+			})
 
 			var c net.Conn
 			if streamSettings.FinalMask != nil {

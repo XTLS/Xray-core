@@ -230,7 +230,10 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		errors.LogInfoInner(ctx, err, "unable to set back read deadline")
 	}
 
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	inbound.Name = "vmess"
 	inbound.CanSpliceCopy = 3
 	inbound.User = request.User

@@ -66,14 +66,16 @@ var verifyDNSRouting = func(ctx context.Context, inboundTag, source, address str
 
 	// A real query from this interface carries a source address, and rules may
 	// match on it, so the probe has to carry one too.
-	queryCtx := session.ContextWithInbound(ctx, &session.Inbound{
-		Name:   "tun",
-		Tag:    inboundTag,
-		Source: xnet.UDPDestination(xnet.IPAddress(src.AsSlice()), probeSourcePort),
+	queryCtx := session.Update(ctx, func(s *session.Session) {
+		s.Inbound = &session.Inbound{
+			Name:   "tun",
+			Tag:    inboundTag,
+			Source: xnet.UDPDestination(xnet.IPAddress(src.AsSlice()), probeSourcePort),
+		}
+		s.Outbounds = []*session.Outbound{{
+			Target: xnet.UDPDestination(xnet.IPAddress(ip.AsSlice()), 53),
+		}}
 	})
-	queryCtx = session.ContextWithOutbounds(queryCtx, []*session.Outbound{{
-		Target: xnet.UDPDestination(xnet.IPAddress(ip.AsSlice()), 53),
-	}})
 
 	route, err := router.PickRoute(routingsession.AsRoutingContext(queryCtx))
 	if err != nil {

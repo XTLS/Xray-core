@@ -176,11 +176,13 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 		local:      local,
 		tunnels:    make(map[netip.Addr]*serverTunnel),
 	}
-	if inbound := session.InboundFromContext(ctx); inbound != nil {
-		s.tag = inbound.Tag
-	}
-	if content := session.ContentFromContext(ctx); content != nil {
-		s.sniffing = content.SniffingRequest
+	if request := session.FromContext(ctx); request != nil {
+		if request.Inbound != nil {
+			s.tag = request.Inbound.Tag
+		}
+		if request.Content != nil {
+			s.sniffing = request.Content.SniffingRequest
+		}
 	}
 	dev, _, err := wireguard.CreateNetTUN(local, nil, mtu, s)
 	if err != nil {
@@ -265,7 +267,10 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 	if !ok {
 		return errors.New("not a MASQUE connection")
 	}
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	inbound.Name = "masque"
 	inbound.CanSpliceCopy = 3
 
@@ -521,11 +526,11 @@ func (s *Server) HandleConnection(conn net.Conn, dest net.Destination) {
 		Source:        source,
 		User:          t.user,
 	}
-	ctx = session.ContextWithInbound(ctx, &inbound)
-	ctx = session.ContextWithContent(ctx, &session.Content{
-		SniffingRequest: s.sniffing,
+	ctx = session.Update(ctx, func(request *session.Session) {
+		request.Inbound = &inbound
+		request.Content = &session.Content{SniffingRequest: s.sniffing}
 	})
-	ctx = session.SubContextFromMuxInbound(ctx)
+	ctx = session.ForkForMux(ctx)
 	ctx = log.ContextWithAccessMessage(ctx, &log.AccessMessage{
 		From:   source,
 		To:     dest,

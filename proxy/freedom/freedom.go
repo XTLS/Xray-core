@@ -311,9 +311,8 @@ func isValidAddress(addr *net.IPOrDomain) bool {
 
 // Process implements proxy.Outbound.
 func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
-	if !ob.Target.IsValid() {
+	ob := session.FromContext(ctx).CurrentOutbound()
+	if ob == nil || !ob.Target.IsValid() {
 		return errors.New("target not specified.")
 	}
 	ob.Name = "freedom"
@@ -325,7 +324,10 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 			return h.blackhole(ctx, link.Reader, link.Writer, rule, &ob.Target)
 		}
 	}
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	var defaultRule *Firewall
 	if !h.usesDialerProxy { // freedom is not the final outbound, firewall does not apply (and the domain is not resolved)
 		defaultRule = getDefaultRule(inbound)
@@ -351,7 +353,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 		}
 	}
 
-	if h.resolveStrategy.HasStrategy() && session.SkipDNSResolveFromContext(ctx) {
+	if s := session.FromContext(ctx); h.resolveStrategy.HasStrategy() && s != nil && s.Content != nil && s.Content.SkipDNSResolve {
 		errors.LogInfo(ctx, "DNS-origin connection to ", destination, " may recursively resolve with sockopt.domainStrategy ", h.resolveStrategy)
 	}
 
@@ -435,7 +437,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 
 	var newCtx context.Context
 	var newCancel context.CancelFunc
-	if session.TimeoutOnlyFromContext(ctx) {
+	if s := session.FromContext(ctx); s != nil && s.Options.TimeoutOnly {
 		newCtx, newCancel = context.WithCancel(context.Background())
 	}
 
@@ -489,7 +491,8 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 		if destination.Network == net.Network_TCP && useSplice.Load() && proxy.IsRAWTransportWithoutSecurity(conn) { // it would be tls conn in special use case of MITM, we need to let link handle traffic
 			var writeConn net.Conn
 			var inTimer *signal.ActivityTimer
-			if inbound := session.InboundFromContext(ctx); inbound != nil && inbound.Conn != nil {
+			if s := session.FromContext(ctx); s != nil && s.Inbound != nil && s.Inbound.Conn != nil {
+				inbound := s.Inbound
 				writeConn = inbound.Conn
 				inTimer = inbound.Timer
 			}

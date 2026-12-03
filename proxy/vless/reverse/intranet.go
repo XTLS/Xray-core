@@ -52,7 +52,7 @@ func StartIntranet(ctx context.Context, dispatch func(context.Context, net.Desti
 				continue
 			}
 			w := &intranetWorker{dispatch: dispatch}
-			w.worker = multiplex.NewServerWorker(session.ContextWithIsReverseMux(physical, true), w.handle, link)
+			w.worker = multiplex.NewServerWorker(session.Update(physical, func(s *session.Session) { s.Options.IsReverseMux = true }), w.handle, link)
 			workers = append(workers, w)
 		}
 	}()

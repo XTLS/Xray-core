@@ -217,12 +217,12 @@ func (s *DNS) Close() error {
 
 // IsOwnLink implements proxy.dns.ownLinkVerifier
 func (s *DNS) IsOwnLink(ctx context.Context) bool {
-	inbound := session.InboundFromContext(ctx)
-	if inbound == nil {
+	request := session.FromContext(ctx)
+	if request == nil || request.Inbound == nil {
 		return false
 	}
 	for _, client := range s.clients {
-		if client.tag == inbound.Tag {
+		if client.tag == request.Inbound.Tag {
 			return true
 		}
 	}

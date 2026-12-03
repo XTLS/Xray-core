@@ -92,7 +92,7 @@ func TestProcessAuthenticatedUser(t *testing.T) {
 			defer conn.Close()
 			_, isUDP := conn.(*hysteria.InterConn)
 			inbound := &session.Inbound{}
-			ctx = session.ContextWithInbound(ctx, inbound)
+			ctx = session.Update(ctx, func(s *session.Session) { s.Inbound = inbound })
 			var dest net.Destination
 			dispatcher := dispatchLinkFunc{dispatchLink: func(ctx context.Context, target net.Destination, link *transport.Link) error {
 				dest = target
