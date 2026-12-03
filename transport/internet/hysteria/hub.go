@@ -30,6 +30,7 @@ import (
 type httpHandler struct {
 	sync.Mutex
 
+	ctx         context.Context
 	validator   *account.Validator
 	config      *Config
 	masqHandler http.Handler
@@ -93,6 +94,7 @@ func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
 
 			if h.validator != nil {
 				udpSM := &udpSessionManager{
+					ctx:  h.ctx,
 					conn: h.conn,
 					m:    make(map[uint32]*InterConn),
 
@@ -132,7 +134,7 @@ func (h *httpHandler) StreamDispatcher(ft http3.FrameType, stream *quic.Stream, 
 			return false, err
 		}
 
-		h.addConn(&interConn{
+		h.addConn(h.ctx, &interConn{
 			stream: stream,
 			local:  h.conn.LocalAddr(),
 			remote: h.conn.RemoteAddr(),
@@ -147,6 +149,7 @@ func (h *httpHandler) StreamDispatcher(ft http3.FrameType, stream *quic.Stream, 
 }
 
 type Listener struct {
+	ctx         context.Context
 	validator   *account.Validator
 	config      *Config
 	masqHandler http.Handler
@@ -159,7 +162,12 @@ type Listener struct {
 }
 
 func (l *Listener) handleClient(conn *quic.Conn) {
+	clientCtx, cancel := context.WithCancel(l.ctx)
+	defer cancel()
+	stop := context.AfterFunc(conn.Context(), cancel)
+	defer stop()
 	handler := &httpHandler{
+		ctx:         clientCtx,
 		validator:   l.validator,
 		config:      l.config,
 		masqHandler: l.masqHandler,
@@ -198,6 +206,9 @@ func (l *Listener) Close() error {
 }
 
 func Listen(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, handler internet.ConnHandler) (internet.Listener, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if address.Family().IsDomain() {
 		return nil, errors.New("address is domain")
 	}
@@ -348,6 +359,7 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 	}
 
 	l := &Listener{
+		ctx:         ctx,
 		validator:   validator,
 		config:      config,
 		masqHandler: masqHandler,

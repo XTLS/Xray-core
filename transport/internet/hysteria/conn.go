@@ -168,6 +168,7 @@ func (c *InterConn) SetWriteDeadline(t time.Time) error {
 type udpSessionManager struct {
 	sync.RWMutex
 
+	ctx    context.Context
 	conn   *quic.Conn
 	m      map[uint32]*InterConn
 	next   uint32
@@ -303,7 +304,7 @@ func (m *udpSessionManager) feed(id uint32, d []byte) {
 		}
 		udpConn.user = m.user
 		m.m[id] = udpConn
-		m.addConn(udpConn)
+		m.addConn(m.ctx, udpConn)
 	}
 
 	select {

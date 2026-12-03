@@ -72,11 +72,13 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 	}
 	remoteAddr = http_proto.ApplyTrustedXForwardedFor(request.Header, trustedXFF, remoteAddr)
 
-	h.ln.addConn(NewConnection(conn, remoteAddr, extraReader, h.ln.config.HeartbeatPeriod))
+	// The upgraded connection outlives ServeHTTP and its request context.
+	h.ln.addConn(h.ln.ctx, NewConnection(conn, remoteAddr, extraReader, h.ln.config.HeartbeatPeriod))
 }
 
 type Listener struct {
 	sync.Mutex
+	ctx      context.Context
 	server   http.Server
 	listener net.Listener
 	config   *Config
@@ -84,7 +86,11 @@ type Listener struct {
 }
 
 func ListenWS(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (internet.Listener, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	l := &Listener{
+		ctx:     ctx,
 		addConn: addConn,
 	}
 	wsSettings := streamSettings.ProtocolSettings.(*Config)

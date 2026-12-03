@@ -21,6 +21,7 @@ import (
 )
 
 type server struct {
+	ctx            context.Context
 	config         *Config
 	addConn        internet.ConnHandler
 	innnerListener net.Listener
@@ -42,7 +43,7 @@ func (s *server) Handle(conn net.Conn) {
 		errors.LogInfoInner(context.Background(), err, "failed to handle request")
 		return
 	}
-	s.addConn(upgradedConn)
+	s.addConn(s.ctx, upgradedConn)
 }
 
 // upgrade execute a fake websocket upgrade process and return the available connection
@@ -122,6 +123,9 @@ func (s *server) keepAccepting() {
 }
 
 func ListenHTTPUpgrade(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (internet.Listener, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	transportConfiguration := streamSettings.ProtocolSettings.(*Config)
 	if transportConfiguration != nil {
 		if streamSettings.SocketSettings == nil {
@@ -158,6 +162,7 @@ func ListenHTTPUpgrade(ctx context.Context, address net.Address, port net.Port, 
 	}
 
 	serverInstance := &server{
+		ctx:            ctx,
 		config:         transportConfiguration,
 		addConn:        addConn,
 		innnerListener: listener,

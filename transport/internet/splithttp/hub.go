@@ -391,11 +391,15 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			conn.reader = currentSession.uploadQueue
 		}
 
-		h.ln.addConn(stat.Connection(&conn))
+		connCtx, cancel := context.WithCancel(h.ln.ctx)
+		defer cancel()
+		stop := context.AfterFunc(request.Context(), cancel)
+		defer stop()
+		h.ln.addConn(connCtx, stat.Connection(&conn))
 
 		// "A ResponseWriter may not be used after [Handler.ServeHTTP] has returned."
 		select {
-		case <-request.Context().Done():
+		case <-connCtx.Done():
 		case <-httpSC.Wait():
 		}
 
@@ -434,6 +438,7 @@ func (c *httpServerConn) Close() error {
 
 type Listener struct {
 	sync.Mutex
+	ctx        context.Context
 	server     http.Server
 	h3server   *http3.Server
 	listener   net.Listener
@@ -444,7 +449,11 @@ type Listener struct {
 }
 
 func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (internet.Listener, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	l := &Listener{
+		ctx:     ctx,
 		addConn: addConn,
 	}
 	l.config = streamSettings.ProtocolSettings.(*Config)
