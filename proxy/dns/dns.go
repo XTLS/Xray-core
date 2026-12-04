@@ -315,12 +315,14 @@ func (h *Handler) handleIPQuery(id uint16, qType dnsmessage.Type, domain string,
 			IPv4Enable: true,
 			IPv6Enable: false,
 			FakeEnable: true,
+			Purpose:    dns.PurposeHijack,
 		})
 	case dnsmessage.TypeAAAA:
 		ips, ttl, err = h.client.LookupIP(domain, dns.IPOption{
 			IPv4Enable: false,
 			IPv6Enable: true,
 			FakeEnable: true,
+			Purpose:    dns.PurposeHijack,
 		})
 	}
 

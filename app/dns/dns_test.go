@@ -1029,3 +1029,79 @@ func TestMultiMatchPrioritizedDomain(t *testing.T) {
 		t.Errorf("DNS queries took %v, want at most 2s", elapsed)
 	}
 }
+
+type fixedAnswerHandler struct{ ip string }
+
+func (h *fixedAnswerHandler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
+	ans := new(dns.Msg)
+	ans.Id = r.Id
+	for _, q := range r.Question {
+		if q.Qtype == dns.TypeA {
+			rr, _ := dns.NewRR(q.Name + " IN A " + h.ip)
+			ans.Answer = append(ans.Answer, rr)
+		}
+	}
+	w.WriteMsg(ans)
+}
+
+func TestPurposeSelectsServer(t *testing.T) {
+	startServer := func(ip string) uint32 {
+		port := udp.PickPort()
+		server := dns.Server{Addr: "127.0.0.1:" + port.String(), Net: "udp", Handler: &fixedAnswerHandler{ip: ip}, UDPSize: 1200}
+		go server.ListenAndServe()
+		return uint32(port)
+	}
+	outboundPort := startServer("1.1.1.1")
+	otherPort := startServer("2.2.2.2")
+	time.Sleep(time.Second)
+
+	endpoint := func(port uint32) *net.Endpoint {
+		return &net.Endpoint{
+			Network: net.Network_UDP,
+			Address: &net.IPOrDomain{Address: &net.IPOrDomain_Ip{Ip: []byte{127, 0, 0, 1}}},
+			Port:    port,
+		}
+	}
+	config := &core.Config{
+		App: []*serial.TypedMessage{
+			serial.ToTypedMessage(&Config{
+				NameServer: []*NameServer{
+					{Id: "other", Address: endpoint(otherPort), Purpose: []Purpose{Purpose_HIJACK, Purpose_ROUTING}},
+					{Id: "outbound-resolve", Address: endpoint(outboundPort), Purpose: []Purpose{Purpose_OUTBOUND}, SkipFallback: true},
+				},
+			}),
+			serial.ToTypedMessage(&dispatcher.Config{}),
+			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
+			serial.ToTypedMessage(&policy.Config{}),
+		},
+		Outbound: []*core.OutboundHandlerConfig{
+			{
+				ProxySettings: serial.ToTypedMessage(&freedom.Config{}),
+			},
+		},
+	}
+
+	v, err := core.New(config)
+	common.Must(err)
+	client := v.DNS()
+
+	for _, tc := range []struct {
+		purpose feature_dns.Purpose
+		want    net.IP
+	}{
+		{feature_dns.PurposeOutbound, net.IP{1, 1, 1, 1}},
+		{feature_dns.PurposeHijack, net.IP{2, 2, 2, 2}},
+		{feature_dns.PurposeRouting, net.IP{2, 2, 2, 2}},
+	} {
+		ips, _, err := client.LookupIP("purpose-"+tc.purpose.String()+".example.com", feature_dns.IPOption{
+			IPv4Enable: true,
+			Purpose:    tc.purpose,
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.purpose, err)
+		}
+		if r := cmp.Diff(ips, []net.IP{tc.want}); r != "" {
+			t.Fatalf("%s: unexpected answer (-got +want):\n%s", tc.purpose, r)
+		}
+	}
+}

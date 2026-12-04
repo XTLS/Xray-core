@@ -28,6 +28,20 @@ message NameServer {
   bool actUnprior = 14;
   uint32 policyID = 17;
   string id = 18;
+  // Purposes this name server is restricted to. Empty means all purposes.
+  repeated Purpose purpose = 19;
+}
+
+// Purpose is the kind of lookup a name server may serve. It is chosen by the
+// call site of a lookup, never derived from the domain being resolved.
+enum Purpose {
+  PURPOSE_UNSPECIFIED = 0;
+  // Resolving the target of a routing rule (IPIfNonMatch / IPOnDemand).
+  ROUTING = 1;
+  // Resolving an address an outbound is about to dial.
+  OUTBOUND = 2;
+  // Answering DNS traffic captured by the DNS outbound.
+  HIJACK = 3;
 }
 
 enum QueryStrategy {

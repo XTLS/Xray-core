@@ -177,3 +177,43 @@ func TestDNSScriptConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestDNSNameServerPurpose(t *testing.T) {
+	build := func(input string) (*dns.Config, error) {
+		var parsed DNSConfig
+		if err := json.Unmarshal([]byte(input), &parsed); err != nil {
+			t.Fatal(err)
+		}
+		return parsed.Build()
+	}
+
+	built, err := build(`{"servers":[{"address":"1.1.1.1","purpose":["Outbound","hijack","outbound"]},{"address":"8.8.8.8","purpose":"routing"},"localhost"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]dns.Purpose{dns.Purpose_OUTBOUND, dns.Purpose_HIJACK}, built.NameServer[0].Purpose); diff != "" {
+		t.Fatalf("purpose (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]dns.Purpose{dns.Purpose_ROUTING}, built.NameServer[1].Purpose); diff != "" {
+		t.Fatalf("purpose (-want +got):\n%s", diff)
+	}
+	if len(built.NameServer[2].Purpose) != 0 {
+		t.Fatalf("omitted purpose must stay empty, got %v", built.NameServer[2].Purpose)
+	}
+	if built.NameServer[0].PolicyID == built.NameServer[2].PolicyID {
+		t.Fatal("scoped and unscoped servers must not share a policy group")
+	}
+
+	for name, input := range map[string]string{
+		"unknown": `{"servers":[{"address":"1.1.1.1","purpose":["bogus"]}]}`,
+		"fakedns": `{"servers":[{"address":"fakedns","purpose":["outbound"]}]}`,
+		"script":  `{"script":"s.lua","servers":[{"address":"1.1.1.1","purpose":["outbound"]}]}`,
+	} {
+		if _, err := build(input); err == nil {
+			t.Fatalf("%s: expected error", name)
+		}
+	}
+	if _, err := build(`{"servers":[{"address":"fakedns","purpose":["hijack"]}]}`); err != nil {
+		t.Fatalf("fakedns for hijack must be allowed: %v", err)
+	}
+}

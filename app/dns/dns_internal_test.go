@@ -57,3 +57,73 @@ func TestMayUseSystemResolver(t *testing.T) {
 		})
 	}
 }
+
+func purposeIDs(clients []*Client) []string {
+	ids := make([]string, 0, len(clients))
+	for _, c := range clients {
+		ids = append(ids, c.id)
+	}
+	return ids
+}
+
+func TestSortClientsPurpose(t *testing.T) {
+	newClients := func() []*Client {
+		return []*Client{
+			{id: "out", server: fakeServer{}, skipFallback: true, purposes: feature_dns.PurposeOutbound},
+			{id: "hr", server: fakeServer{}, purposes: feature_dns.PurposeHijack | feature_dns.PurposeRouting},
+			{id: "any", server: fakeServer{}},
+		}
+	}
+	tests := []struct {
+		name    string
+		mutate  func(*DNS)
+		purpose feature_dns.Purpose
+		want    []string
+	}{
+		{name: "outbound prefers dedicated, falls back to unscoped", purpose: feature_dns.PurposeOutbound, want: []string{"out", "any"}},
+		{name: "hijack", purpose: feature_dns.PurposeHijack, want: []string{"hr", "any"}},
+		{name: "routing", purpose: feature_dns.PurposeRouting, want: []string{"hr", "any"}},
+		{name: "unspecified keeps old behaviour", purpose: feature_dns.PurposeAny, want: []string{"hr", "any"}},
+		{
+			name:    "disableFallback keeps only dedicated",
+			mutate:  func(s *DNS) { s.disableFallback = true },
+			purpose: feature_dns.PurposeOutbound,
+			want:    []string{"out"},
+		},
+		{
+			name:    "disableFallbackIfMatch counts dedicated as a match",
+			mutate:  func(s *DNS) { s.disableFallbackIfMatch = true },
+			purpose: feature_dns.PurposeOutbound,
+			want:    []string{"out"},
+		},
+		{
+			name:    "finalQuery stops the chain",
+			mutate:  func(s *DNS) { s.clients[0].finalQuery = true },
+			purpose: feature_dns.PurposeOutbound,
+			want:    []string{"out"},
+		},
+		{
+			name:    "scoped client with domains is not dedicated and obeys skipFallback",
+			mutate:  func(s *DNS) { s.clients[0].hasDomains = true },
+			purpose: feature_dns.PurposeOutbound,
+			want:    []string{"any"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &DNS{ctx: context.Background(), clients: newClients()}
+			if tt.mutate != nil {
+				tt.mutate(s)
+			}
+			got := purposeIDs(s.sortClients("example.com", tt.purpose))
+			if len(got) != len(tt.want) {
+				t.Fatalf("sortClients() = %v, want %v", got, tt.want)
+			}
+			for i := range got {
+				if got[i] != tt.want[i] {
+					t.Fatalf("sortClients() = %v, want %v", got, tt.want)
+				}
+			}
+		})
+	}
+}

@@ -33,6 +33,7 @@ type NameServerConfig struct {
 	ServeExpiredTTL *uint32    `json:"serveExpiredTTL"`
 	FinalQuery      bool       `json:"finalQuery"`
 	UnexpectedIPs   StringList `json:"unexpectedIPs"`
+	Purpose         StringList `json:"purpose"`
 }
 
 // UnmarshalJSON implements encoding/json.Unmarshaler.UnmarshalJSON
@@ -60,6 +61,7 @@ func (c *NameServerConfig) UnmarshalJSON(data []byte) error {
 		ServeExpiredTTL *uint32    `json:"serveExpiredTTL"`
 		FinalQuery      bool       `json:"finalQuery"`
 		UnexpectedIPs   StringList `json:"unexpectedIPs"`
+		Purpose         StringList `json:"purpose"`
 	}
 	if err := json.Unmarshal(data, &advanced); err == nil {
 		c.ID = advanced.ID
@@ -78,15 +80,51 @@ func (c *NameServerConfig) UnmarshalJSON(data []byte) error {
 		c.ServeExpiredTTL = advanced.ServeExpiredTTL
 		c.FinalQuery = advanced.FinalQuery
 		c.UnexpectedIPs = advanced.UnexpectedIPs
+		c.Purpose = advanced.Purpose
 		return nil
 	}
 
 	return errors.New("failed to parse name server: ", string(data))
 }
 
+func buildPurposes(list StringList) ([]dns.Purpose, error) {
+	var purposes []dns.Purpose
+	seen := make(map[dns.Purpose]bool, len(list))
+	for _, s := range list {
+		var p dns.Purpose
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "routing":
+			p = dns.Purpose_ROUTING
+		case "outbound":
+			p = dns.Purpose_OUTBOUND
+		case "hijack":
+			p = dns.Purpose_HIJACK
+		default:
+			return nil, errors.New("unknown purpose \"", s, "\", expected routing, outbound or hijack")
+		}
+		if !seen[p] {
+			seen[p] = true
+			purposes = append(purposes, p)
+		}
+	}
+	return purposes, nil
+}
+
 func (c *NameServerConfig) Build() (*dns.NameServer, error) {
 	if c.Address == nil {
 		return nil, errors.New("nameserver address is not specified")
+	}
+
+	purposes, err := buildPurposes(c.Purpose)
+	if err != nil {
+		return nil, err
+	}
+	if c.Address.Family().IsDomain() && strings.EqualFold(c.Address.Domain(), "fakedns") {
+		for _, p := range purposes {
+			if p == dns.Purpose_OUTBOUND {
+				return nil, errors.New("fakedns cannot serve the outbound purpose, a FakeIP cannot be dialed")
+			}
+		}
 	}
 
 	domainRules, err := geodata.ParseDomainRules(c.Domains, geodata.Domain_Substr)
@@ -157,6 +195,7 @@ func (c *NameServerConfig) Build() (*dns.NameServer, error) {
 		FinalQuery:      c.FinalQuery,
 		UnexpectedIp:    unexpectedIPRules,
 		ActUnprior:      actUnprior,
+		Purpose:         purposes,
 	}, nil
 }
 
@@ -277,8 +316,8 @@ func (c *DNSConfig) Build() (*dns.Config, error) {
 			return nil, errors.New("DNS script cannot be used with disableFallback, disableFallbackIfMatch or enableParallelQuery")
 		}
 		for i, server := range c.Servers {
-			if len(server.Domains) > 0 || server.SkipFallback || server.FinalQuery {
-				return nil, errors.New("DNS script cannot be used with domains, skipFallback or finalQuery in server ", i)
+			if len(server.Domains) > 0 || server.SkipFallback || server.FinalQuery || len(server.Purpose) > 0 {
+				return nil, errors.New("DNS script cannot be used with domains, skipFallback, finalQuery or purpose in server ", i)
 			}
 		}
 	}
@@ -352,6 +391,7 @@ func (c *DNSConfig) Build() (*dns.Config, error) {
 			sb.WriteByte('|')
 		}
 
+		writeList("purpose", nsc.Purpose)
 		writeList("domains", nsc.Domains)
 		writeList("expected", nsc.ExpectedIPs)
 		writeList("expect", nsc.ExpectIPs)

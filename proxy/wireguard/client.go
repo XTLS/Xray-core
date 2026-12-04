@@ -376,7 +376,7 @@ func lookupIPContext(ctx context.Context, d dns.Client, host string) ([]net.IP, 
 	}
 	done := make(chan result, 1)
 	go func() {
-		ips, _, err := d.LookupIP(host, dns.IPOption{IPv4Enable: true, IPv6Enable: true})
+		ips, _, err := d.LookupIP(host, dns.IPOption{IPv4Enable: true, IPv6Enable: true, Purpose: dns.PurposeOutbound})
 		done <- result{ips, err}
 	}()
 	select {

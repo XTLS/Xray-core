@@ -41,6 +41,42 @@ type Client struct {
 	ipOption      *dns.IPOption
 	checkSystem   bool
 	policyID      uint32
+	// purposes restricts the client to these kinds of lookup. Zero means all.
+	purposes dns.Purpose
+	// hasDomains is set when the server config carries its own domain rules.
+	hasDomains bool
+}
+
+// buildPurposes folds the configured purpose list into a bit mask. An empty
+// list yields zero, which stands for "every purpose".
+func buildPurposes(list []Purpose) (dns.Purpose, error) {
+	var mask dns.Purpose
+	for _, p := range list {
+		switch p {
+		case Purpose_ROUTING:
+			mask |= dns.PurposeRouting
+		case Purpose_OUTBOUND:
+			mask |= dns.PurposeOutbound
+		case Purpose_HIJACK:
+			mask |= dns.PurposeHijack
+		default:
+			return 0, errors.New("unknown purpose ", p)
+		}
+	}
+	return mask, nil
+}
+
+// servesPurpose reports whether the client may answer a lookup made for p.
+// Lookups that did not state a purpose are answered by every client.
+func (c *Client) servesPurpose(p dns.Purpose) bool {
+	return p == dns.PurposeAny || c.purposes == 0 || c.purposes&p != 0
+}
+
+// dedicatedTo reports whether the client was configured for p specifically and
+// has no domain rules narrowing it further. Such a client is selected by the
+// purpose alone, ahead of domain matching and regardless of skipFallback.
+func (c *Client) dedicatedTo(p dns.Purpose) bool {
+	return p != dns.PurposeAny && c.purposes&p != 0 && !c.hasDomains
 }
 
 func nameServerURL(dest net.Destination) (*url.URL, error) {
@@ -162,6 +198,15 @@ func NewClient(
 		}
 	}
 
+	purposes, err := buildPurposes(ns.Purpose)
+	if err != nil {
+		return nil, err
+	}
+	// A FakeIP is not a dialable address, so FakeDNS must never serve outbound lookups.
+	if _, isFake := server.(*FakeDNSServer); isFake && purposes&dns.PurposeOutbound != 0 {
+		return nil, errors.New("fakedns cannot serve the outbound purpose")
+	}
+
 	if len(clientIP) > 0 {
 		switch ns.Address.Address.GetAddress().(type) {
 		case *net.IPOrDomain_Domain:
@@ -190,6 +235,8 @@ func NewClient(
 	client.ipOption = &ipOption
 	client.checkSystem = checkSystem
 	client.policyID = ns.PolicyID
+	client.purposes = purposes
+	client.hasDomains = len(ns.Domain) > 0
 	return client, nil
 }
 

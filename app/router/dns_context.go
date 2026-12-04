@@ -32,6 +32,7 @@ func (ctx *ResolvableContext) GetTargetIPs() []net.IP {
 			IPv4Enable: true,
 			IPv6Enable: true,
 			FakeEnable: false,
+			Purpose:    dns.PurposeRouting,
 		})
 		if err == nil {
 			ctx.cacheIPs = ips
