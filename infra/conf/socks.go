@@ -65,12 +65,12 @@ func (v *SocksServerConfig) Build() (proto.Message, error) {
 }
 
 type SocksClientConfig struct {
-	Address  *Address `json:"address"`
-	Port     uint16   `json:"port"`
-	Level    uint32   `json:"level"`
-	Email    string   `json:"email"`
-	Username string   `json:"user"`
-	Password string   `json:"pass"`
+	Address  Address `json:"address"`
+	Port     uint16  `json:"port"`
+	Level    uint32  `json:"level"`
+	Email    string  `json:"email"`
+	Username string  `json:"user"`
+	Password string  `json:"pass"`
 }
 
 func (v *SocksClientConfig) Build() (proto.Message, error) {

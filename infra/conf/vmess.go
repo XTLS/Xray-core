@@ -103,7 +103,7 @@ func (c *VMessInboundConfig) Build() (proto.Message, error) {
 }
 
 type VMessOutboundConfig struct {
-	Address     *Address         `json:"address"`
+	Address     Address          `json:"address"`
 	Port        uint16           `json:"port"`
 	Level       uint32           `json:"level"`
 	Email       string           `json:"email"`
@@ -123,9 +123,6 @@ func (c *VMessOutboundConfig) Build() (proto.Message, error) {
 	}
 	config := &outbound.Config{Multiplex: multiplex}
 
-	if c.Address == nil {
-		return nil, errors.New(`VMess: "address" is not set`)
-	}
 	uid, err := uuid.ParseString(c.ID)
 	if err != nil {
 		return nil, err
