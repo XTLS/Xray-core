@@ -354,6 +354,11 @@ func (c *Config) FillPacketRequest(request *http.Request, sessionId string, seqS
 		}
 	}
 
+	c.applyPacketMeta(request, sessionId, seqStr)
+	return nil
+}
+
+func (c *Config) applyPacketMeta(request *http.Request, sessionId, seqStr string) {
 	length := int(c.GetNormalizedXPaddingBytes().rand())
 	config := XPaddingConfig{Length: length}
 
@@ -376,8 +381,6 @@ func (c *Config) FillPacketRequest(request *http.Request, sessionId string, seqS
 
 	c.ApplyXPaddingToRequest(request, config)
 	c.ApplyMetaToRequest(request, sessionId, seqStr)
-
-	return nil
 }
 
 func (c *Config) ExtractMetaFromRequest(req *http.Request, path string) (sessionId string, seqStr string) {

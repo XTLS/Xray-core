@@ -24,7 +24,8 @@ func (c *splitConn) Read(b []byte) (int, error) {
 
 func (c *splitConn) Close() error {
 	if c.onClose != nil {
-		c.onClose()
+		// Retire XMUX only after the last response body releases its stream.
+		defer c.onClose()
 	}
 
 	err := c.writer.Close()
