@@ -178,20 +178,17 @@ func buildShadowsocks2022(v *ShadowsocksServerConfig) (proto.Message, error) {
 }
 
 type ShadowsocksClientConfig struct {
-	Address  *Address `json:"address"`
-	Port     uint16   `json:"port"`
-	Level    byte     `json:"level"`
-	Email    string   `json:"email"`
-	Cipher   string   `json:"method"`
-	Password string   `json:"password"`
+	Address  Address `json:"address"`
+	Port     uint16  `json:"port"`
+	Level    byte    `json:"level"`
+	Email    string  `json:"email"`
+	Cipher   string  `json:"method"`
+	Password string  `json:"password"`
 }
 
 func (v *ShadowsocksClientConfig) Build() (proto.Message, error) {
 	errors.PrintNonRemovalDeprecatedFeatureWarning("Shadowsocks (with no Forward Secrecy, etc.)", "VLESS Encryption")
 
-	if v.Address == nil {
-		return nil, errors.New("Shadowsocks server address is not set.")
-	}
 	if v.Port == 0 {
 		return nil, errors.New("Invalid Shadowsocks port.")
 	}
