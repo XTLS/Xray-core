@@ -17,11 +17,8 @@ import (
 
 const PlatformSupported = true
 
-// closeGracePeriod caps how long Close() waits for the divert goroutine to
-// observe the kernel-emitted real ClientHello and perform the reorder
-// (fake → real). In practice this completes in microseconds; the cap
-// bounds the pathological case where the kernel buffers the packet.
-const closeGracePeriod = 2 * time.Second
+// closeGraceMargin is added on top of the confirm timeout in Close()
+const closeGraceMargin = 1 * time.Second
 
 // windowsSpoofer uses a single WinDivert handle for both capture and
 // injection. Sequential Send() calls on one handle traverse one driver queue,
@@ -30,6 +27,7 @@ const closeGracePeriod = 2 * time.Second
 // scheduler.
 type windowsSpoofer struct {
 	method   Method
+	confirm  confirmConfig
 	src, dst netip.AddrPort
 	divertH  *windivert.Handle
 
@@ -39,7 +37,7 @@ type windowsSpoofer struct {
 	runErr    atomic.Pointer[error]
 }
 
-func newRawSpoofer(conn net.Conn, method Method) (rawSpoofer, error) {
+func newRawSpoofer(conn net.Conn, method Method, confirm confirmConfig) (rawSpoofer, error) {
 	_, src, dst, err := tcpEndpoints(conn)
 	if err != nil {
 		return nil, err
@@ -54,6 +52,7 @@ func newRawSpoofer(conn net.Conn, method Method) (rawSpoofer, error) {
 	}
 	s := &windowsSpoofer{
 		method:    method,
+		confirm:   confirm,
 		src:       src,
 		dst:       dst,
 		divertH:   divertH,
@@ -78,10 +77,13 @@ func (s *windowsSpoofer) Inject(payload []byte) error {
 
 func (s *windowsSpoofer) Close() error {
 	s.closeOnce.Do(func() {
-		// Give run() a grace window to finish handling the real packet.
+		grace := closeGraceMargin
+		if s.confirm.enabled {
+			grace += s.confirm.timeout
+		}
 		select {
 		case <-s.done:
-		case <-time.After(closeGracePeriod):
+		case <-time.After(grace):
 			// Force Recv() to return by closing the divert handle.
 			s.divertH.Close()
 			<-s.done
@@ -153,7 +155,9 @@ func (s *windowsSpoofer) run() {
 		if tsVal, hasTS := ParseTCPOptions(tcpOptions); hasTS {
 			timestamp = tsVal
 		}
-		frame, err := buildSpoofFrame(s.method, s.src, s.dst, seq, ack, timestamp, tcpOptions, fake)
+		// fake goes on wire first so give it realID-1, otherwise ids go backwards
+		ipInfo := ipHeaderInfoFromPacket(pkt, addr.IPv6())
+		frame, err := buildSpoofFrame(s.method, s.src, s.dst, seq, ack, timestamp, ipInfo, tcpOptions, fake)
 		if err != nil {
 			s.recordErr(err)
 			return
@@ -170,12 +174,83 @@ func (s *windowsSpoofer) run() {
 			s.recordErr(err)
 			return
 		}
+
+		// hold real packet until server acks the fake (wrong-sequence only)
+		if s.confirm.enabled {
+			if err := s.waitDupAck(addr.IPv6(), ack, seq); err != nil {
+				s.recordErr(err)
+				return
+			}
+		}
+
 		_, err = s.divertH.Send(pkt, &addr)
 		if err != nil {
 			s.recordErr(err)
 			return
 		}
 		return // single-shot reorder complete
+	}
+}
+
+func ipHeaderInfoFromPacket(pkt []byte, isV6 bool) ipHeaderInfo {
+	if isV6 {
+		ip := IPv6(pkt)
+		return ipHeaderInfo{ttl: ip.HopLimit(), tos: ip.TrafficClass()}
+	}
+	ip := IPv4(pkt)
+	return ipHeaderInfo{
+		ttl: ip.TTL(),
+		tos: ip.TOS(),
+		df:  ip.DontFragment(),
+		id:  ip.Identification() - 1, // sit just before the real packet's ID
+	}
+}
+
+// waitDupAck uses a second handle in sniff mode, the outbound one is busy in run()
+// and sniff lets the ack still reach the kernel.
+func (s *windowsSpoofer) waitDupAck(isV6 bool, expectedSeq, expectedAck uint32) error {
+	filter, err := windivert.InboundTCP(s.src, s.dst)
+	if err != nil {
+		return err
+	}
+	inboundH, err := windivert.Open(filter, windivert.LayerNetwork, 0, windivert.FlagSniff)
+	if err != nil {
+		// best effort, idk if this ever fails in practice
+		return nil
+	}
+	defer inboundH.Close()
+
+	dupAck := make(chan struct{}, 1)
+	go func() {
+		buf := make([]byte, windivert.MTUMax)
+		for {
+			n, _, err := inboundH.Recv(buf)
+			if err != nil {
+				return // handle closed or aborted
+			}
+			if matchInboundDupAck(buf[:n], isV6, expectedSeq, expectedAck) {
+				select {
+				case dupAck <- struct{}{}:
+				default:
+				}
+				return
+			}
+		}
+	}()
+
+	select {
+	case <-dupAck:
+		return nil
+	case <-time.After(s.confirm.timeout):
+		switch s.confirm.fallback {
+		case fallbackClose:
+			return errors.New("tls_spoof: fake-drop confirmation timed out")
+		case fallbackDelay:
+			time.Sleep(s.confirm.delay)
+			return nil
+		default: // fallbackPassthrough
+			return nil
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"errors"
 	"fmt"
@@ -59,19 +60,21 @@ var darwinStructSize = sync.OnceValues(func() (int, error) {
 
 type darwinSpoofer struct {
 	method      Method
+	confirm     confirmConfig
 	src         netip.AddrPort
 	dst         netip.AddrPort
 	rawFD       int
 	rawSockAddr unix.Sockaddr
 	sendNext    uint32
 	receiveNext uint32
+	ttl         uint8
 }
 
-func newRawSpoofer(conn net.Conn, method Method) (rawSpoofer, error) {
+func newRawSpoofer(conn net.Conn, method Method, confirm confirmConfig) (rawSpoofer, error) {
 	if method == MethodWrongTimestamp {
 		return nil, errors.New("tls_spoof: wrong-timestamp is not supported on macOS")
 	}
-	_, src, dst, err := tcpEndpoints(conn)
+	tcpConn, src, dst, err := tcpEndpoints(conn)
 	if err != nil {
 		return nil, err
 	}
@@ -86,13 +89,20 @@ func newRawSpoofer(conn net.Conn, method Method) (rawSpoofer, error) {
 	}
 	return &darwinSpoofer{
 		method:      method,
+		confirm:     confirm,
 		src:         src,
 		dst:         dst,
 		rawFD:       fd,
 		rawSockAddr: sockaddr,
 		sendNext:    sendNext,
 		receiveNext: receiveNext,
+		ttl:         readSocketTTL(tcpConn, src.Addr().Is4()),
 	}, nil
+}
+
+// TODO: needs bpf to see the dup ack, caller just delays for now. tbh not sure it's worth it
+func (s *darwinSpoofer) ConfirmDrop(timeout time.Duration) (bool, bool, error) {
+	return false, false, nil
 }
 
 // readDarwinTCPSequence scans net.inet.tcp.pcblist_n for the PCB that matches
@@ -172,7 +182,8 @@ func (s *darwinSpoofer) Inject(payload []byte) error {
 		}
 		return nil
 	}
-	frame, err := buildSpoofFrame(s.method, s.src, s.dst, s.sendNext, s.receiveNext, 0, nil, payload)
+	ipInfo := ipHeaderInfo{ttl: s.ttl, df: true}
+	frame, err := buildSpoofFrame(s.method, s.src, s.dst, s.sendNext, s.receiveNext, 0, ipInfo, nil, payload)
 	if err != nil {
 		return err
 	}

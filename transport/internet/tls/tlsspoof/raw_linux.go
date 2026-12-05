@@ -1,9 +1,11 @@
 package tlsspoof
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -19,6 +21,7 @@ const (
 
 type linuxSpoofer struct {
 	method      Method
+	confirm     confirmConfig
 	src         netip.AddrPort
 	dst         netip.AddrPort
 	rawFD       int
@@ -26,9 +29,10 @@ type linuxSpoofer struct {
 	sendNext    uint32
 	receiveNext uint32
 	timestamp   uint32
+	ttl         uint8
 }
 
-func newRawSpoofer(conn net.Conn, method Method) (rawSpoofer, error) {
+func newRawSpoofer(conn net.Conn, method Method, confirm confirmConfig) (rawSpoofer, error) {
 	tcpConn, src, dst, err := tcpEndpoints(conn)
 	if err != nil {
 		return nil, err
@@ -39,6 +43,7 @@ func newRawSpoofer(conn net.Conn, method Method) (rawSpoofer, error) {
 	}
 	spoofer := &linuxSpoofer{
 		method:      method,
+		confirm:     confirm,
 		src:         src,
 		dst:         dst,
 		rawFD:       fd,
@@ -88,6 +93,16 @@ func (s *linuxSpoofer) loadSequenceNumbers(tcpConn *net.TCPConn) error {
 	var ctrlErr error
 	err = rawConn.Control(func(raw uintptr) {
 		fd := int(raw)
+
+		if s.src.Addr().Is4() {
+			if ttl, ttlErr := unix.GetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_TTL); ttlErr == nil && ttl > 0 {
+				s.ttl = uint8(ttl)
+			}
+		} else {
+			if hops, hopErr := unix.GetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_UNICAST_HOPS); hopErr == nil && hops > 0 {
+				s.ttl = uint8(hops)
+			}
+		}
 
 		if s.method == MethodWrongTimestamp {
 			timestamp, tsErr := unix.GetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_TIMESTAMP)
@@ -145,7 +160,9 @@ func (s *linuxSpoofer) loadSequenceNumbers(tcpConn *net.TCPConn) error {
 }
 
 func (s *linuxSpoofer) Inject(payload []byte) error {
-	frame, err := buildSpoofFrame(s.method, s.src, s.dst, s.sendNext, s.receiveNext, s.timestamp, nil, payload)
+	// kernel sets DF for tcp because of pmtu discovery
+	ipInfo := ipHeaderInfo{ttl: s.ttl, df: s.src.Addr().Is4()}
+	frame, err := buildSpoofFrame(s.method, s.src, s.dst, s.sendNext, s.receiveNext, s.timestamp, ipInfo, nil, payload)
 	if err != nil {
 		return err
 	}
@@ -154,6 +171,47 @@ func (s *linuxSpoofer) Inject(payload []byte) error {
 		return func(err error, m string) error { return err }(err, "sendto raw socket")
 	}
 	return nil
+}
+
+// ConfirmDrop reads the dup ack from same raw socket we inject on, it also
+// receives inbound tcp, see raw(7).
+// IPv6 raw socket doesn't give us the ip header so v6 is not supported yet, fwiw nobody asked
+func (s *linuxSpoofer) ConfirmDrop(timeout time.Duration) (bool, bool, error) {
+	if !s.confirm.enabled {
+		return false, true, nil
+	}
+	if !s.src.Addr().Is4() {
+		return false, false, nil
+	}
+	deadline := time.Now().Add(timeout)
+	buf := make([]byte, IPv4MinimumSize+60+TCPMinimumSize+40)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false, true, nil
+		}
+		tv := unix.NsecToTimeval(remaining.Nanoseconds())
+		if err := unix.SetsockoptTimeval(s.rawFD, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv); err != nil {
+			return false, true, func(err error, m string) error { return err }(err, "set SO_RCVTIMEO")
+		}
+		n, _, err := unix.Recvfrom(s.rawFD, buf, 0)
+		if err != nil {
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) {
+				return false, true, nil // timed out waiting for the dup ACK
+			}
+			return false, true, func(err error, m string) error { return err }(err, "recvfrom raw socket")
+		}
+		pkt := buf[:n]
+		if !inboundTCPMatchesFlow(pkt, false, s.dst, s.src) {
+			continue
+		}
+		if matchInboundDupAck(pkt, false, s.receiveNext, s.sendNext) {
+			return true, true, nil
+		}
+	}
 }
 
 func (s *linuxSpoofer) Close() error {

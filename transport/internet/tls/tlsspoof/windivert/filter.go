@@ -41,6 +41,7 @@ const (
 // filter. These tell the driver what *kinds* of packets the filter might
 // match, used as a kernel-side fast-reject.
 const (
+	filterFlagInbound  uint64 = 0x0010
 	filterFlagOutbound uint64 = 0x0020
 	filterFlagIP       uint64 = 0x0040
 	filterFlagIPv6     uint64 = 0x0080
@@ -100,6 +101,34 @@ func OutboundTCP(src, dst netip.AddrPort) (*Filter, error) {
 	}
 	f.add(fieldTCPSrcPort, testEQ, argUint32(uint32(src.Port())))
 	f.add(fieldTCPDstPort, testEQ, argUint32(uint32(dst.Port())))
+	return f, nil
+}
+
+// InboundTCP is the reverse of OutboundTCP, used to catch the dup ack.
+func InboundTCP(src, dst netip.AddrPort) (*Filter, error) {
+	if !src.IsValid() || !dst.IsValid() {
+		return nil, errors.New("windivert: filter: invalid address port")
+	}
+	if src.Addr().Is4() != dst.Addr().Is4() {
+		return nil, errors.New("windivert: filter: mixed IPv4/IPv6")
+	}
+	f := &Filter{flags: filterFlagInbound}
+	f.add(fieldOutbound, testEQ, argUint32(0))
+	if src.Addr().Is4() {
+		f.flags |= filterFlagIP
+		f.add(fieldIP, testEQ, argUint32(1))
+		f.add(fieldTCP, testEQ, argUint32(1))
+		f.add(fieldIPSrcAddr, testEQ, argIPv4(dst.Addr()))
+		f.add(fieldIPDstAddr, testEQ, argIPv4(src.Addr()))
+	} else {
+		f.flags |= filterFlagIPv6
+		f.add(fieldIPv6, testEQ, argUint32(1))
+		f.add(fieldTCP, testEQ, argUint32(1))
+		f.add(fieldIPv6SrcAddr, testEQ, argIPv6(dst.Addr()))
+		f.add(fieldIPv6DstAddr, testEQ, argIPv6(src.Addr()))
+	}
+	f.add(fieldTCPSrcPort, testEQ, argUint32(uint32(dst.Port())))
+	f.add(fieldTCPDstPort, testEQ, argUint32(uint32(src.Port())))
 	return f, nil
 }
 

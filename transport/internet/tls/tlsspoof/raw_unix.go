@@ -3,10 +3,32 @@
 package tlsspoof
 
 import (
+	"net"
 	"net/netip"
 
 	"golang.org/x/sys/unix"
 )
+
+// readSocketTTL returns 0 on error, caller uses defaultTTL then
+func readSocketTTL(tcpConn *net.TCPConn, isV4 bool) uint8 {
+	raw, err := tcpConn.SyscallConn()
+	if err != nil {
+		return 0
+	}
+	var ttl uint8
+	_ = raw.Control(func(fd uintptr) {
+		if isV4 {
+			if v, e := unix.GetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_TTL); e == nil && v > 0 {
+				ttl = uint8(v)
+			}
+			return
+		}
+		if v, e := unix.GetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_UNICAST_HOPS); e == nil && v > 0 {
+			ttl = uint8(v)
+		}
+	})
+	return ttl
+}
 
 func openIPv4RawSocket(dst netip.AddrPort) (int, unix.Sockaddr, error) {
 	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_RAW, unix.IPPROTO_TCP)

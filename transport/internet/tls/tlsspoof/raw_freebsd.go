@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -36,15 +37,17 @@ const (
 
 type freebsdSpoofer struct {
 	method      Method
+	confirm     confirmConfig
 	src         netip.AddrPort
 	dst         netip.AddrPort
 	rawFD       int
 	rawSockAddr unix.Sockaddr
 	sendNext    uint32
 	receiveNext uint32
+	ttl         uint8
 }
 
-func newRawSpoofer(conn net.Conn, method Method) (rawSpoofer, error) {
+func newRawSpoofer(conn net.Conn, method Method, confirm confirmConfig) (rawSpoofer, error) {
 	if method == MethodWrongTimestamp {
 		return nil, errors.New("tls_spoof: wrong-timestamp is not supported on FreeBSD")
 	}
@@ -63,13 +66,20 @@ func newRawSpoofer(conn net.Conn, method Method) (rawSpoofer, error) {
 	}
 	return &freebsdSpoofer{
 		method:      method,
+		confirm:     confirm,
 		src:         src,
 		dst:         dst,
 		rawFD:       fd,
 		rawSockAddr: sockaddr,
 		sendNext:    sendNext,
 		receiveNext: receiveNext,
+		ttl:         readSocketTTL(tcpConn, src.Addr().Is4()),
 	}, nil
+}
+
+// TODO: same as darwin, needs bpf
+func (s *freebsdSpoofer) ConfirmDrop(timeout time.Duration) (bool, bool, error) {
+	return false, false, nil
 }
 
 // readFreeBSDTCPSequence retrieves snd_nxt and rcv_nxt via TCP_INFO getsockopt.
@@ -146,7 +156,8 @@ func (s *freebsdSpoofer) Inject(payload []byte) error {
 		return nil
 	}
 	// IPv4: we build the full IP+TCP frame with IP_HDRINCL.
-	frame, err := buildSpoofFrame(s.method, s.src, s.dst, s.sendNext, s.receiveNext, 0, nil, payload)
+	ipInfo := ipHeaderInfo{ttl: s.ttl, df: true}
+	frame, err := buildSpoofFrame(s.method, s.src, s.dst, s.sendNext, s.receiveNext, 0, ipInfo, nil, payload)
 	if err != nil {
 		return err
 	}

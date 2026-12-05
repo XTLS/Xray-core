@@ -1,8 +1,161 @@
 package tlsspoof
 
 import (
+	"bytes"
+	"errors"
+	"net"
 	"testing"
+	"time"
 )
+
+type fakeSpoofer struct {
+	injected int
+	closed   bool
+}
+
+func (f *fakeSpoofer) Inject(payload []byte) error {
+	f.injected++
+	return nil
+}
+
+func (f *fakeSpoofer) Close() error {
+	f.closed = true
+	return nil
+}
+
+type confirmingFakeSpoofer struct {
+	fakeSpoofer
+	confirmed  bool
+	supported  bool
+	confirmErr error
+	calls      int
+}
+
+func (f *confirmingFakeSpoofer) ConfirmDrop(timeout time.Duration) (bool, bool, error) {
+	f.calls++
+	return f.confirmed, f.supported, f.confirmErr
+}
+
+func newTestConn(t *testing.T, spoofer rawSpoofer, confirm confirmConfig) (*Conn, *bytes.Buffer) {
+	t.Helper()
+	buf := &bytes.Buffer{}
+	var base net.Conn = &writeOnlyConn{w: buf}
+	c, err := newConn(base, spoofer, "fake.example.com", 1, confirm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, buf
+}
+
+func TestWriteConfirmed(t *testing.T) {
+	fs := &confirmingFakeSpoofer{confirmed: true, supported: true}
+	c, buf := newTestConn(t, fs, confirmConfig{enabled: true, timeout: time.Second, fallback: fallbackClose, delay: time.Second})
+	n, err := c.Write([]byte("real-clienthello"))
+	if err != nil {
+		t.Fatalf("Write returned error: %v", err)
+	}
+	if n != len("real-clienthello") || buf.String() != "real-clienthello" {
+		t.Fatalf("real data not written: n=%d buf=%q", n, buf.String())
+	}
+	if fs.injected != 1 || fs.calls != 1 || !fs.closed {
+		t.Fatalf("unexpected spoofer state: %+v", fs)
+	}
+}
+
+func TestWriteFallbackClose(t *testing.T) {
+	fs := &confirmingFakeSpoofer{confirmed: false, supported: true}
+	c, buf := newTestConn(t, fs, confirmConfig{enabled: true, timeout: time.Millisecond, fallback: fallbackClose, delay: time.Millisecond})
+	_, err := c.Write([]byte("real"))
+	if err == nil {
+		t.Fatal("expected error from fallbackClose")
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("real data should not be sent on close fallback, got %q", buf.String())
+	}
+	if !fs.closed {
+		t.Fatal("spoofer should be closed after a failed confirmation")
+	}
+}
+
+func TestWriteFallbackDelay(t *testing.T) {
+	fs := &confirmingFakeSpoofer{confirmed: false, supported: true}
+	delay := 30 * time.Millisecond
+	c, buf := newTestConn(t, fs, confirmConfig{enabled: true, timeout: time.Millisecond, fallback: fallbackDelay, delay: delay})
+	start := time.Now()
+	_, err := c.Write([]byte("real"))
+	if err != nil {
+		t.Fatalf("Write returned error: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < delay {
+		t.Fatalf("expected at least %v delay, got %v", delay, elapsed)
+	}
+	if buf.String() != "real" {
+		t.Fatalf("real data not written: %q", buf.String())
+	}
+}
+
+func TestWriteFallbackPassthrough(t *testing.T) {
+	fs := &confirmingFakeSpoofer{confirmed: false, supported: true}
+	delay := 50 * time.Millisecond
+	c, buf := newTestConn(t, fs, confirmConfig{enabled: true, timeout: time.Millisecond, fallback: fallbackPassthrough, delay: delay})
+	start := time.Now()
+	if _, err := c.Write([]byte("real")); err != nil {
+		t.Fatalf("Write returned error: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= delay {
+		t.Fatalf("passthrough should not sleep, elapsed %v", elapsed)
+	}
+	if buf.String() != "real" {
+		t.Fatalf("real data not written: %q", buf.String())
+	}
+}
+
+func TestWriteUnsupportedConfirmerDelays(t *testing.T) {
+	fs := &confirmingFakeSpoofer{confirmed: false, supported: false}
+	delay := 30 * time.Millisecond
+	// unsupported must not abort even with close fallback
+	c, buf := newTestConn(t, fs, confirmConfig{enabled: true, timeout: time.Millisecond, fallback: fallbackClose, delay: delay})
+	start := time.Now()
+	if _, err := c.Write([]byte("real")); err != nil {
+		t.Fatalf("Write returned error: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < delay {
+		t.Fatalf("expected blind delay of at least %v, got %v", delay, elapsed)
+	}
+	if buf.String() != "real" {
+		t.Fatalf("real data not written: %q", buf.String())
+	}
+}
+
+func TestWriteNonConfirmingSpoofer(t *testing.T) {
+	fs := &fakeSpoofer{}
+	c, buf := newTestConn(t, fs, confirmConfig{enabled: true, timeout: time.Second, fallback: fallbackClose, delay: time.Second})
+	if _, err := c.Write([]byte("real")); err != nil {
+		t.Fatalf("Write returned error: %v", err)
+	}
+	if buf.String() != "real" {
+		t.Fatalf("real data not written: %q", buf.String())
+	}
+}
+
+func TestWriteConfirmationDisabled(t *testing.T) {
+	fs := &confirmingFakeSpoofer{confirmed: false, supported: true}
+	c, _ := newTestConn(t, fs, confirmConfig{enabled: false, timeout: time.Second, fallback: fallbackClose, delay: time.Second})
+	if _, err := c.Write([]byte("real")); err != nil {
+		t.Fatalf("Write returned error: %v", err)
+	}
+	if fs.calls != 0 {
+		t.Fatalf("ConfirmDrop should not be called when disabled, calls=%d", fs.calls)
+	}
+}
+
+func TestWriteConfirmError(t *testing.T) {
+	fs := &confirmingFakeSpoofer{confirmErr: errors.New("boom"), supported: true}
+	c, _ := newTestConn(t, fs, confirmConfig{enabled: true, timeout: time.Second, fallback: fallbackPassthrough, delay: time.Millisecond})
+	if _, err := c.Write([]byte("real")); err == nil {
+		t.Fatal("expected the confirmation error to propagate")
+	}
+}
 
 func TestBuildFakeClientHello(t *testing.T) {
 	hello, err := buildFakeClientHello("www.example.com")

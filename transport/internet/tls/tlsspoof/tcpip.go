@@ -96,17 +96,26 @@ func ParseTCPOptions(b []byte) (tsVal uint32, hasTS bool) {
 type IPv4 []byte
 
 func (b IPv4) TotalLength() uint16    { return binary.BigEndian.Uint16(b[2:]) }
+func (b IPv4) TOS() uint8             { return b[1] }
+func (b IPv4) Identification() uint16 { return binary.BigEndian.Uint16(b[4:]) }
 func (b IPv4) Flags() uint8           { return uint8(binary.BigEndian.Uint16(b[6:]) >> 13) }
 func (b IPv4) FragmentOffset() uint16 { return binary.BigEndian.Uint16(b[6:]) & 0x1fff }
+func (b IPv4) TTL() uint8             { return b[8] }
 func (b IPv4) Protocol() uint8        { return b[9] }
 func (b IPv4) HeaderLength() uint8    { return (b[0] & 0x0f) * 4 }
 
-func (b IPv4) Encode(totalLength uint16, id uint16, ttl uint8, protocol uint8, src, dst netip.Addr) {
+func (b IPv4) DontFragment() bool { return b[6]&0x40 != 0 }
+
+func (b IPv4) Encode(totalLength uint16, id uint16, ttl, tos, protocol uint8, df bool, src, dst netip.Addr) {
 	b[0] = (4 << 4) | 5 // IPv4, Header Length = 20
-	b[1] = 0            // TOS
+	b[1] = tos
 	binary.BigEndian.PutUint16(b[2:], totalLength)
 	binary.BigEndian.PutUint16(b[4:], id)
-	binary.BigEndian.PutUint16(b[6:], 0) // Flags and Fragment Offset
+	var flags uint16
+	if df {
+		flags = 0x4000 // Don't Fragment
+	}
+	binary.BigEndian.PutUint16(b[6:], flags) // Flags and Fragment Offset
 	b[8] = ttl
 	b[9] = protocol
 	b[10] = 0 // Checksum (0 for calculation)
@@ -120,9 +129,14 @@ type IPv6 []byte
 
 func (b IPv6) PayloadLength() uint16    { return binary.BigEndian.Uint16(b[4:]) }
 func (b IPv6) TransportProtocol() uint8 { return b[6] }
+func (b IPv6) HopLimit() uint8          { return b[7] }
 
-func (b IPv6) Encode(payloadLength uint16, transportProtocol uint8, hopLimit uint8, src, dst netip.Addr) {
-	binary.BigEndian.PutUint32(b[0:], 6<<28) // Version 6, Traffic Class 0, Flow Label 0
+func (b IPv6) TrafficClass() uint8 {
+	return uint8((binary.BigEndian.Uint32(b[0:]) >> 20) & 0xff)
+}
+
+func (b IPv6) Encode(payloadLength uint16, transportProtocol uint8, hopLimit, trafficClass uint8, src, dst netip.Addr) {
+	binary.BigEndian.PutUint32(b[0:], 6<<28|uint32(trafficClass)<<20)
 	binary.BigEndian.PutUint16(b[4:], payloadLength)
 	b[6] = transportProtocol
 	b[7] = hopLimit
@@ -132,7 +146,10 @@ func (b IPv6) Encode(payloadLength uint16, transportProtocol uint8, hopLimit uin
 
 type TCP []byte
 
+func (b TCP) SourcePort() uint16      { return binary.BigEndian.Uint16(b[0:]) }
+func (b TCP) DestinationPort() uint16 { return binary.BigEndian.Uint16(b[2:]) }
 func (b TCP) DataOffset() uint8       { return (b[12] >> 4) * 4 }
+func (b TCP) Flags() uint8            { return b[13] }
 func (b TCP) SequenceNumber() uint32  { return binary.BigEndian.Uint32(b[4:]) }
 func (b TCP) AckNumber() uint32       { return binary.BigEndian.Uint32(b[8:]) }
 func (b TCP) Options() []byte         { return b[TCPMinimumSize:b.DataOffset()] }
