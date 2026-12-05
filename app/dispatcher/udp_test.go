@@ -2,6 +2,7 @@ package dispatcher
 
 import (
 	"context"
+	"errors"
 	"io"
 	"maps"
 	"slices"
@@ -137,17 +138,20 @@ func (h earlyCloseHandler) Dispatch(ctx context.Context, link *transport.Link) {
 
 type gate struct {
 	entered, released chan struct{}
-	enter, release    sync.Once
+	enter, open       func()
 }
 
-func newGate() *gate { return &gate{entered: make(chan struct{}), released: make(chan struct{})} }
+func newGate() *gate {
+	g := &gate{entered: make(chan struct{}), released: make(chan struct{})}
+	g.enter = sync.OnceFunc(func() { close(g.entered) })
+	g.open = sync.OnceFunc(func() { close(g.released) })
+	return g
+}
 
 func (g *gate) wait() {
-	g.enter.Do(func() { close(g.entered) })
+	g.enter()
 	<-g.released
 }
-
-func (g *gate) open() { g.release.Do(func() { close(g.released) }) }
 
 type blockingWriteWriter struct{ *gate }
 
@@ -362,7 +366,7 @@ func TestDispatchLinkUnblocksUDPReplyOnClose(t *testing.T) {
 	common.Must(upWriter.WriteMultiBuffer(packet(destA, []byte("a1"))))
 	select {
 	case err := <-h.replyErr:
-		if err != io.ErrClosedPipe {
+		if !errors.Is(err, io.ErrClosedPipe) {
 			t.Fatalf("blocked reply error = %v, want %v", err, io.ErrClosedPipe)
 		}
 	case <-time.After(5 * time.Second):
@@ -452,7 +456,7 @@ func TestDispatchLinkInterruptsUDPRoutesOnAbort(t *testing.T) {
 	readReplies(t, downReader, 1)
 	upWriter.Interrupt()
 	waitDone(t, done)
-	if _, err := proxy.result(); err != io.ErrClosedPipe {
+	if _, err := proxy.result(); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("route read error = %v, want %v", err, io.ErrClosedPipe)
 	}
 }
@@ -580,7 +584,7 @@ func TestDispatchLinkClosesUDPWriterWhenRepliesEnd(t *testing.T) {
 	downReader, downWriter := pipe.New()
 	done := dispatchUDP(ctx, d, destA, upReader, downWriter)
 	common.Must(upWriter.WriteMultiBuffer(packet(destA, []byte("a1"))))
-	if _, err := downReader.ReadMultiBufferTimeout(time.Second); err != io.EOF {
+	if _, err := downReader.ReadMultiBufferTimeout(time.Second); !errors.Is(err, io.EOF) {
 		t.Fatalf("inbound writer read = %v, want %v while the handler still reads", err, io.EOF)
 	}
 	upWriter.Close()
