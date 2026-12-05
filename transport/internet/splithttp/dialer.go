@@ -281,9 +281,13 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
 		client: &http.Client{
 			Transport: transport,
 		},
-		httpVersion:    httpVersion,
-		uploadRawPool:  &sync.Pool{},
-		dialUploadConn: dialContext,
+	}
+	if httpVersion == "1.1" {
+		// The chunked download workaround must not disable upload reuse.
+		client.uploadTransport = transport.(*http.Transport).Clone()
+		client.uploadTransport.DisableKeepAlives = false
+		client.uploadTransport.DisableCompression = true
+		client.uploadTransport.MaxIdleConnsPerHost = max(1, transportConfig.GetNormalizedScMaxBufferedPosts())
 	}
 
 	return client
@@ -478,63 +482,78 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 
 		dynamicHTTPClient := httpClient
 		dynamicXmuxClient := xmuxClient
-		for {
-			// by offloading the uploads into a buffered pipe, multiple conn.Write
-			// calls get automatically batched together into larger POST requests.
-			// without batching, bandwidth is extremely limited.
-			remainder, err := uploadPipeReader.ReadMultiBuffer()
-			if err != nil {
-				break
+		var remainder buf.MultiBuffer
+		defer func() { buf.ReleaseMulti(remainder) }()
+		var pending []<-chan struct{}
+		window := max(1, transportConfiguration.GetNormalizedScMaxBufferedPosts())
+		failed := done.New()
+		for !failed.Done() {
+			// Keep the next batch in the bounded pipe until it can be sent.
+			if scMinPostsIntervalMs.From > 0 && !lastWrite.IsZero() {
+				time.Sleep(time.Duration(scMinPostsIntervalMs.rand())*time.Millisecond - time.Since(lastWrite))
+			}
+			if len(pending) >= window {
+				select {
+				case <-pending[0]:
+					pending = pending[1:]
+				case <-failed.Wait():
+				}
+			}
+			if failed.Done() {
+				return
+			}
+			if remainder.IsEmpty() {
+				var err error
+				remainder, err = uploadPipeReader.ReadMultiBuffer()
+				if err != nil {
+					return
+				}
+			}
+			var chunk buf.MultiBuffer
+			remainder, chunk = buf.SplitSize(remainder, maxUploadSize)
+			if chunk.IsEmpty() {
+				continue
+			}
+			seqStr := strconv.FormatInt(seq, 10)
+			seq++
+			lastWrite = time.Now()
+			if dynamicXmuxClient != nil && (dynamicXmuxClient.LeftRequests.Add(-1) <= 0 ||
+				(dynamicXmuxClient.UnreusableAt != time.Time{} && lastWrite.After(dynamicXmuxClient.UnreusableAt))) {
+				dynamicHTTPClient, dynamicXmuxClient = getHTTPClient(ctx, dest, streamSettings)
 			}
 
-			doSplit := atomic.Bool{}
-			for doSplit.Store(true); doSplit.Load(); {
-				var chunk buf.MultiBuffer
-				remainder, chunk = buf.SplitSize(remainder, maxUploadSize)
-				if chunk.IsEmpty() {
-					break
-				}
-
-				wroteRequest := done.New()
-
-				ctx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-					WroteRequest: func(httptrace.WroteRequestInfo) {
+			client, direct := dynamicHTTPClient.(*DefaultDialerClient)
+			var ack chan struct{}
+			if direct && client.uploadTransport != nil {
+				// Bound the sequence gap even if later responses arrive first.
+				ack = make(chan struct{})
+				pending = append(pending, ack)
+			}
+			wroteRequest := done.New()
+			reqCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+				WroteRequest: func(info httptrace.WroteRequestInfo) {
+					// Transport may retry a failed write on a stale connection.
+					if info.Err == nil {
 						wroteRequest.Close()
-					},
-				})
-
-				seqStr := strconv.FormatInt(seq, 10)
-				seq += 1
-
-				if scMinPostsIntervalMs.From > 0 {
-					time.Sleep(time.Duration(scMinPostsIntervalMs.rand())*time.Millisecond - time.Since(lastWrite))
-				}
-
-				lastWrite = time.Now()
-
-				if dynamicXmuxClient != nil && (dynamicXmuxClient.LeftRequests.Add(-1) <= 0 ||
-					(dynamicXmuxClient.UnreusableAt != time.Time{} && lastWrite.After(dynamicXmuxClient.UnreusableAt))) {
-					dynamicHTTPClient, dynamicXmuxClient = getHTTPClient(ctx, dest, streamSettings)
-				}
-
-				go func(hClient DialerClient) {
-					err := hClient.PostPacket(
-						ctx,
-						requestURL.String(),
-						sessionId,
-						seqStr,
-						chunk,
-					)
-					wroteRequest.Close()
-					if err != nil {
-						errors.LogInfoInner(ctx, err, "failed to send upload")
-						uploadPipeReader.Interrupt()
-						doSplit.Store(false)
 					}
-				}(dynamicHTTPClient)
-
-				if _, ok := dynamicHTTPClient.(*DefaultDialerClient); ok {
-					<-wroteRequest.Wait()
+				},
+			})
+			go func(hClient DialerClient) {
+				err := hClient.PostPacket(reqCtx, requestURL.String(), sessionId, seqStr, chunk)
+				if err != nil {
+					errors.LogInfoInner(ctx, err, "failed to send upload")
+					failed.Close()
+					uploadPipeReader.Interrupt()
+				}
+				if ack != nil {
+					close(ack)
+				}
+				wroteRequest.Close()
+			}(dynamicHTTPClient)
+			if direct {
+				select {
+				case <-wroteRequest.Wait():
+				case <-failed.Wait():
 				}
 			}
 		}

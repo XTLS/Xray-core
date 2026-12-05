@@ -1,9 +1,7 @@
 package splithttp
 
 import (
-	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptrace"
@@ -34,10 +32,7 @@ type DefaultDialerClient struct {
 	transportConfig *Config
 	client          *http.Client
 	closed          atomic.Bool
-	httpVersion     string
-	// pool of net.Conn, created using dialUploadConn
-	uploadRawPool  *sync.Pool
-	dialUploadConn func(ctxInner context.Context) (net.Conn, error)
+	uploadTransport *http.Transport // HTTP/1.1 packet uploads only
 }
 
 func (c *DefaultDialerClient) IsClosed() bool {
@@ -98,88 +93,78 @@ func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessio
 	return
 }
 
+// The transport may close a request before retrying a stale idle connection.
+// Keep unread buffers until RoundTrip returns, releasing consumed ones as we go.
+type packetBody struct {
+	mu   sync.Mutex
+	data buf.MultiBufferContainer
+}
+
+func (b *packetBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.data.Read(p)
+}
+
+func (b *packetBody) release() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.data.Close()
+}
+
 func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessionId string, seqStr string, payload buf.MultiBuffer) error {
 	method := c.transportConfig.GetNormalizedUplinkHTTPMethod()
 	req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), method, url, nil)
 	if err != nil {
+		buf.ReleaseMulti(payload)
 		return err
 	}
-	c.transportConfig.FillPacketRequest(req, sessionId, seqStr, payload)
-
-	if c.httpVersion != "1.1" {
-		resp, err := c.client.Do(req)
-		if err != nil {
-			c.closed.Store(true)
-			return err
-		}
-
-		io.Copy(io.Discard, resp.Body)
-		defer resp.Body.Close()
-
-		if resp.StatusCode != 200 {
-			return errors.New("bad status code:", resp.Status)
-		}
-	} else {
-		// stringify the entire HTTP/1.1 request so it can be
-		// safely retried. if instead req.Write is called multiple
-		// times, the body is already drained after the first
-		// request
-		requestBuff := new(bytes.Buffer)
-		requestBuff.Grow(512 + int(req.ContentLength))
-		common.Must(req.Write(requestBuff))
-
-		var uploadConn any
-		var h1UploadConn *H1Conn
-
-		for {
-			uploadConn = c.uploadRawPool.Get()
-			newConnection := uploadConn == nil
-			if newConnection {
-				newConn, err := c.dialUploadConn(context.WithoutCancel(ctx))
-				if err != nil {
-					return err
-				}
-				h1UploadConn = NewH1Conn(newConn)
-				uploadConn = h1UploadConn
-			} else {
-				h1UploadConn = uploadConn.(*H1Conn)
-
-				// TODO: Replace 0 here with a config value later
-				// Or add some other condition for optimization purposes
-				if h1UploadConn.UnreadedResponsesCount > 0 {
-					resp, err := http.ReadResponse(h1UploadConn.RespBufReader, req)
-					if err != nil {
-						c.closed.Store(true)
-						return fmt.Errorf("error while reading response: %s", err.Error())
-					}
-					io.Copy(io.Discard, resp.Body)
-					defer resp.Body.Close()
-					if resp.StatusCode != 200 {
-						return fmt.Errorf("got non-200 error response code: %d", resp.StatusCode)
-					}
-				}
+	placement := c.transportConfig.GetNormalizedUplinkDataPlacement()
+	if c.uploadTransport != nil && (placement == PlacementBody || placement == PlacementAuto) {
+		body := &packetBody{data: buf.MultiBufferContainer{MultiBuffer: payload}}
+		defer body.release()
+		size := payload.Len()
+		req.Header = c.transportConfig.GetRequestHeader()
+		req.ContentLength = int64(size)
+		req.Body = io.NopCloser(body)
+		req.GetBody = func() (io.ReadCloser, error) {
+			body.mu.Lock()
+			defer body.mu.Unlock()
+			if body.data.Len() != size {
+				return nil, io.ErrUnexpectedEOF
 			}
-
-			_, err := h1UploadConn.Write(requestBuff.Bytes())
-			// if the write failed, we try another connection from
-			// the pool, until the write on a new connection fails.
-			// failed writes to a pooled connection are normal when
-			// the connection has been closed in the meantime.
-			if err == nil {
-				break
-			} else if newConnection {
-				return err
-			}
+			return io.NopCloser(body), nil
 		}
-
-		c.uploadRawPool.Put(uploadConn)
+		c.transportConfig.applyPacketMeta(req, sessionId, seqStr)
+	} else if err := c.transportConfig.FillPacketRequest(req, sessionId, seqStr, payload); err != nil {
+		return err
 	}
 
-	return nil
+	var resp *http.Response
+	if c.uploadTransport != nil {
+		// Keep the packet on this origin and let Transport handle stale idle connections.
+		ctx, cancel := context.WithTimeout(req.Context(), net.ConnIdleTimeout)
+		defer cancel()
+		resp, err = c.uploadTransport.RoundTrip(req.WithContext(ctx))
+	} else {
+		resp, err = c.client.Do(req)
+	}
+	if err != nil {
+		c.closed.Store(true)
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return errors.New("bad status code:", resp.Status)
+	}
+	_, err = io.Copy(io.Discard, resp.Body)
+	return err
 }
 
-// HTTP/1.1 and HTTP/2 will close itself, we only handle HTTP/3 here
 func (c *DefaultDialerClient) Close() error {
+	if c.uploadTransport != nil {
+		c.uploadTransport.CloseIdleConnections()
+	}
 	transport := c.client.Transport
 	if h3Transport, ok := transport.(*http3.Transport); ok {
 		h3Transport.Close()

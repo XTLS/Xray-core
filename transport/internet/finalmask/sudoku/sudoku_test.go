@@ -37,6 +37,7 @@ import (
 	vin "github.com/xtls/xray-core/proxy/vless/inbound"
 	vout "github.com/xtls/xray-core/proxy/vless/outbound"
 	testingtcp "github.com/xtls/xray-core/testing/servers/tcp"
+	testingudp "github.com/xtls/xray-core/testing/servers/udp"
 	"github.com/xtls/xray-core/transport/internet"
 	hytransport "github.com/xtls/xray-core/transport/internet/hysteria"
 	"github.com/xtls/xray-core/transport/internet/reality"
@@ -350,12 +351,11 @@ func runHysteria2Case(t *testing.T, bin string, mode trafficMode, payloadSize in
 	backend := startXOREchoServer(t)
 	defer backend.Close()
 
-	serverPort := testingtcp.PickPort()
-	relayPort := testingtcp.PickPort()
-	clientPort := testingtcp.PickPort()
-
-	relay := startUDPRelay(t, int(relayPort), int(serverPort))
+	relay := startUDPRelay(t)
 	defer relay.Close()
+	serverPort := xnet.Port(relay.target.Port)
+	relayPort := relay.conn.LocalAddr().(*stdnet.UDPAddr).Port
+	clientPort := testingtcp.PickPort()
 
 	ct, ctHash := cert.MustGenerate(nil, cert.CommonName("localhost"), cert.DNSNames("localhost"))
 	auth := "hy2-auth-secret"
@@ -1128,13 +1128,14 @@ func (w *captureWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func startUDPRelay(t *testing.T, listenPort, targetPort int) *udpRelay {
+func startUDPRelay(t *testing.T) *udpRelay {
 	t.Helper()
-	conn, err := stdnet.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", listenPort))
+	conn, err := stdnet.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	targetAddr := &stdnet.UDPAddr{IP: stdnet.IPv4(127, 0, 0, 1), Port: targetPort}
+	// Pick the server port while the relay already owns its UDP port.
+	targetAddr := &stdnet.UDPAddr{IP: stdnet.IPv4(127, 0, 0, 1), Port: int(testingudp.PickPort())}
 	r := &udpRelay{
 		conn:   conn,
 		target: targetAddr,
