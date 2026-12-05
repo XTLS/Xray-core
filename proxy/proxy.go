@@ -187,7 +187,12 @@ type VisionReader struct {
 	directReadCounter stats.Counter
 }
 
-func NewVisionReader(reader buf.Reader, trafficState *TrafficState, isUplink bool, ctx context.Context, conn net.Conn, input *bytes.Reader, rawInput **bytes.Buffer, ob *session.Outbound) *VisionReader {
+func NewVisionReader(reader buf.Reader, trafficState *TrafficState, isUplink bool, ctx context.Context, conn net.Conn, input *bytes.Reader, rawInput **bytes.Buffer) *VisionReader {
+	var ob *session.Outbound
+	if !isUplink {
+		// dialerProxy appends its hop on a child context, so this context still identifies our hop.
+		ob = session.FromContext(ctx).CurrentOutbound()
+	}
 	return &VisionReader{
 		Reader:       reader,
 		trafficState: trafficState,
@@ -276,7 +281,7 @@ func (w *VisionReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 			// if w.isUplink && s.Inbound.CanSpliceCopy == 2 { // TODO: enable uplink splice
 			// 	s.Inbound.CanSpliceCopy = 1
 			// }
-			if !w.isUplink && w.ob != nil && w.ob.CanSpliceCopy == 2 { // ob need to be passed in due to context can have more than one ob
+			if w.ob != nil && w.ob.CanSpliceCopy == 2 {
 				w.ob.CanSpliceCopy = 1
 			}
 		}

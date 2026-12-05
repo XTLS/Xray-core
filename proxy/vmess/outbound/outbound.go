@@ -159,7 +159,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	clientSession := encoding.NewClientSession(ctx, int64(behaviorSeed))
 	sessionPolicy := h.policyManager.ForLevel(request.User.Level)
 	if s := session.FromContext(ctx); s != nil && s.Options.TimeoutOnly {
-		ctx = context.Background()
+		ctx = context.WithoutCancel(ctx)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)

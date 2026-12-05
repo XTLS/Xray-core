@@ -214,7 +214,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, d internet.
 	}
 
 	if s := session.FromContext(ctx); s != nil && s.Options.TimeoutOnly {
-		ctx = context.Background()
+		ctx = context.WithoutCancel(ctx)
 	}
 
 	ctx, cancel := context.WithCancel(ctx)

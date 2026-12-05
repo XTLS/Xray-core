@@ -221,7 +221,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	var newCtx context.Context
 	var newCancel context.CancelFunc
 	if s := session.FromContext(ctx); s != nil && s.Options.TimeoutOnly {
-		newCtx, newCancel = context.WithCancel(context.Background())
+		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
 	}
 
 	sessionPolicy := h.p.ForLevel(0)

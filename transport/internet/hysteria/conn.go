@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apernet/quic-go"
@@ -89,7 +90,7 @@ type InterConn struct {
 	ch     chan []byte
 	time   time.Time
 	mutex  sync.Mutex
-	closed bool
+	closed atomic.Bool
 
 	write func(p []byte) error
 	close func()
@@ -118,7 +119,7 @@ func (c *InterConn) Read(p []byte) (int, error) {
 }
 
 func (c *InterConn) Write(p []byte) (int, error) {
-	if c.closed {
+	if c.closed.Load() {
 		return 0, io.ErrClosedPipe
 	}
 	binary.BigEndian.PutUint32(p, c.id)
@@ -168,8 +169,7 @@ type udpSessionManager struct {
 }
 
 func (m *udpSessionManager) close(udpConn *InterConn) {
-	if !udpConn.closed {
-		udpConn.closed = true
+	if !udpConn.closed.Swap(true) {
 		close(udpConn.ch)
 		delete(m.m, udpConn.id)
 	}
@@ -179,25 +179,17 @@ func (m *udpSessionManager) clean() {
 	ticker := time.NewTicker(idleCleanupInterval)
 	defer ticker.Stop()
 
-	for range ticker.C {
-		m.RLock()
-		if m.closed {
-			m.RUnlock()
+	for {
+		select {
+		case <-m.ctx.Done():
 			return
-		}
-
-		now := time.Now()
-		timeoutConn := make([]*InterConn, 0, len(m.m))
-		for _, udpConn := range m.m {
-			if now.Sub(udpConn.Time()) > m.udpIdleTimeout {
-				timeoutConn = append(timeoutConn, udpConn)
-			}
-		}
-		m.RUnlock()
-
-		for _, udpConn := range timeoutConn {
+		case now := <-ticker.C:
 			m.Lock()
-			m.close(udpConn)
+			for _, udpConn := range m.m {
+				if now.Sub(udpConn.Time()) > m.udpIdleTimeout {
+					m.close(udpConn)
+				}
+			}
 			m.Unlock()
 		}
 	}
@@ -205,7 +197,7 @@ func (m *udpSessionManager) clean() {
 
 func (m *udpSessionManager) run() {
 	for {
-		d, err := m.conn.ReceiveDatagram(context.Background())
+		d, err := m.conn.ReceiveDatagram(m.ctx)
 		if err != nil {
 			break
 		}

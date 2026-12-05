@@ -19,7 +19,6 @@ import (
 
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
-	goreality "github.com/xtls/reality"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -514,6 +513,8 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 
 		l.h3listener, err = tr.ListenEarly(tlsConfig, quicConfig)
 		if err != nil {
+			_ = tr.Close()
+			_ = pktConn.Close()
 			return nil, errors.New("failed to listen QUIC for XHTTP/3 on ", address, ":", port).Base(err)
 		}
 		l.h3listener = &QListener{
@@ -560,7 +561,7 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 			}
 		}
 		if config := reality.ConfigFromStreamSettings(streamSettings); config != nil {
-			l.listener = goreality.NewListener(l.listener, config.GetREALITYConfig())
+			l.listener = reality.NewListener(l.ctx, l.listener, config.GetREALITYConfig())
 		}
 
 		handler.localAddr = l.listener.Addr()
@@ -569,6 +570,7 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 		if len(l.config.H2Params) > 0 {
 			http2Config = new(http.HTTP2Config)
 			if err := json.Unmarshal(l.config.H2Params, http2Config); err != nil {
+				_ = l.listener.Close()
 				return nil, errors.New("failed to parse HTTP2Config").Base(err)
 			}
 		}
@@ -610,7 +612,7 @@ func (ln *Listener) Close() error {
 	if ln.h3server != nil {
 		return ln.h3server.Close()
 	} else if ln.listener != nil {
-		return ln.listener.Close()
+		return ln.server.Close()
 	}
 	return errors.New("listener does not have an HTTP/3 server or a net.listener")
 }

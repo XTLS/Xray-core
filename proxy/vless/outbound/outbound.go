@@ -323,7 +323,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	var newCtx context.Context
 	var newCancel context.CancelFunc
 	if s := session.FromContext(ctx); !native && s != nil && s.Options.TimeoutOnly {
-		newCtx, newCancel = context.WithCancel(context.Background())
+		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
 	}
 
 	sessionPolicy := h.policyManager.ForLevel(request.User.Level)
@@ -374,7 +374,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 		// default: serverReader := buf.NewReader(conn)
 		serverReader := encoding.DecodeBodyAddons(conn, request, responseAddons)
 		if requestAddons.Flow == vless.XRV {
-			serverReader = proxy.NewVisionReader(serverReader, trafficState, false, ctx, conn, input, rawInput, ob)
+			serverReader = proxy.NewVisionReader(serverReader, trafficState, false, ctx, conn, input, rawInput)
 		}
 		if singleXUDP {
 			if requestAddons.Flow == vless.XRV {
