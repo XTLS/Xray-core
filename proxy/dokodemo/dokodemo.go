@@ -2,9 +2,11 @@ package dokodemo
 
 import (
 	"context"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -213,10 +215,12 @@ func NewPacketWriter(conn net.PacketConn, d *net.Destination, mark int, back *ne
 }
 
 type PacketWriter struct {
-	conn  net.PacketConn
-	conns map[net.Destination]net.PacketConn
-	mark  int
-	back  *net.UDPAddr
+	sync.Mutex
+	conn   net.PacketConn
+	conns  map[net.Destination]net.PacketConn
+	mark   int
+	back   *net.UDPAddr
+	closed bool
 }
 
 func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
@@ -226,33 +230,25 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		if b == nil {
 			break
 		}
-		var err error
 		if b.UDP != nil && b.UDP.Address.Family().IsIP() {
-			conn := w.conns[*b.UDP]
-			if conn == nil {
-				conn, err = FakeUDP(
-					&net.UDPAddr{
-						IP:   b.UDP.Address.IP(),
-						Port: int(b.UDP.Port),
-					},
-					w.mark,
-				)
-				if err != nil {
-					errors.LogInfo(context.Background(), err.Error())
-					b.Release()
-					continue
-				}
-				w.conns[*b.UDP] = conn
+			conn, err := w.connTo(*b.UDP)
+			if err == io.ErrClosedPipe {
+				b.Release()
+				buf.ReleaseMulti(mb)
+				return err
 			}
-			_, err = conn.WriteTo(b.Bytes(), w.back)
 			if err != nil {
 				errors.LogInfo(context.Background(), err.Error())
-				w.conns[*b.UDP] = nil
-				conn.Close()
+				b.Release()
+				continue
+			}
+			if _, err = conn.WriteTo(b.Bytes(), w.back); err != nil {
+				errors.LogInfo(context.Background(), err.Error())
+				w.drop(*b.UDP, conn)
 			}
 			b.Release()
 		} else {
-			_, err = w.conn.WriteTo(b.Bytes(), w.back)
+			_, err := w.conn.WriteTo(b.Bytes(), w.back)
 			b.Release()
 			if err != nil {
 				buf.ReleaseMulti(mb)
@@ -263,8 +259,39 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	return nil
 }
 
+func (w *PacketWriter) connTo(dest net.Destination) (net.PacketConn, error) {
+	w.Lock()
+	defer w.Unlock()
+	if w.closed {
+		return nil, io.ErrClosedPipe
+	}
+	if conn := w.conns[dest]; conn != nil {
+		return conn, nil
+	}
+	conn, err := FakeUDP(&net.UDPAddr{IP: dest.Address.IP(), Port: int(dest.Port)}, w.mark)
+	if err != nil {
+		return nil, err
+	}
+	w.conns[dest] = conn
+	return conn, nil
+}
+
+func (w *PacketWriter) drop(dest net.Destination, conn net.PacketConn) {
+	w.Lock()
+	if w.conns[dest] == conn {
+		w.conns[dest] = nil
+	}
+	w.Unlock()
+	conn.Close()
+}
+
 func (w *PacketWriter) Close() error {
-	for _, conn := range w.conns {
+	w.Lock()
+	w.closed = true
+	conns := w.conns
+	w.conns = nil
+	w.Unlock()
+	for _, conn := range conns {
 		if conn != nil {
 			conn.Close()
 		}
