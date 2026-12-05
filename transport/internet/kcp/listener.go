@@ -12,7 +12,6 @@ import (
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
-	"github.com/xtls/xray-core/transport/internet/udp"
 )
 
 type ConnectionID struct {
@@ -26,7 +25,7 @@ type Listener struct {
 	sync.Mutex
 	ctx       context.Context
 	sessions  map[ConnectionID]*Connection
-	hub       *udp.Hub
+	hub       *internet.PacketHub
 	tlsConfig *gotls.Config
 	config    *Config
 	reader    PacketReader
@@ -51,7 +50,7 @@ func NewListener(ctx context.Context, address net.Address, port net.Port, stream
 		l.tlsConfig = config.GetTLSConfig()
 	}
 
-	hub, err := udp.ListenUDP(ctx, address, port, streamSettings, udp.HubCapacity(1024))
+	hub, err := internet.ListenPacket(ctx, address, port, streamSettings, internet.PacketHubCapacity(1024))
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +160,7 @@ func (l *Listener) Addr() net.Addr {
 type Writer struct {
 	id       ConnectionID
 	dest     net.Destination
-	hub      *udp.Hub
+	hub      *internet.PacketHub
 	listener *Listener
 }
 

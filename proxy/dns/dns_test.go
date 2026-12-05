@@ -22,6 +22,7 @@ import (
 	"github.com/xtls/xray-core/proxy/dokodemo"
 	"github.com/xtls/xray-core/testing/servers/tcp"
 	"github.com/xtls/xray-core/testing/servers/udp"
+	_ "github.com/xtls/xray-core/transport/internet/tcp"
 )
 
 type staticHandler struct{}

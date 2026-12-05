@@ -73,7 +73,8 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 	remoteAddr = http_proto.ApplyTrustedXForwardedFor(request.Header, trustedXFF, remoteAddr)
 
 	// The upgraded connection outlives ServeHTTP and its request context.
-	h.ln.addConn(h.ln.ctx, NewConnection(conn, remoteAddr, extraReader, h.ln.config.HeartbeatPeriod))
+	connCtx := internet.CaptureOriginalDestination(h.ln.ctx, conn.UnderlyingConn(), h.socketSettings)
+	h.ln.addConn(connCtx, NewConnection(conn, remoteAddr, extraReader, h.ln.config.HeartbeatPeriod))
 }
 
 type Listener struct {

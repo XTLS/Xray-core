@@ -51,7 +51,7 @@ func (s *server) Addr() net.Addr {
 }
 
 func (s *server) handle(conn net.Conn) {
-	connCtx := s.ctx
+	connCtx := internet.CaptureOriginalDestination(s.ctx, conn, s.socketSettings)
 	upgradedConn, err := s.upgrade(conn)
 	s.mu.Lock()
 	delete(s.pending, conn)

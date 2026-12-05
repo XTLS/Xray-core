@@ -390,7 +390,11 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			conn.reader = currentSession.uploadQueue
 		}
 
-		connCtx, cancel := context.WithCancel(h.ln.ctx)
+		parent := h.ln.ctx
+		if dest, ok := internet.OriginalDestinationFromContext(request.Context()); ok {
+			parent = internet.ContextWithOriginalDestination(parent, dest)
+		}
+		connCtx, cancel := context.WithCancel(parent)
 		defer cancel()
 		stop := context.AfterFunc(request.Context(), cancel)
 		defer stop()
@@ -585,6 +589,11 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 			MaxHeaderBytes:    l.config.GetNormalizedServerMaxHeaderBytes(),
 			Protocols:         protocols,
 			HTTP2:             http2Config,
+		}
+		if sockopt := streamSettings.SocketSettings; port != 0 && sockopt != nil && sockopt.ReceiveOriginalDestAddress {
+			l.server.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+				return internet.CaptureOriginalDestination(ctx, conn, sockopt)
+			}
 		}
 		go func() {
 			if err := l.server.Serve(l.listener); err != nil {
