@@ -13,7 +13,7 @@ import (
 type blockingPacketConn struct {
 	net.PacketConn
 	writing, closed chan struct{}
-	close           sync.Once
+	close           func()
 }
 
 func (c *blockingPacketConn) WriteTo([]byte, net.Addr) (int, error) {
@@ -23,12 +23,13 @@ func (c *blockingPacketConn) WriteTo([]byte, net.Addr) (int, error) {
 }
 
 func (c *blockingPacketConn) Close() error {
-	c.close.Do(func() { close(c.closed) })
+	c.close()
 	return nil
 }
 
 func TestPacketWriterCloseWakesBlockedWrite(t *testing.T) {
 	conn := &blockingPacketConn{writing: make(chan struct{}), closed: make(chan struct{})}
+	conn.close = sync.OnceFunc(func() { close(conn.closed) })
 	dest := net.UDPDestination(net.LocalHostIP, 53)
 	writer := NewPacketWriter(conn, &dest, 0, &net.UDPAddr{})
 	written := make(chan error, 1)

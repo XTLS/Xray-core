@@ -2,6 +2,7 @@ package dokodemo
 
 import (
 	"context"
+	goerrors "errors"
 	"io"
 	"slices"
 	"strconv"
@@ -232,7 +233,7 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		}
 		if b.UDP != nil && b.UDP.Address.Family().IsIP() {
 			conn, err := w.connTo(*b.UDP)
-			if err == io.ErrClosedPipe {
+			if goerrors.Is(err, io.ErrClosedPipe) {
 				b.Release()
 				buf.ReleaseMulti(mb)
 				return err
