@@ -561,8 +561,12 @@ const (
 
 func verifyChain(certs []*x509.Certificate, pinnedPeerCertSha256 [][]byte) (verifyResult, *x509.Certificate) {
 	leafHash := GenerateCertHash(certs[0])
+	leafPubKeyHash := GeneratePubkeyHash(certs[0])
 	for _, c := range pinnedPeerCertSha256 {
 		if hmac.Equal(leafHash, c) {
+			return foundLeaf, nil
+		}
+		if hmac.Equal(leafPubKeyHash, c) {
 			return foundLeaf, nil
 		}
 	}

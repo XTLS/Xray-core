@@ -28,3 +28,13 @@ func GenerateCertHashHex[T *x509.Certificate | []byte](cert T) string {
 	}
 	return hex.EncodeToString(out[:])
 }
+
+func GeneratePubkeyHash(cert *x509.Certificate) []byte {
+	out := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	return out[:]
+}
+
+func GeneratePubkeyHashHex(cert *x509.Certificate) string {
+	out := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	return hex.EncodeToString(out[:])
+}

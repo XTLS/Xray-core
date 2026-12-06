@@ -68,8 +68,10 @@ func executeHash(cmd *base.Command, args []string) {
 	tabWriter := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	for i, cert := range certs {
 		hash := GenerateCertHashHex(cert)
+		pubkeyHash := GeneratePubkeyHashHex(cert)
 		if i == 0 {
 			fmt.Fprintf(tabWriter, "Leaf SHA256:\t%s\n", hash)
+			fmt.Fprintf(tabWriter, "Leaf publicKey SHA256:\t%s\n", pubkeyHash)
 		} else {
 			fmt.Fprintf(tabWriter, "CA <%s> SHA256:\t%s\n", cert.Subject.CommonName, hash)
 		}
