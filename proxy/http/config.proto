@@ -30,4 +30,6 @@ message ClientConfig {
   // Sever is a list of HTTP server addresses.
   xray.common.protocol.ServerEndpoint server = 1;
   repeated Header header = 2;
+  // Proxy UDP with bound UDP proxying (Connect-UDP-Bind).
+  bool connect_udp_bind = 3;
 }

@@ -54,6 +54,8 @@ type HTTPClientConfig struct {
 	Username string            `json:"user"`
 	Password string            `json:"pass"`
 	Headers  map[string]string `json:"headers"`
+
+	ConnectUDPBind bool `json:"connectUdpBind"`
 }
 
 func (v *HTTPClientConfig) Build() (proto.Message, error) {
@@ -77,6 +79,7 @@ func (v *HTTPClientConfig) Build() (proto.Message, error) {
 	}
 
 	config.Server = server
+	config.ConnectUdpBind = v.ConnectUDPBind
 	config.Header = make([]*http.Header, 0, 32)
 	for key, value := range v.Headers {
 		config.Header = append(config.Header, &http.Header{

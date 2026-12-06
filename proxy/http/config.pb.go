@@ -191,10 +191,12 @@ func (x *Header) GetValue() string {
 type ClientConfig struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Sever is a list of HTTP server addresses.
-	Server        *protocol.ServerEndpoint `protobuf:"bytes,1,opt,name=server,proto3" json:"server,omitempty"`
-	Header        []*Header                `protobuf:"bytes,2,rep,name=header,proto3" json:"header,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Server *protocol.ServerEndpoint `protobuf:"bytes,1,opt,name=server,proto3" json:"server,omitempty"`
+	Header []*Header                `protobuf:"bytes,2,rep,name=header,proto3" json:"header,omitempty"`
+	// Proxy UDP with bound UDP proxying (Connect-UDP-Bind).
+	ConnectUdpBind bool `protobuf:"varint,3,opt,name=connect_udp_bind,json=connectUdpBind,proto3" json:"connect_udp_bind,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ClientConfig) Reset() {
@@ -241,6 +243,13 @@ func (x *ClientConfig) GetHeader() []*Header {
 	return nil
 }
 
+func (x *ClientConfig) GetConnectUdpBind() bool {
+	if x != nil {
+		return x.ConnectUdpBind
+	}
+	return false
+}
+
 var File_proxy_http_config_proto protoreflect.FileDescriptor
 
 const file_proxy_http_config_proto_rawDesc = "" +
@@ -259,10 +268,11 @@ const file_proxy_http_config_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"0\n" +
 	"\x06Header\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value\"}\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value\"\xa7\x01\n" +
 	"\fClientConfig\x12<\n" +
 	"\x06server\x18\x01 \x01(\v2$.xray.common.protocol.ServerEndpointR\x06server\x12/\n" +
-	"\x06header\x18\x02 \x03(\v2\x17.xray.proxy.http.HeaderR\x06headerBO\n" +
+	"\x06header\x18\x02 \x03(\v2\x17.xray.proxy.http.HeaderR\x06header\x12(\n" +
+	"\x10connect_udp_bind\x18\x03 \x01(\bR\x0econnectUdpBindBO\n" +
 	"\x13com.xray.proxy.httpP\x01Z$github.com/xtls/xray-core/proxy/http\xaa\x02\x0fXray.Proxy.Httpb\x06proto3"
 
 var (

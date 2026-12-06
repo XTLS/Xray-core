@@ -33,9 +33,10 @@ import (
 )
 
 type Client struct {
-	server        *protocol.ServerSpec
-	policyManager policy.Manager
-	header        []*Header
+	server         *protocol.ServerSpec
+	policyManager  policy.Manager
+	header         []*Header
+	connectUDPBind bool
 }
 
 type h2Conn struct {
@@ -60,9 +61,10 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 
 	v := core.MustFromContext(ctx)
 	return &Client{
-		server:        server,
-		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
-		header:        config.Header,
+		server:         server,
+		policyManager:  v.GetFeature(policy.ManagerType()).(policy.Manager),
+		header:         config.Header,
+		connectUDPBind: config.ConnectUdpBind,
 	}, nil
 }
 
@@ -79,7 +81,10 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	targetAddr := target.NetAddr()
 
 	if target.Network == net.Network_UDP {
-		return errors.New("UDP is not supported by HTTP outbound")
+		if !c.connectUDPBind {
+			return errors.New("UDP is not supported by HTTP outbound")
+		}
+		return c.processConnectUDPBind(ctx, link, dialer, target)
 	}
 
 	server := c.server
