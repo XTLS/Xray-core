@@ -19,6 +19,7 @@ import (
 	"github.com/xtls/xray-core/common/ocsp"
 	"github.com/xtls/xray-core/common/platform/filesystem"
 	"github.com/xtls/xray-core/common/protocol/tls/cert"
+	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/crypto/x509roots/fallback/bundle"
 )
@@ -528,12 +529,17 @@ func ConfigFromStreamSettings(settings *internet.MemoryStreamConfig) *Config {
 
 var CurveMap = sync.OnceValue(func() map[string]tls.CurveID {
 	CurveIDs := make(map[string]tls.CurveID)
-	for i := range math.MaxUint16 {
+	var mu sync.Mutex
+	task.ParallelForN(math.MaxUint16+1, func(i int) error {
 		curveID := tls.CurveID(i)
-		if str := curveID.String(); !strings.Contains(str, "CurveID(") {
-			CurveIDs[strings.ToLower(str)] = curveID
+		if str := curveID.String(); !strings.HasPrefix(str, "CurveID(") {
+			lower := strings.ToLower(str)
+			mu.Lock()
+			CurveIDs[lower] = curveID
+			mu.Unlock()
 		}
-	}
+		return nil
+	})
 	return CurveIDs
 })
 
