@@ -27,7 +27,6 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	http_proto "github.com/xtls/xray-core/common/protocol/http"
 	"github.com/xtls/xray-core/common/signal/done"
-	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion/bbr"
@@ -82,9 +81,10 @@ func (h *requestHandler) upsertSession(sessionId string) *httpSession {
 	h.sessions.Store(sessionId, s)
 
 	shouldReap := done.New()
-	time.AfterFunc(30*time.Second, func() {
+	go func() {
+		time.Sleep(30 * time.Second)
 		shouldReap.Close()
-	})
+	}()
 	go func() {
 		select {
 		case <-shouldReap.Wait():
@@ -225,15 +225,15 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 				scStreamUpServerSecs := h.config.GetNormalizedScStreamUpServerSecs()
 				hasLegacyRefererCompatMarker := request.Header.Get("Referer") != ""
 				if (hasLegacyRefererCompatMarker || obfsPaddingAccepted) && scStreamUpServerSecs.To > 0 {
-					writePadding := &task.Periodic{
-						Execute: func() error {
+					go func() {
+						for {
 							_, err := httpSC.Write(bytes.Repeat([]byte{'X'}, int(h.config.GetNormalizedXPaddingBytes().rand())))
-							return err
-						},
-						Interval: time.Duration(scStreamUpServerSecs.rand()) * time.Second,
-					}
-					defer writePadding.Close()
-					writePadding.Start()
+							if err != nil {
+								break
+							}
+							time.Sleep(time.Duration(scStreamUpServerSecs.rand()) * time.Second)
+						}
+					}()
 				}
 				select {
 				case <-request.Context().Done():
@@ -354,9 +354,9 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		writer.WriteHeader(http.StatusOK)
 	} else if request.Method == "GET" || sessionId == "" { // stream-down, stream-one
 		if sessionId != "" {
-			if currentSession.isGETBound.Load() || !currentSession.isGETBound.CompareAndSwap(false, true) {
+			if !currentSession.isGETBound.CompareAndSwap(false, true) {
 				errors.LogInfo(context.Background(), "duplicate GET request on session")
-				writer.WriteHeader(http.StatusConflict)
+				writer.WriteHeader(http.StatusForbidden)
 				return
 			}
 			// after GET is done, the connection is finished. disable automatic
