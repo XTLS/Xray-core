@@ -179,7 +179,8 @@ func XtlsRead(reader buf.Reader, writer buf.Writer, timer *signal.ActivityTimer,
 			if isUplink && trafficState.Inbound.UplinkReaderDirectCopy || !isUplink && trafficState.Outbound.DownlinkReaderDirectCopy {
 				var writerConn net.Conn
 				var inTimer *signal.ActivityTimer
-				if inbound := session.InboundFromContext(ctx); inbound != nil && inbound.Conn != nil {
+				if s := session.FromContext(ctx); s != nil && s.Inbound != nil && s.Inbound.Conn != nil {
+					inbound := s.Inbound
 					writerConn = inbound.Conn
 					inTimer = inbound.Timer
 				}

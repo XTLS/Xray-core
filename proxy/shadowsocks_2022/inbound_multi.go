@@ -182,7 +182,10 @@ func (i *MultiUserInbound) Network() []net.Network {
 }
 
 func (i *MultiUserInbound) Process(ctx context.Context, network net.Network, connection stat.Connection, dispatcher routing.Dispatcher) error {
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	inbound.Name = "shadowsocks-2022-multi"
 	inbound.CanSpliceCopy = 3
 
@@ -240,7 +243,10 @@ func (i *MultiUserInbound) processTCP(ctx context.Context, conn net.Conn, dispat
 	writer := NewServerStreamWriter(conn, i.method, userPSK, saltSlice)
 
 	// Dispatch Connection to Xray routing with matched User
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	inbound.User = user
 
 	ctx = log.ContextWithAccessMessage(ctx, &log.AccessMessage{

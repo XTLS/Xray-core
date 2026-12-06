@@ -85,7 +85,10 @@ func (s *Server) Network() []net.Network {
 }
 
 func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Connection, dispatcher routing.Dispatcher) error {
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	inbound.Name = "shadowsocks"
 	inbound.CanSpliceCopy = 3
 
@@ -128,7 +131,10 @@ func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dis
 	})
 	defer udpServer.RemoveRay()
 
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	var dest *net.Destination
 	reader := buf.NewPacketReader(conn)
 	for {
@@ -214,7 +220,10 @@ func (s *Server) handleConnection(ctx context.Context, conn stat.Connection, dis
 	}
 	conn.SetReadDeadline(time.Time{})
 
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	if inbound == nil {
 		panic("no inbound metadata")
 	}

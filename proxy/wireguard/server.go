@@ -56,8 +56,14 @@ func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
 	p := v.GetFeature(policy.ManagerType()).(policy.Manager)
 	d := v.GetFeature(routing.DispatcherType()).(routing.Dispatcher)
 
-	inbound := session.InboundFromContext(ctx)
-	content := session.ContentFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
+	var content *session.Content
+	if s := session.FromContext(ctx); s != nil {
+		content = s.Content
+	}
 	streamSettings := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig)
 	tag := inbound.Tag
 	var uplinkCounter stats.Counter
@@ -359,11 +365,11 @@ func (s *Server) HandleConnection(conn net.Conn, dest net.Destination) {
 		User:          user,
 	}
 
-	ctx = session.ContextWithInbound(ctx, &inbound)
-	ctx = session.ContextWithContent(ctx, &session.Content{
-		SniffingRequest: s.sniffingRequest,
+	ctx = session.Update(ctx, func(request *session.Session) {
+		request.Inbound = &inbound
+		request.Content = &session.Content{SniffingRequest: s.sniffingRequest}
 	})
-	ctx = session.SubContextFromMuxInbound(ctx)
+	ctx = session.ForkForMux(ctx)
 
 	ctx = log.ContextWithAccessMessage(ctx, &log.AccessMessage{
 		From:   inbound.Source,

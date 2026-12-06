@@ -52,9 +52,8 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 }
 
 func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
-	if !ob.Target.IsValid() {
+	ob := session.FromContext(ctx).CurrentOutbound()
+	if ob == nil || !ob.Target.IsValid() {
 		return errors.New("target not specified")
 	}
 	ob.Name = "hysteria"
@@ -70,8 +69,8 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 
 	var newCtx context.Context
 	var newCancel context.CancelFunc
-	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
+	if s := session.FromContext(ctx); s != nil && s.Options.TimeoutOnly {
+		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
 	}
 
 	sessionPolicy := c.policyManager.ForLevel(0)

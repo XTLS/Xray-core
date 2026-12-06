@@ -47,13 +47,14 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 	if previous != nil {
 		previous.abort()
 	}
-	ctx = session.SubContextFromMuxInbound(ctx)
+	ctx = session.ForkForMux(ctx)
 	if meta.Inbound != nil && meta.Inbound.Source.IsValid() && meta.Inbound.Local.IsValid() {
-		if inbound := session.InboundFromContext(ctx); inbound != nil {
+		if s := session.FromContext(ctx); s != nil && s.Inbound != nil {
+			inbound := s.Inbound
 			newInbound := *inbound
 			newInbound.Source = meta.Inbound.Source
 			newInbound.Local = meta.Inbound.Local
-			ctx = session.ContextWithInbound(ctx, &newInbound)
+			ctx = session.Update(ctx, func(s *session.Session) { s.Inbound = &newInbound })
 		}
 	}
 	errors.LogInfo(ctx, "received request for ", meta.Target)
@@ -61,13 +62,14 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 		To:     meta.Target,
 		Status: log.AccessAccepted,
 	}
-	if inbound := session.InboundFromContext(ctx); inbound != nil && inbound.Source.IsValid() {
+	if s := session.FromContext(ctx); s != nil && s.Inbound != nil && s.Inbound.Source.IsValid() {
+		inbound := s.Inbound
 		msg.From = inbound.Source
 		msg.Email = inbound.User.Email
 	}
 	ctx = log.ContextWithAccessMessage(ctx, msg)
 
-	if network := session.AllowedNetworkFromContext(ctx); network != net.Network_Unknown && meta.Target.Network != network {
+	if network := session.FromContext(ctx).Options.AllowedNetwork; network != net.Network_Unknown && meta.Target.Network != network {
 		return errors.New("unexpected network ", meta.Target.Network)
 	}
 

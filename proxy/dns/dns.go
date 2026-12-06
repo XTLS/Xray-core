@@ -153,9 +153,8 @@ func (h *Handler) applyRules(qType dnsmessage.Type, domain string) (RuleAction, 
 
 // Process implements proxy.Outbound.
 func (h *Handler) Process(ctx context.Context, link *transport.Link, d internet.Dialer) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
-	if !ob.Target.IsValid() {
+	ob := session.FromContext(ctx).CurrentOutbound()
+	if ob == nil || !ob.Target.IsValid() {
 		return errors.New("invalid outbound")
 	}
 	ob.Name = "dns"
@@ -214,8 +213,8 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, d internet.
 		}
 	}
 
-	if session.TimeoutOnlyFromContext(ctx) {
-		ctx = context.Background()
+	if s := session.FromContext(ctx); s != nil && s.Options.TimeoutOnly {
+		ctx = context.WithoutCancel(ctx)
 	}
 
 	ctx, cancel := context.WithCancel(ctx)

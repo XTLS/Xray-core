@@ -90,11 +90,10 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 func (h *Handler) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, command protocol.RequestCommand) (_ context.Context, _ *transport.Link, err error) {
 	native := command == protocol.RequestCommandMux
 	if native {
-		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: h.server.Destination}})
+		ctx = session.Update(ctx, func(s *session.Session) { s.Outbounds = []*session.Outbound{{Target: h.server.Destination}} })
 	}
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
-	if !ob.Target.IsValid() {
+	ob := session.FromContext(ctx).CurrentOutbound()
+	if ob == nil || !ob.Target.IsValid() {
 		return nil, nil, errors.New("target not specified")
 	}
 	ob.Name = "vmess"
@@ -159,8 +158,8 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 
 	clientSession := encoding.NewClientSession(ctx, int64(behaviorSeed))
 	sessionPolicy := h.policyManager.ForLevel(request.User.Level)
-	if session.TimeoutOnlyFromContext(ctx) {
-		ctx = context.Background()
+	if s := session.FromContext(ctx); s != nil && s.Options.TimeoutOnly {
+		ctx = context.WithoutCancel(ctx)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)

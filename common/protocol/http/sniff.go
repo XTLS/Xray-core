@@ -59,13 +59,9 @@ func beginWithHTTPMethod(b []byte) error {
 }
 
 func SniffHTTP(b []byte, c context.Context) (*SniffHeader, error) {
-	content := session.ContentFromContext(c)
-	ShouldSniffAttr := true
-	// If content.Attributes have information, that means it comes from HTTP inbound PlainHTTP mode.
-	// It will set attributes, so skip it.
-	if content == nil || len(content.Attributes) != 0 {
-		ShouldSniffAttr = false
-	}
+	s := session.FromContext(c)
+	// HTTP inbound PlainHTTP mode can already have populated the attributes.
+	ShouldSniffAttr := s != nil && s.Content != nil && len(s.Content.Attributes) == 0
 	if err := beginWithHTTPMethod(b); err != nil {
 		return nil, err
 	}
@@ -87,7 +83,7 @@ func SniffHTTP(b []byte, c context.Context) (*SniffHeader, error) {
 		key := strings.ToLower(string(parts[0]))
 		value := string(bytes.TrimSpace(parts[1]))
 		if ShouldSniffAttr {
-			content.SetAttribute(key, value) // Put header in attribute
+			s.Content.SetAttribute(key, value) // Put header in attribute
 		}
 		if key == "host" {
 			rawHost := strings.ToLower(value)
@@ -104,8 +100,8 @@ func SniffHTTP(b []byte, c context.Context) (*SniffHeader, error) {
 	if len(headers) > 0 && ShouldSniffAttr {
 		RequestLineParts := bytes.Split(headers[0], []byte{' '})
 		if len(RequestLineParts) == 3 {
-			content.SetAttribute(":method", string(RequestLineParts[0]))
-			content.SetAttribute(":path", string(RequestLineParts[1]))
+			s.Content.SetAttribute(":method", string(RequestLineParts[0]))
+			s.Content.SetAttribute(":path", string(RequestLineParts[1]))
 		}
 	}
 

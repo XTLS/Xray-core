@@ -62,7 +62,10 @@ func (s *Server) Network() []net.Network {
 
 // Process implements proxy.Inbound.
 func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Connection, dispatcher routing.Dispatcher) error {
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	inbound.Name = "socks"
 	inbound.CanSpliceCopy = 2
 	inbound.User = &protocol.MemoryUser{
@@ -98,7 +101,10 @@ func (s *Server) processTCP(ctx context.Context, conn stat.Connection, dispatche
 		errors.LogInfoInner(ctx, err, "failed to set deadline")
 	}
 
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	if inbound == nil || !inbound.Gateway.IsValid() {
 		return errors.New("inbound gateway not specified")
 	}
@@ -223,7 +229,10 @@ func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dis
 	})
 	defer udpServer.RemoveRay()
 
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 
 	var dest *net.Destination
 
@@ -241,7 +250,7 @@ func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dis
 				newInbound.Source = net.DestinationFromAddr(conn.RemoteAddr())
 				newInbound.Local = net.DestinationFromAddr(conn.LocalAddr())
 				inbound = &newInbound
-				ctx = session.ContextWithInbound(ctx, inbound)
+				ctx = session.Update(ctx, func(s *session.Session) { s.Inbound = inbound })
 				errors.LogInfo(ctx, "client UDP connection from ", inbound.Source)
 			}
 		})

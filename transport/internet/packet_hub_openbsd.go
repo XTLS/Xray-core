@@ -1,6 +1,6 @@
 //go:build openbsd
 
-package udp
+package internet
 
 import (
 	"encoding/binary"
@@ -59,7 +59,7 @@ func retrieveOriginalDestFromControlMessages(msgs []unix.SocketControlMessage) n
 	return net.UDPDestination(net.IPAddress(ip), net.Port(port))
 }
 
-func RetrieveOriginalDest(oob []byte) net.Destination {
+func retrieveOriginalDest(oob []byte) net.Destination {
 	msgs, err := unix.ParseSocketControlMessage(oob)
 	if err != nil {
 		return net.Destination{}
@@ -67,6 +67,6 @@ func RetrieveOriginalDest(oob []byte) net.Destination {
 	return retrieveOriginalDestFromControlMessages(msgs)
 }
 
-func ReadUDPMsg(conn *net.UDPConn, payload []byte, oob []byte) (int, int, int, *net.UDPAddr, error) {
+func readUDPMsg(conn *net.UDPConn, payload []byte, oob []byte) (int, int, int, *net.UDPAddr, error) {
 	return conn.ReadMsgUDP(payload, oob)
 }

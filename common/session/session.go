@@ -13,6 +13,59 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 )
 
+// TrackedRequestErrorFeedback reports outbound errors to the request originator.
+type TrackedRequestErrorFeedback interface {
+	SubmitError(err error)
+}
+
+// RequestOptions holds runtime options for a request.
+type RequestOptions struct {
+	IsReverseMux   bool
+	TimeoutOnly    bool
+	AllowedNetwork net.Network
+	MitmAlpn11     bool
+	MitmServerName string
+	ForcedOutbound string
+	ErrorFeedback  TrackedRequestErrorFeedback
+}
+
+// Session holds the runtime state of a request.
+type Session struct {
+	Inbound   *Inbound
+	Outbounds []*Outbound
+	Content   *Content
+	Options   RequestOptions
+}
+
+// CurrentOutbound returns the last outbound hop, if any.
+func (s *Session) CurrentOutbound() *Outbound {
+	if s == nil || len(s.Outbounds) == 0 {
+		return nil
+	}
+	return s.Outbounds[len(s.Outbounds)-1]
+}
+
+// ForkForMux creates a child session with its own outbound and content metadata.
+// A nil receiver creates a fresh session for a mux stream.
+func (s *Session) ForkForMux() *Session {
+	child := &Session{
+		Outbounds: []*Outbound{{}},
+		Content:   &Content{},
+	}
+	if s == nil {
+		return child
+	}
+	child.Inbound = s.Inbound
+	child.Options = s.Options
+	if s.Content != nil {
+		if s.Content.Attributes != nil {
+			panic("content.Attributes != nil")
+		}
+		*child.Content = *s.Content
+	}
+	return child
+}
+
 // NewID generates a new ID. The generated ID is high likely to be unique, but not cryptographically secure.
 // The generated ID will never be 0.
 func NewID() c.ID {

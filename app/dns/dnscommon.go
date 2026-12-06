@@ -259,10 +259,9 @@ L:
 // toDnsContext create a new background context with parent inbound, session and dns log
 func toDnsContext(ctx context.Context, addr string) context.Context {
 	dnsCtx := core.ToBackgroundDetachedContext(ctx)
-	if inbound := session.InboundFromContext(ctx); inbound != nil {
-		dnsCtx = session.ContextWithInbound(dnsCtx, inbound)
+	if s := session.FromContext(ctx); s != nil {
+		dnsCtx = session.WithSession(dnsCtx, &session.Session{Inbound: s.Inbound, Content: s.Content})
 	}
-	dnsCtx = session.ContextWithContent(dnsCtx, session.ContentFromContext(ctx))
 	dnsCtx = log.ContextWithAccessMessage(dnsCtx, &log.AccessMessage{
 		From:   "DNS",
 		To:     addr,

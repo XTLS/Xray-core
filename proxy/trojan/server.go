@@ -220,7 +220,10 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 		return errors.New("unable to set read deadline").Base(err)
 	}
 
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	inbound.Name = "trojan"
 	inbound.CanSpliceCopy = 3
 	inbound.User = user
@@ -262,7 +265,10 @@ func (s *Server) handleUDPPayload(ctx context.Context, sessionPolicy policy.Sess
 	})
 	defer udpServer.RemoveRay()
 
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	user := inbound.User
 
 	var dest *net.Destination

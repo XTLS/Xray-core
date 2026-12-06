@@ -71,9 +71,8 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
 }
 
 func (o *Outbound) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
-	if !ob.Target.IsValid() {
+	ob := session.FromContext(ctx).CurrentOutbound()
+	if ob == nil || !ob.Target.IsValid() {
 		return errors.New("target not specified")
 	}
 	ob.Name = "shadowsocks-2022"
@@ -101,8 +100,8 @@ func (o *Outbound) Process(ctx context.Context, link *transport.Link, dialer int
 
 	var newCtx context.Context
 	var newCancel context.CancelFunc
-	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
+	if s := session.FromContext(ctx); s != nil && s.Options.TimeoutOnly {
+		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
 	}
 
 	sessionPolicy := o.policyManager.ForLevel(0)

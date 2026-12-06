@@ -87,7 +87,8 @@ func (fm *FinalMask) DialTCP(ctx context.Context, dest net.Destination) (net.Con
 			return &net.PacketConnWrapper{PacketConn: conn, Dest: addr}, err
 		},
 	}
-	if inbound := session.InboundFromContext(ctx); inbound != nil && inbound.Source.IsValid() {
+	if s := session.FromContext(ctx); s != nil && s.Inbound != nil && s.Inbound.Source.IsValid() {
+		inbound := s.Inbound
 		dialer.Source = inbound.Source.RawNetAddr()
 	}
 	for i := range fm.tcpMasks {

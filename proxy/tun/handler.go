@@ -92,11 +92,13 @@ var _ common.Runnable = (*Handler)(nil)
 // Init the Handler instance with necessary parameters
 func (t *Handler) Init(ctx context.Context, pm policy.Manager, dispatcher routing.Dispatcher) error {
 	// Retrieve tag and sniffing config from context (set by AlwaysOnInboundHandler)
-	if inbound := session.InboundFromContext(ctx); inbound != nil {
-		t.tag = inbound.Tag
-	}
-	if content := session.ContentFromContext(ctx); content != nil {
-		t.sniffingRequest = content.SniffingRequest
+	if request := session.FromContext(ctx); request != nil {
+		if request.Inbound != nil {
+			t.tag = request.Inbound.Tag
+		}
+		if request.Content != nil {
+			t.sniffingRequest = request.Content.SniffingRequest
+		}
 	}
 
 	t.ctx, t.cancel = context.WithCancel(core.ToBackgroundDetachedContext(ctx))
@@ -234,11 +236,11 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 		},
 	}
 
-	ctx = session.ContextWithInbound(ctx, &inbound)
-	ctx = session.ContextWithContent(ctx, &session.Content{
-		SniffingRequest: t.sniffingRequest,
+	ctx = session.Update(ctx, func(request *session.Session) {
+		request.Inbound = &inbound
+		request.Content = &session.Content{SniffingRequest: t.sniffingRequest}
 	})
-	ctx = session.SubContextFromMuxInbound(ctx)
+	ctx = session.ForkForMux(ctx)
 
 	ctx = log.ContextWithAccessMessage(ctx, &log.AccessMessage{
 		From:   inbound.Source,

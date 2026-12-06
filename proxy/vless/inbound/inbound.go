@@ -531,7 +531,10 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		}
 	}
 
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	if inbound == nil {
 		panic("no inbound metadata")
 	}
@@ -597,20 +600,20 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 			Email:  request.User.Email,
 		})
 	} else if account.Flow == vless.XRV {
-		ctx = session.ContextWithAllowedNetwork(ctx, net.Network_UDP)
+		ctx = session.Update(ctx, func(s *session.Session) { s.Options.AllowedNetwork = net.Network_UDP })
 	}
 
 	trafficState := proxy.NewTrafficState(userSentID)
 	clientReader := encoding.DecodeBodyAddons(reader, request, requestAddons)
 	if requestAddons.Flow == vless.XRV {
-		clientReader = proxy.NewVisionReader(clientReader, trafficState, true, ctx, connection, input, rawInput, nil)
+		clientReader = proxy.NewVisionReader(clientReader, trafficState, true, ctx, connection, input, rawInput)
 	}
 
 	bufferWriter := buf.NewBufferedWriter(buf.NewWriter(connection))
 	if err := encoding.EncodeResponseHeader(bufferWriter, request, &encoding.Addons{}); err != nil {
 		return errors.New("failed to encode response header").Base(err)
 	}
-	clientWriter := encoding.EncodeBodyAddons(bufferWriter, request, requestAddons, trafficState, false, ctx, connection, nil)
+	clientWriter := encoding.EncodeBodyAddons(bufferWriter, request, requestAddons, trafficState, false, ctx, connection)
 	bufferWriter.SetFlushNext()
 	link := &transport.Link{Reader: clientReader, Writer: clientWriter}
 

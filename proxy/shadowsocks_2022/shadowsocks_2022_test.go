@@ -27,7 +27,7 @@ func newTestContext() context.Context {
 	v, err := core.New(&core.Config{})
 	common.Must(err)
 	ctx := context.WithValue(context.Background(), core.XrayKey(1), v)
-	ctx = session.ContextWithInbound(ctx, &session.Inbound{})
+	ctx = session.Update(ctx, func(s *session.Session) { s.Inbound = &session.Inbound{} })
 	return ctx
 }
 

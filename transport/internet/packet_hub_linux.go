@@ -1,6 +1,6 @@
 //go:build linux
 
-package udp
+package internet
 
 import (
 	"syscall"
@@ -9,7 +9,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func RetrieveOriginalDest(oob []byte) net.Destination {
+func retrieveOriginalDest(oob []byte) net.Destination {
 	msgs, err := syscall.ParseSocketControlMessage(oob)
 	if err != nil {
 		return net.Destination{}
@@ -28,6 +28,6 @@ func RetrieveOriginalDest(oob []byte) net.Destination {
 	return net.Destination{}
 }
 
-func ReadUDPMsg(conn *net.UDPConn, payload []byte, oob []byte) (int, int, int, *net.UDPAddr, error) {
+func readUDPMsg(conn *net.UDPConn, payload []byte, oob []byte) (int, int, int, *net.UDPAddr, error) {
 	return conn.ReadMsgUDP(payload, oob)
 }

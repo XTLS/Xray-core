@@ -20,9 +20,9 @@ type Loopback struct {
 }
 
 func (l *Loopback) Process(ctx context.Context, link *transport.Link, _ internet.Dialer) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
-	if !ob.Target.IsValid() {
+	s := session.FromContext(ctx)
+	ob := s.CurrentOutbound()
+	if ob == nil || !ob.Target.IsValid() {
 		return errors.New("target not specified.")
 	}
 	ob.Name = "loopback"
@@ -30,18 +30,20 @@ func (l *Loopback) Process(ctx context.Context, link *transport.Link, _ internet
 
 	errors.LogInfo(ctx, "opening connection to ", destination)
 	content := new(session.Content)
-	content.SkipDNSResolve = session.SkipDNSResolveFromContext(ctx)
 	content.SniffingRequest = l.sniffingRequest
 
-	ctx = session.ContextWithContent(ctx, content)
 	inbound := &session.Inbound{}
-	originInbound := session.InboundFromContext(ctx)
-	if originInbound != nil {
-		// get a shallow copy to avoid modifying the inbound tag in upstream context
-		*inbound = *originInbound
+	if s.Content != nil {
+		content.SkipDNSResolve = s.Content.SkipDNSResolve
+	}
+	if s.Inbound != nil {
+		*inbound = *s.Inbound
 	}
 	inbound.Tag = l.inboundTag
-	ctx = session.ContextWithInbound(ctx, inbound)
+	ctx = session.Update(ctx, func(s *session.Session) {
+		s.Content = content
+		s.Inbound = inbound
+	})
 
 	err := l.dispatcherInstance.DispatchLink(ctx, destination, link)
 	if err != nil {

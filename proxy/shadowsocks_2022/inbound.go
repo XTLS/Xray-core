@@ -80,7 +80,10 @@ func (i *Inbound) Network() []net.Network {
 }
 
 func (i *Inbound) Process(ctx context.Context, network net.Network, connection stat.Connection, dispatcher routing.Dispatcher) error {
-	inbound := session.InboundFromContext(ctx)
+	var inbound *session.Inbound
+	if s := session.FromContext(ctx); s != nil {
+		inbound = s.Inbound
+	}
 	inbound.Name = "shadowsocks-2022"
 	inbound.CanSpliceCopy = 3
 	inbound.User = i.user

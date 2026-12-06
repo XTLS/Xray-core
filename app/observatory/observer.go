@@ -148,7 +148,7 @@ func (o *Observer) probe(outbound string) ProbeResult {
 				if err != nil {
 					return errors.New("cannot understand address").Base(err)
 				}
-				trackedCtx := session.TrackedConnectionError(o.ctx, errorCollectorForRequest)
+				trackedCtx := session.Update(o.ctx, func(s *session.Session) { s.Options.ErrorFeedback = errorCollectorForRequest })
 				conn, err := tagged.Dialer(trackedCtx, o.dispatcher, dest, outbound)
 				if err != nil {
 					return errors.New("cannot dial remote address ", dest).Base(err)

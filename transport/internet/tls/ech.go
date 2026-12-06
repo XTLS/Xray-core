@@ -209,8 +209,10 @@ func dnsQuery(server string, domain string, sockopt *internet.SocketConfig) ([]b
 					}
 					dnsCtx := ctx
 					if h2c {
-						dnsCtx = session.ContextWithMitmAlpn11(dnsCtx, false) // for insurance
-						dnsCtx = session.ContextWithMitmServerName(dnsCtx, host)
+						dnsCtx = session.Update(dnsCtx, func(s *session.Session) {
+							s.Options.MitmAlpn11 = false // for insurance
+							s.Options.MitmServerName = host
+						})
 					}
 					var conn net.Conn
 					conn, err = internet.DialSystem(dnsCtx, dest, sockopt)

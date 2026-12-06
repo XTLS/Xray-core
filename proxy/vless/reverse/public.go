@@ -48,7 +48,7 @@ func (p *PublicEndpoint) Dispatch(ctx context.Context, link *transport.Link) {
 func (p *PublicEndpoint) Accept(ctx context.Context, link *transport.Link) error {
 	client := multiplex.NewClientWorker(ctx, *link, multiplex.ClientStrategy{})
 	target := net.UDPDestination(net.DomainAddress(internalDomain), 0)
-	controlCtx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: target}})
+	controlCtx := session.WithSession(context.Background(), &session.Session{Outbounds: []*session.Outbound{{Target: target}}})
 	s := multiplex.NewSession(controlCtx, &transport.Link{Writer: buf.Discard})
 	if !client.TryAdmit(controlCtx, s) {
 		client.Close()
@@ -96,14 +96,13 @@ func (p *PublicEndpoint) Close() error {
 }
 
 func (p *PublicEndpoint) HandleConnection(ctx context.Context, link *transport.Link) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+	ob := session.FromContext(ctx).CurrentOutbound()
 	if ob == nil {
 		return errors.New("outbound metadata not found")
 	}
 
 	reader, writer := link.Reader, link.Writer
-	ctx = session.ContextWithIsReverseMux(ctx, true)
+	ctx = session.Update(ctx, func(s *session.Session) { s.Options.IsReverseMux = true })
 
 	if ob.Target.Network == net.Network_UDP && ob.OriginalTarget.Address != nil && ob.OriginalTarget.Address != ob.Target.Address {
 		link.Reader = &buf.EndpointOverrideReader{Reader: link.Reader, Dest: ob.Target.Address, OriginalDest: ob.OriginalTarget.Address}

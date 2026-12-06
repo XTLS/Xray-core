@@ -12,7 +12,6 @@ import (
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
-	"github.com/xtls/xray-core/transport/internet/udp"
 )
 
 type ConnectionID struct {
@@ -24,8 +23,9 @@ type ConnectionID struct {
 // Listener defines a server listening for connections
 type Listener struct {
 	sync.Mutex
+	ctx       context.Context
 	sessions  map[ConnectionID]*Connection
-	hub       *udp.Hub
+	hub       *internet.PacketHub
 	tlsConfig *gotls.Config
 	config    *Config
 	reader    PacketReader
@@ -33,9 +33,13 @@ type Listener struct {
 }
 
 func NewListener(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (*Listener, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	kcpSettings := streamSettings.ProtocolSettings.(*Config)
 
 	l := &Listener{
+		ctx:      ctx,
 		reader:   &KCPPacketReader{},
 		sessions: make(map[ConnectionID]*Connection),
 		config:   kcpSettings,
@@ -46,7 +50,7 @@ func NewListener(ctx context.Context, address net.Address, port net.Port, stream
 		l.tlsConfig = config.GetTLSConfig()
 	}
 
-	hub, err := udp.ListenUDP(ctx, address, port, streamSettings, udp.HubCapacity(1024))
+	hub, err := internet.ListenPacket(ctx, address, port, streamSettings, internet.PacketHubCapacity(1024))
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +76,7 @@ func (l *Listener) OnReceive(payload *buf.Buffer, src net.Destination) {
 	payload.Release()
 
 	if len(segments) == 0 {
-		errors.LogInfo(context.Background(), "discarding invalid payload from ", src)
+		errors.LogInfo(l.ctx, "discarding invalid payload from ", src)
 		return
 	}
 
@@ -115,7 +119,7 @@ func (l *Listener) OnReceive(payload *buf.Buffer, src net.Destination) {
 			netConn = tls.Server(conn, l.tlsConfig)
 		}
 
-		l.addConn(netConn)
+		l.addConn(l.ctx, netConn)
 		l.sessions[id] = conn
 	}
 	conn.Input(segments)
@@ -156,7 +160,7 @@ func (l *Listener) Addr() net.Addr {
 type Writer struct {
 	id       ConnectionID
 	dest     net.Destination
-	hub      *udp.Hub
+	hub      *internet.PacketHub
 	listener *Listener
 }
 

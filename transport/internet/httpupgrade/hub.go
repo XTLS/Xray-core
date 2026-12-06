@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xtls/xray-core/common"
@@ -21,33 +22,53 @@ import (
 )
 
 type server struct {
+	ctx            context.Context
+	cancel         context.CancelFunc
 	config         *Config
 	addConn        internet.ConnHandler
-	innnerListener net.Listener
+	listener       net.Listener
 	socketSettings *internet.SocketConfig
+
+	mu      sync.Mutex
+	pending map[net.Conn]struct{}
 }
 
 func (s *server) Close() error {
-	return s.innnerListener.Close()
+	s.cancel()
+	err := s.listener.Close()
+	s.mu.Lock()
+	pending := s.pending
+	s.pending = nil
+	s.mu.Unlock()
+	for conn := range pending {
+		_ = conn.Close()
+	}
+	return err
 }
 
 func (s *server) Addr() net.Addr {
-	return nil
+	return s.listener.Addr()
 }
 
-func (s *server) Handle(conn net.Conn) {
+func (s *server) handle(conn net.Conn) {
+	connCtx := internet.CaptureOriginalDestination(s.ctx, conn, s.socketSettings)
 	upgradedConn, err := s.upgrade(conn)
-	if err != nil {
-		common.CloseIfExists(conn)
-		errors.LogInfoInner(context.Background(), err, "failed to handle request")
+	s.mu.Lock()
+	delete(s.pending, conn)
+	s.mu.Unlock()
+	if err != nil || connCtx.Err() != nil {
+		_ = conn.Close()
+		if err != nil && connCtx.Err() == nil {
+			errors.LogInfoInner(connCtx, err, "failed to handle request")
+		}
 		return
 	}
-	s.addConn(upgradedConn)
+	s.addConn(connCtx, upgradedConn)
 }
 
-// upgrade execute a fake websocket upgrade process and return the available connection
+// upgrade handles the HTTP upgrade and returns the connection for proxy traffic.
 func (s *server) upgrade(conn net.Conn) (stat.Connection, error) {
-	// timeout and header limit are the same as websocket
+	// Bound the time and bytes spent reading the upgrade request.
 	conn.SetReadDeadline(time.Now().Add(time.Second * 4))
 	defer conn.SetReadDeadline(time.Time{})
 	connReader := bufio.NewReader(io.LimitReader(conn, 12288))
@@ -105,23 +126,34 @@ func (s *server) upgrade(conn net.Conn) (stat.Connection, error) {
 
 func (s *server) keepAccepting() {
 	for {
-		conn, err := s.innnerListener.Accept()
+		conn, err := s.listener.Accept()
 		if err != nil {
 			errStr := err.Error()
 			if strings.Contains(errStr, "closed") {
 				break
 			}
-			errors.LogWarningInner(context.Background(), err, "failed to accept raw connections")
+			errors.LogWarningInner(s.ctx, err, "failed to accept raw connections")
 			if strings.Contains(errStr, "too many") {
 				time.Sleep(time.Millisecond * 500)
 			}
 			continue
 		}
-		go s.Handle(conn)
+		s.mu.Lock()
+		if s.pending == nil || s.ctx.Err() != nil {
+			s.mu.Unlock()
+			_ = conn.Close()
+			return
+		}
+		s.pending[conn] = struct{}{}
+		s.mu.Unlock()
+		go s.handle(conn)
 	}
 }
 
 func ListenHTTPUpgrade(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (internet.Listener, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	transportConfiguration := streamSettings.ProtocolSettings.(*Config)
 	if transportConfiguration != nil {
 		if streamSettings.SocketSettings == nil {
@@ -157,11 +189,15 @@ func ListenHTTPUpgrade(ctx context.Context, address net.Address, port net.Port, 
 		}
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
 	serverInstance := &server{
+		ctx:            ctx,
+		cancel:         cancel,
 		config:         transportConfiguration,
 		addConn:        addConn,
-		innnerListener: listener,
+		listener:       listener,
 		socketSettings: streamSettings.SocketSettings,
+		pending:        make(map[net.Conn]struct{}),
 	}
 	go serverInstance.keepAccepting()
 	return serverInstance, nil

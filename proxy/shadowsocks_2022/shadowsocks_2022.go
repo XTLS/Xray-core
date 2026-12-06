@@ -66,13 +66,16 @@ func (s *ServerUDPSession) EnsureLink(
 	// UDP Session might travel across multiple connections
 	// don't bind its lifetime to a parent context
 	sessCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	inbound := session.InboundFromContext(sessCtx)
+	var inbound *session.Inbound
+	if s := session.FromContext(sessCtx); s != nil {
+		inbound = s.Inbound
+	}
 	if inbound != nil {
 		newInbound := *inbound
 		if s.User != nil {
 			newInbound.User = s.User
 		}
-		sessCtx = session.ContextWithInbound(sessCtx, &newInbound)
+		sessCtx = session.Update(sessCtx, func(s *session.Session) { s.Inbound = &newInbound })
 	}
 	var email string
 	var level uint32

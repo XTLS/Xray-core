@@ -136,15 +136,11 @@ func (s *TCPNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- er
 
 	for _, req := range reqs {
 		go func(r *dnsRequest) {
-			dnsCtx := ctx
-
-			if inbound := session.InboundFromContext(ctx); inbound != nil {
-				dnsCtx = session.ContextWithInbound(dnsCtx, inbound)
-			}
-
-			dnsCtx = session.ContextWithContent(dnsCtx, &session.Content{
-				Protocol:       "dns",
-				SkipDNSResolve: true,
+			dnsCtx := session.Update(ctx, func(s *session.Session) {
+				s.Content = &session.Content{
+					Protocol:       "dns",
+					SkipDNSResolve: true,
+				}
 			})
 
 			var cancel context.CancelFunc
