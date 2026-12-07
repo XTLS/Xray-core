@@ -58,10 +58,14 @@ func readFrom2(conn net.Conn, timeout time.Duration, length int) ([]byte, error)
 }
 
 func InitializeServerConfigs(configs ...*core.Config) ([]*exec.Cmd, error) {
+	return initializeServerConfigsWithEnv(nil, configs...)
+}
+
+func initializeServerConfigsWithEnv(env []string, configs ...*core.Config) ([]*exec.Cmd, error) {
 	servers := make([]*exec.Cmd, 0, 10)
 
 	for _, config := range configs {
-		server, err := InitializeServerConfig(config)
+		server, err := initializeServerConfig(config, env)
 		if err != nil {
 			CloseAllServers(servers)
 			return nil, err
@@ -89,6 +93,10 @@ func (w *startWriter) Write(p []byte) (int, error) {
 }
 
 func InitializeServerConfig(config *core.Config) (*exec.Cmd, error) {
+	return initializeServerConfig(config, nil)
+}
+
+func initializeServerConfig(config *core.Config, env []string) (*exec.Cmd, error) {
 	err := BuildXray()
 	if err != nil {
 		return nil, err
@@ -100,6 +108,9 @@ func InitializeServerConfig(config *core.Config) (*exec.Cmd, error) {
 		return nil, err
 	}
 	proc := RunXrayProtobuf(configBytes)
+	if len(env) > 0 {
+		proc.Env = append(proc.Environ(), env...)
+	}
 
 	started := &startWriter{w: proc.Stdout, ready: make(chan struct{})}
 	proc.Stdout = started
@@ -123,6 +134,12 @@ var (
 	testBinaryCleanFn func()
 	testBinaryPathGen sync.Once
 )
+
+var buildXrayOnce = sync.OnceValue(buildXray)
+
+func BuildXray() error {
+	return buildXrayOnce()
+}
 
 func genTestBinaryPath() {
 	testBinaryPathGen.Do(func() {
@@ -162,7 +179,7 @@ func CloseAllServers(servers []*exec.Cmd) {
 		}
 	}
 	for _, server := range servers {
-		server.Process.Wait()
+		server.Wait()
 	}
 	log.Record(&log.GeneralMessage{
 		Severity: log.Severity_Info,
@@ -180,7 +197,7 @@ func CloseServer(server *exec.Cmd) {
 	} else {
 		server.Process.Signal(syscall.SIGTERM)
 	}
-	server.Process.Wait()
+	server.Wait()
 	log.Record(&log.GeneralMessage{
 		Severity: log.Severity_Info,
 		Content:  "Server closed.",
