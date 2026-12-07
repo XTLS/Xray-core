@@ -140,39 +140,68 @@ func ReadClientHello(data []byte, h *SniffHeader) error {
 }
 
 func SniffTLS(b []byte) (*SniffHeader, error) {
-	if len(b) < 11 {
+	if len(b) < 5 {
 		return nil, common.ErrNoClue
 	}
-	// Record type: Handshake
-	if b[0] != 0x16 {
-		return nil, errNotTLS
+
+	var hello []byte
+	helloLen := 0
+	for len(b) > 0 {
+		// Record type: Handshake, Record version
+		if b[0] != 0x16 || (len(b) >= 2 && b[1] != 3) || (len(b) >= 3 && !IsValidTLSVersion(b[1], b[2])) {
+			return nil, errNotTLS
+		}
+		if len(b) < 5 {
+			return nil, protocol.ErrProtoNeedMoreData
+		}
+		recLen := int(binary.BigEndian.Uint16(b[3:5]))
+		// TLS maximum record length
+		if recLen == 0 || recLen > 16384 {
+			return nil, errNotTLS
+		}
+
+		payload := b[5:]
+		avail := min(recLen, len(payload))
+		if helloLen > 0 {
+			avail = min(avail, helloLen-len(hello))
+		}
+		if hello == nil {
+			// Cap capacity so appending a second record allocates instead of mutating b.
+			hello = payload[:avail:avail]
+		} else {
+			hello = append(hello, payload[:avail]...)
+		}
+
+		// Message type: ClientHello
+		if len(hello) >= 1 && hello[0] != 0x01 {
+			return nil, errNotClientHello
+		}
+		if helloLen == 0 && len(hello) >= 4 {
+			helloLen = 4 + (int(hello[1])<<16 | int(hello[2])<<8 | int(hello[3]))
+			if helloLen < 42 || helloLen > 65536 {
+				return nil, errNotClientHello
+			}
+		}
+		// Handshake version
+		if len(hello) >= 6 && !IsValidTLSVersion(hello[4], hello[5]) {
+			return nil, errNotTLS
+		}
+		if helloLen > 0 && len(hello) >= helloLen {
+			hello = hello[:helloLen]
+			break
+		}
+		if len(payload) < recLen {
+			return nil, protocol.ErrProtoNeedMoreData
+		}
+		b = payload[recLen:]
 	}
-	// Record version
-	if !IsValidTLSVersion(b[1], b[2]) {
-		return nil, errNotTLS
-	}
-	// Message type: ClientHello
-	if b[5] != 0x01 {
-		return nil, errNotClientHello
-	}
-	// Handshake version
-	if !IsValidTLSVersion(b[9], b[10]) {
-		return nil, errNotTLS
-	}
-	headerLen := int(binary.BigEndian.Uint16(b[3:5]))
-	// TLS maximum record length
-	if headerLen > 16384 {
-		return nil, errNotTLS
-	}
-	// In rare cases, the record might still be incomplete after 2 read operations
-	if 5+headerLen > len(b) {
+	if helloLen == 0 || len(hello) < helloLen {
 		return nil, protocol.ErrProtoNeedMoreData
 	}
 
 	h := &SniffHeader{}
-	err := ReadClientHello(b[5:5+headerLen], h)
-	if err == nil {
-		return h, nil
+	if err := ReadClientHello(hello, h); err != nil {
+		return nil, err
 	}
-	return nil, err
+	return h, nil
 }
