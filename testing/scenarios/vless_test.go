@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -441,6 +443,13 @@ func TestVlessXtlsVisionReality(t *testing.T) {
 	common.Must(err)
 	defer tcpServer.Close()
 
+	// REALITY connects to this TLS target during its handshake.
+	target := httptest.NewUnstartedServer(http.NotFoundHandler())
+	target.EnableHTTP2 = true
+	target.StartTLS()
+	defer target.Close()
+	const serverName = "example.com"
+
 	userID := protocol.NewID(uuid.New())
 	serverPort := tcp.PickPort()
 	privateKey, _ := base64.RawURLEncoding.DecodeString("aGSYystUbf59_9_6LKRxD27rmSW_-2_nyd9YG_Gwbks")
@@ -466,8 +475,8 @@ func TestVlessXtlsVisionReality(t *testing.T) {
 						SecuritySettings: []*serial.TypedMessage{
 							serial.ToTypedMessage(&reality.Config{
 								Show:        true,
-								Dest:        "www.google.com:443", // use google for now, may fail in some region
-								ServerNames: []string{"www.google.com"},
+								Dest:        target.Listener.Addr().String(),
+								ServerNames: []string{serverName},
 								PrivateKey:  privateKey,
 								ShortIds:    shortIds,
 								Type:        "tcp",
@@ -545,7 +554,7 @@ func TestVlessXtlsVisionReality(t *testing.T) {
 							serial.ToTypedMessage(&reality.Config{
 								Show:        true,
 								Fingerprint: "chrome",
-								ServerName:  "www.google.com",
+								ServerName:  serverName,
 								PublicKey:   publicKey,
 								ShortId:     shortIds[0],
 								SpiderX:     "/",
