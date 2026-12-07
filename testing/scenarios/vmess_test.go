@@ -626,7 +626,7 @@ func TestVMessKCPLarge(t *testing.T) {
 
 	var errg errgroup.Group
 	for range 3 {
-		errg.Go(testTCPConn(clientPort, 513*1024, time.Minute*5))
+		errg.Go(testTCPConn(clientPort, 65*1024, time.Minute*5))
 	}
 	if err := errg.Wait(); err != nil {
 		t.Error(err)

@@ -1026,8 +1026,7 @@ func TestMultiMatchPrioritizedDomain(t *testing.T) {
 		}
 	}
 
-	endTime := time.Now()
-	if startTime.After(endTime.Add(time.Second * 2)) {
-		t.Error("DNS query doesn't finish in 2 seconds.")
+	if elapsed := time.Since(startTime); elapsed > 2*time.Second {
+		t.Errorf("DNS queries took %v, want at most 2s", elapsed)
 	}
 }

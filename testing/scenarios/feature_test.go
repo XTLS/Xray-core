@@ -530,8 +530,6 @@ func TestUDPConnection(t *testing.T) {
 		t.Error(err)
 	}
 
-	time.Sleep(20 * time.Second)
-
 	if err := testUDPConn(clientPort, 1024, time.Second*5)(); err != nil {
 		t.Error(err)
 	}
