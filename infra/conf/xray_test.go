@@ -417,9 +417,13 @@ func TestConfig_Override(t *testing.T) {
 }
 
 func TestAPIConfig(t *testing.T) {
-	unixListen, err := json.Marshal("unix:" + filepath.Join(t.TempDir(), "api.sock"))
-	if err != nil {
-		t.Fatal(err)
+	socket := filepath.Join(t.TempDir(), "api.sock")
+	unixConfig := func(address string) string {
+		listen, err := json.Marshal(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return `{"listen":` + string(listen) + `,"tag":"api"}`
 	}
 
 	for _, tc := range []struct {
@@ -428,7 +432,12 @@ func TestAPIConfig(t *testing.T) {
 	}{
 		{"tag", `{"tag":"control"}`, true},
 		{"TCP", `{"listen":"127.0.0.1:10085","token":"secret"}`, true},
-		{"Unix", `{"listen":` + string(unixListen) + `,"tag":"api"}`, true},
+		{"Unix", unixConfig("unix:" + socket), true},
+		{"Unix mode", unixConfig(socket + ",0660"), true},
+		{"Unix prefixed mode", unixConfig("unix:" + socket + ",0660"), true},
+		{"Unix empty mode", unixConfig(socket + ","), false},
+		{"Unix invalid mode", unixConfig(socket + ",0680"), false},
+		{"Unix mode out of range", unixConfig(socket + ",1660"), false},
 		{"empty", `{}`, false},
 		{"relative Unix path", `{"listen":"unix:api.sock"}`, false},
 		{"missing TCP port", `{"listen":"127.0.0.1"}`, false},

@@ -43,7 +43,7 @@ func (*Server) Type() interface{} { return (*Server)(nil) }
 func (s *Server) Start() error {
 	s.started = time.Now()
 	if s.config.Listen != "" {
-		network, address, err := config.ListenAddress(s.config.Listen)
+		network, address, mode, err := config.ListenAddress(s.config.Listen)
 		if err != nil {
 			return err
 		}
@@ -55,7 +55,7 @@ func (s *Server) Start() error {
 			xerrors.LogWarning(context.Background(), "API is listening on a non-loopback TCP address without a token")
 		}
 		if network == "unix" {
-			if err := os.Chmod(address, 0o600); err != nil {
+			if err := os.Chmod(address, mode); err != nil {
 				s.direct.Close()
 				s.direct = nil
 				return err

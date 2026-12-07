@@ -378,14 +378,29 @@ func TestAPIUnix(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
-	socket := filepath.Join(dir, "a.sock")
-	instance := startAPIConfig(t, fmt.Sprintf(`{"api":{"listen":%q,"token":%q}}`, "unix:"+socket, apiToken))
+	for _, tc := range []struct {
+		name, prefix, suffix string
+		mode                 os.FileMode
+	}{
+		{name: "default", prefix: "unix:", mode: 0o600},
+		{name: "group", suffix: ",0660", mode: 0o660},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socket := filepath.Join(dir, tc.name+".sock")
+			testAPIUnixListen(t, socket, tc.prefix+socket+tc.suffix, tc.mode)
+		})
+	}
+}
+
+func testAPIUnixListen(t *testing.T, socket, listen string, mode os.FileMode) {
+	t.Helper()
+	instance := startAPIConfig(t, fmt.Sprintf(`{"api":{"listen":%q,"token":%q}}`, listen, apiToken))
 	info, err := os.Stat(socket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("unexpected socket permission %v", info.Mode())
+	if got := info.Mode().Perm(); got != mode {
+		t.Fatalf("socket permission = %04o, want %04o", got, mode)
 	}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
