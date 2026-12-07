@@ -854,13 +854,14 @@ func TestSlotFirstAnnouncementTooLarge(t *testing.T) {
 		sessionTTL:    time.Minute,
 	}
 	store := newMemSlots()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, err := makeRing(ctx, store, "large-first", p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	client := newSlotConn(ctx, store, r.Up, r.Down, p, nil, nil)
-	defer client.Close()
+	// The test context is canceled before cleanup, so Close can finish without a peer ACK.
+	t.Cleanup(func() { client.Close() })
 	writer := client.writer.(*slotWriter)
 	writer.first = make(chan []byte, 1)
 	go client.Write(randomPayload(300 << 10))

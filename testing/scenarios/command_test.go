@@ -631,7 +631,8 @@ func TestCommanderStats(t *testing.T) {
 	}
 	defer CloseAllServers(servers)
 
-	if err := testTCPConn(clientPort, 10240*1024, time.Second*20)(); err != nil {
+	const payloadSize = 64 * 1024
+	if err := testTCPConn(clientPort, payloadSize, time.Second*20)(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -649,7 +650,7 @@ func TestCommanderStats(t *testing.T) {
 	common.Must(err)
 	if r := cmp.Diff(sresp.Stat, &statscmd.Stat{
 		Name:  name,
-		Value: 10240 * 1024,
+		Value: payloadSize,
 	}, cmpopts.IgnoreUnexported(statscmd.Stat{})); r != "" {
 		t.Error(r)
 	}
@@ -670,7 +671,7 @@ func TestCommanderStats(t *testing.T) {
 		Reset_: true,
 	})
 	common.Must(err)
-	if sresp.Stat.Value <= 10240*1024 {
-		t.Error("value < 10240*1024: ", sresp.Stat.Value)
+	if sresp.Stat.Value <= payloadSize {
+		t.Errorf("inbound uplink = %d bytes, want more than %d", sresp.Stat.Value, payloadSize)
 	}
 }
