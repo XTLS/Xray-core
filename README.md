@@ -253,3 +253,7 @@ GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0 go build -o xray -trimpa
   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=xtls/xray-core&type=date&legend=top-left" />
   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=xtls/xray-core&type=date&legend=top-left" />
 </picture>
+
+## Related MCP server
+
+- [RDAP Domain WHOIS Security MCP](https://mcpstamp.com/free-servers/rdap-domain-whois-security-mcp/) lets AI agents inspect domain registration and IP allocation records over RDAP with zero API keys.
