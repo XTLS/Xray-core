@@ -34,7 +34,6 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/protocol/tls/cert"
-	"github.com/xtls/xray-core/common/serial"
 	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy/dokodemo"
 	"github.com/xtls/xray-core/proxy/freedom"
@@ -363,15 +362,15 @@ func TestMasqueHTTP2(t *testing.T) {
 
 func masqueDokodemo(port net.Port, addr netip.Addr, network net.Network) *core.InboundHandlerConfig {
 	return &core.InboundHandlerConfig{
-		ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+		ReceiverSettings: &proxyman.ReceiverConfig{
 			PortList: &net.PortList{Range: []*net.PortRange{net.SinglePortRange(port)}},
 			Listen:   net.NewIPOrDomain(net.LocalHostIP),
-		}),
-		ProxySettings: serial.ToTypedMessage(&dokodemo.Config{
+		},
+		ProxySettings: &dokodemo.Config{
 			RewriteAddress:  net.NewIPOrDomain(net.IPAddress(addr.AsSlice())),
 			RewritePort:     masqueEchoPort,
 			AllowedNetworks: []net.Network{network},
-		}),
+		},
 	}
 }
 
@@ -381,11 +380,11 @@ func masqueStreamSettings(tlsConfig *tls.Config, config *transmasque.Config) *in
 		TransportSettings: []*internet.TransportConfig{
 			{
 				ProtocolName: "masque",
-				Settings:     serial.ToTypedMessage(config),
+				Settings:     config,
 			},
 		},
-		SecurityType:     serial.GetMessageType(&tls.Config{}),
-		SecuritySettings: []*serial.TypedMessage{serial.ToTypedMessage(tlsConfig)},
+		SecurityType:     "tls",
+		SecuritySettings: []interface{}{tlsConfig},
 	}
 }
 
@@ -403,28 +402,28 @@ func masqueOutbound(serverPort net.Port, certHash [32]byte, h2 bool, authorizati
 		tlsConfig.NextProtocol = []string{http2.NextProtoTLS}
 	}
 	return &core.OutboundHandlerConfig{
-		ProxySettings: serial.ToTypedMessage(&masque.ClientConfig{
+		ProxySettings: &masque.ClientConfig{
 			Server: &protocol.ServerEndpoint{
 				Address: net.NewIPOrDomain(net.LocalHostIP),
 				Port:    uint32(serverPort),
 			},
-		}),
-		SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{
+		},
+		SenderSettings: &proxyman.SenderConfig{
 			StreamSettings: masqueStreamSettings(tlsConfig, &transmasque.Config{
 				Path:    transmasque.DefaultPath,
 				Headers: map[string]string{"Authorization": authorization},
 			}),
-		}),
+		},
 	}
 }
 
 func masqueClientConfig(serverPort net.Port, certHash [32]byte, h2 bool, authorization string, tcpPort, tcp6Port, udpPort net.Port, v4, v6 netip.Addr) *core.Config {
 	return &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&log.Config{
+		App: []interface{}{
+			&log.Config{
 				ErrorLogLevel: clog.Severity_Debug,
 				ErrorLogType:  log.LogType_Console,
-			}),
+			},
 		},
 		Inbound: []*core.InboundHandlerConfig{
 			masqueDokodemo(tcpPort, v4, net.Network_TCP),
@@ -466,21 +465,21 @@ func testMasque(t *testing.T, h2 bool) {
 
 func masqueServerInbound(serverPort net.Port, certificate *tls.Certificate, alpn ...string) *core.InboundHandlerConfig {
 	return &core.InboundHandlerConfig{
-		ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+		ReceiverSettings: &proxyman.ReceiverConfig{
 			PortList: &net.PortList{Range: []*net.PortRange{net.SinglePortRange(serverPort)}},
 			Listen:   net.NewIPOrDomain(net.LocalHostIP),
 			StreamSettings: masqueStreamSettings(&tls.Config{
 				Certificate:  []*tls.Certificate{certificate},
 				NextProtocol: alpn,
 			}, &transmasque.Config{Path: transmasque.DefaultPath}),
-		}),
-		ProxySettings: serial.ToTypedMessage(&masque.ServerConfig{
+		},
+		ProxySettings: &masque.ServerConfig{
 			Users: []*protocol.User{{
 				Email:   "u@example.com",
-				Account: serial.ToTypedMessage(&masque.Account{Password: "p"}),
+				Account: &masque.Account{Password: "p"},
 			}},
 			Address: []string{"10.14.0.1/24", "fd14::1/64"},
-		}),
+		},
 	}
 }
 
@@ -492,7 +491,7 @@ func masqueServerConfig(serverPort net.Port, certificate *tls.Certificate, h2 bo
 	redirect := func(tag string, dest net.Destination) *core.OutboundHandlerConfig {
 		return &core.OutboundHandlerConfig{
 			Tag: tag,
-			ProxySettings: serial.ToTypedMessage(&freedom.Config{
+			ProxySettings: &freedom.Config{
 				DestinationOverride: &freedom.DestinationOverride{
 					Server: &protocol.ServerEndpoint{
 						Address: net.NewIPOrDomain(dest.Address),
@@ -500,21 +499,21 @@ func masqueServerConfig(serverPort net.Port, certificate *tls.Certificate, h2 bo
 					},
 				},
 				Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
-			}),
+			},
 		}
 	}
 	return &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&log.Config{
+		App: []interface{}{
+			&log.Config{
 				ErrorLogLevel: clog.Severity_Debug,
 				ErrorLogType:  log.LogType_Console,
-			}),
-			serial.ToTypedMessage(&router.Config{
+			},
+			&router.Config{
 				Rule: []*router.RoutingRule{
 					{Networks: []net.Network{net.Network_TCP}, TargetTag: &router.RoutingRule_Tag{Tag: "tcp"}},
 					{Networks: []net.Network{net.Network_UDP}, TargetTag: &router.RoutingRule_Tag{Tag: "udp"}},
 				},
-			}),
+			},
 		},
 		Inbound: []*core.InboundHandlerConfig{
 			masqueServerInbound(serverPort, certificate, alpn...),
@@ -610,7 +609,7 @@ func TestMasqueServerClientToClient(t *testing.T) {
 			masqueServerInbound(serverPort, tls.ParseCertificate(ct), http3.NextProtoH3, http2.NextProtoTLS),
 		},
 		Outbound: []*core.OutboundHandlerConfig{
-			{ProxySettings: serial.ToTypedMessage(&freedom.Config{})},
+			{ProxySettings: &freedom.Config{}},
 		},
 	})
 	common.Must(err)

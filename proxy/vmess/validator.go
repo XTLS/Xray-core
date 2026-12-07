@@ -37,12 +37,16 @@ func (v *TimedUserValidator) Add(u *protocol.MemoryUser) error {
 	v.Lock()
 	defer v.Unlock()
 
-	v.users = append(v.users, u)
-
 	account, ok := u.Account.(*MemoryAccount)
 	if !ok {
 		return errors.New("account type is incorrect")
 	}
+	for _, user := range v.users {
+		if user.Account.Equals(account) {
+			return protocol.ErrUserExists
+		}
+	}
+	v.users = append(v.users, u)
 	if !v.behaviorFused {
 		hashkdf := hmac.New(sha256.New, []byte("VMESSBSKDF"))
 		hashkdf.Write(account.ID.Bytes())
@@ -53,6 +57,33 @@ func (v *TimedUserValidator) Add(u *protocol.MemoryUser) error {
 	copy(cmdkeyfl[:], account.ID.CmdKey())
 	v.aeadDecoderHolder.AddUser(cmdkeyfl, u)
 
+	return nil
+}
+
+func (v *TimedUserValidator) Replace(email string, next *protocol.MemoryUser) error {
+	v.Lock()
+	defer v.Unlock()
+
+	index := -1
+	for i, user := range v.users {
+		if strings.EqualFold(user.Email, email) {
+			index = i
+		} else if user.Account.Equals(next.Account) {
+			return protocol.ErrUserExists
+		}
+	}
+	if index < 0 {
+		return protocol.ErrUserNotFound
+	}
+	previous := v.users[index]
+	var oldKey, newKey [16]byte
+	copy(oldKey[:], previous.Account.(*MemoryAccount).ID.CmdKey())
+	copy(newKey[:], next.Account.(*MemoryAccount).ID.CmdKey())
+	if oldKey != newKey {
+		v.aeadDecoderHolder.RemoveUser(oldKey)
+	}
+	v.aeadDecoderHolder.AddUser(newKey, next)
+	v.users[index] = next
 	return nil
 }
 

@@ -254,3 +254,9 @@ func ResolveIpOptionOverride(queryStrategy QueryStrategy, ipOption dns.IPOption)
 		return ipOption
 	}
 }
+
+func (c *Client) ClearCache() {
+	if server, ok := c.server.(CachedNameserver); ok {
+		server.getCacheController().Clear()
+	}
+}

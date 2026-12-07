@@ -225,6 +225,10 @@ func (s *Server) AddUser(ctx context.Context, user *protocol.MemoryUser) error {
 	return s.validator.add(user)
 }
 
+func (s *Server) ReplaceUser(ctx context.Context, email string, user *protocol.MemoryUser) error {
+	return s.validator.replace(email, user)
+}
+
 func (s *Server) RemoveUser(ctx context.Context, email string) error {
 	user, err := s.validator.delByEmail(email)
 	if err != nil {

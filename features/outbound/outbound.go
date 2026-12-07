@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/features"
 	"github.com/xtls/xray-core/transport"
 )
@@ -16,8 +15,8 @@ type Handler interface {
 	common.Runnable
 	Tag() string
 	Dispatch(ctx context.Context, link *transport.Link)
-	SenderSettings() *serial.TypedMessage
-	ProxySettings() *serial.TypedMessage
+	SenderSettings() interface{}
+	ProxySettings() interface{}
 }
 
 type HandlerSelector interface {
@@ -48,4 +47,10 @@ type Manager interface {
 // xray:api:stable
 func ManagerType() interface{} {
 	return (*Manager)(nil)
+}
+
+// IsVirtual reports whether a handler represents an internal endpoint.
+func IsVirtual(handler Handler) bool {
+	virtual, ok := handler.(interface{ IsVirtual() bool })
+	return ok && virtual.IsVirtual()
 }

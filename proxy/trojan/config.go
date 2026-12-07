@@ -5,11 +5,38 @@ import (
 	"encoding/hex"
 	"fmt"
 
-	"google.golang.org/protobuf/proto"
-
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/protocol"
 )
+
+type Account struct {
+	Password string `json:"password,omitempty"`
+}
+
+func (x *Account) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+type Fallback struct {
+	Name string `json:"name,omitempty"`
+	Alpn string `json:"alpn,omitempty"`
+	Path string `json:"path,omitempty"`
+	Type string `json:"type,omitempty"`
+	Dest string `json:"dest,omitempty"`
+	Xver uint64 `json:"xver,omitempty"`
+}
+
+type ClientConfig struct {
+	Server *protocol.ServerEndpoint `json:"server,omitempty"`
+}
+
+type ServerConfig struct {
+	Users     []*protocol.User `json:"users,omitempty"`
+	Fallbacks []*Fallback      `json:"fallbacks,omitempty"`
+}
 
 // MemoryAccount is an account type converted from Account.
 type MemoryAccount struct {
@@ -33,12 +60,6 @@ func (a *MemoryAccount) Equals(another protocol.Account) bool {
 		return a.Password == account.Password
 	}
 	return false
-}
-
-func (a *MemoryAccount) ToProto() proto.Message {
-	return &Account{
-		Password: a.Password,
-	}
 }
 
 func hexSha224(password string) []byte {

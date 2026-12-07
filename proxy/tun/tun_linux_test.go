@@ -17,7 +17,6 @@ import (
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
 	proxydns "github.com/xtls/xray-core/proxy/dns"
 	"github.com/xtls/xray-core/proxy/freedom"
@@ -492,22 +491,22 @@ func sourceBlockRule(ip []byte) *router.RoutingRule {
 func newRouteTestContext(t *testing.T, withDNSApp bool, nameServers []*appdns.NameServer, rules []*router.RoutingRule) context.Context {
 	t.Helper()
 
-	apps := []*serial.TypedMessage{
-		serial.ToTypedMessage(&dispatcher.Config{}),
-		serial.ToTypedMessage(&proxyman.InboundConfig{}),
-		serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-		serial.ToTypedMessage(&router.Config{Rule: rules}),
+	apps := []interface{}{
+		&dispatcher.Config{},
+		&proxyman.InboundConfig{},
+		&proxyman.OutboundConfig{},
+		&router.Config{Rule: rules},
 	}
 	if withDNSApp {
-		apps = append(apps, serial.ToTypedMessage(&appdns.Config{NameServer: nameServers}))
+		apps = append(apps, &appdns.Config{NameServer: nameServers})
 	}
 
 	instance, err := core.New(&core.Config{
 		App: apps,
 		Outbound: []*core.OutboundHandlerConfig{
-			{Tag: "direct", ProxySettings: serial.ToTypedMessage(&freedom.Config{})},
-			{Tag: "dns", ProxySettings: serial.ToTypedMessage(&proxydns.Config{})},
-			{Tag: "block", ProxySettings: serial.ToTypedMessage(&freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Block, Delay: &freedom.Range{}}}})},
+			{Tag: "direct", ProxySettings: &freedom.Config{}},
+			{Tag: "dns", ProxySettings: &proxydns.Config{}},
+			{Tag: "block", ProxySettings: &freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Block, Delay: &freedom.Range{}}}}},
 		},
 	})
 	if err != nil {

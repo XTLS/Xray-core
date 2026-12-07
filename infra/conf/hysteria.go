@@ -3,11 +3,9 @@ package conf
 import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/proxy/hysteria"
 	"github.com/xtls/xray-core/proxy/hysteria/account"
-	"google.golang.org/protobuf/proto"
 )
 
 type HysteriaClientConfig struct {
@@ -16,7 +14,7 @@ type HysteriaClientConfig struct {
 	Port    uint16   `json:"port"`
 }
 
-func (c *HysteriaClientConfig) Build() (proto.Message, error) {
+func (c *HysteriaClientConfig) Build() (interface{}, error) {
 	if c.Version != 2 {
 		return nil, errors.New("version != 2")
 	}
@@ -36,13 +34,17 @@ type HysteriaUserConfig struct {
 	Email string `json:"email"`
 }
 
+func (u *HysteriaUserConfig) build() *protocol.User {
+	return &protocol.User{Email: u.Email, Level: u.Level, Account: &account.Account{Auth: u.Auth}}
+}
+
 type HysteriaServerConfig struct {
 	Version int32                 `json:"version"`
 	Users   []*HysteriaUserConfig `json:"users"`
 	Clients []*HysteriaUserConfig `json:"clients"`
 }
 
-func (c *HysteriaServerConfig) Build() (proto.Message, error) {
+func (c *HysteriaServerConfig) Build() (interface{}, error) {
 	if c.Version != 2 {
 		return nil, errors.New("version != 2")
 	}
@@ -56,14 +58,10 @@ func (c *HysteriaServerConfig) Build() (proto.Message, error) {
 		config.Users = make([]*protocol.User, len(c.Users))
 		processUser := func(idx int) error {
 			user := c.Users[idx]
-			acc := &account.Account{
-				Auth: user.Auth,
+			if user == nil {
+				return errors.New("null user configuration")
 			}
-			config.Users[idx] = &protocol.User{
-				Email:   user.Email,
-				Level:   user.Level,
-				Account: serial.ToTypedMessage(acc),
-			}
+			config.Users[idx] = user.build()
 			return nil
 		}
 		if err := task.ParallelForN(len(c.Users), processUser); err != nil {

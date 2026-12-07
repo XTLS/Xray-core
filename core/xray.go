@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"reflect"
+	"slices"
 	"sync"
 
 	"github.com/xtls/xray-core/common"
@@ -193,11 +194,7 @@ func initInstanceWithConfig(config *Config, server *Instance) (bool, error) {
 		return true, errors.New("failed to reload environment settings").Base(err)
 	}
 
-	for _, appSettings := range config.App {
-		settings, err := appSettings.GetInstance()
-		if err != nil {
-			return true, err
-		}
+	for _, settings := range config.App {
 		obj, err := CreateObject(server, settings)
 		if err != nil {
 			return true, err
@@ -227,13 +224,10 @@ func initInstanceWithConfig(config *Config, server *Instance) (bool, error) {
 		}
 	}
 
-	internet.InitSystemDialer(
-		server.GetFeature(dns.ClientType()).(dns.Client),
-		func() outbound.Manager {
-			obm, _ := server.GetFeature(outbound.ManagerType()).(outbound.Manager)
-			return obm
-		}(),
-	)
+	dc := server.GetFeature(dns.ClientType()).(dns.Client)
+	obm, _ := server.GetFeature(outbound.ManagerType()).(outbound.Manager)
+	server.ctx = internet.ContextWithDialerDeps(server.ctx, dc, obm)
+	internet.InitSystemDialer(dc, obm)
 
 	server.resolveLock.Lock()
 	if server.pendingResolutions != nil {
@@ -378,6 +372,13 @@ func (s *Instance) AddFeature(feature features.Feature) error {
 // GetFeature returns a feature of the given type, or nil if such feature is not registered.
 func (s *Instance) GetFeature(featureType interface{}) features.Feature {
 	return getFeature(s.features, reflect.TypeOf(featureType))
+}
+
+// ListFeatures returns a snapshot of the registered features.
+func (s *Instance) ListFeatures() []features.Feature {
+	s.resolveLock.Lock()
+	defer s.resolveLock.Unlock()
+	return slices.Clone(s.features)
 }
 
 // Start starts the Xray instance, including all registered features. When Start returns error, the state of the instance is unknown.

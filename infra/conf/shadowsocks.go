@@ -5,11 +5,9 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/proxy/shadowsocks"
 	"github.com/xtls/xray-core/proxy/shadowsocks_2022"
-	"google.golang.org/protobuf/proto"
 )
 
 func cipherFromString(c string) shadowsocks.CipherType {
@@ -36,6 +34,30 @@ type ShadowsocksUserConfig struct {
 	Port     uint16   `json:"port"`
 }
 
+func (u *ShadowsocksUserConfig) build() (*protocol.User, error) {
+	if u == nil || u.Password == "" {
+		return nil, errors.New("Shadowsocks password is not specified.")
+	}
+	cipher := cipherFromString(u.Cipher)
+	if cipher < shadowsocks.CipherType_AES_128_GCM || cipher > shadowsocks.CipherType_XCHACHA20_POLY1305 {
+		return nil, errors.New("unsupported cipher method: ", u.Cipher)
+	}
+	return &protocol.User{
+		Email: u.Email, Level: uint32(u.Level),
+		Account: &shadowsocks.Account{Password: u.Password, CipherType: cipher},
+	}, nil
+}
+
+func (u *ShadowsocksUserConfig) build2022() (*protocol.User, error) {
+	if u.Cipher != "" {
+		return nil, errors.New("shadowsocks 2022 (multi-user): users must have empty method")
+	}
+	return &protocol.User{
+		Email: u.Email, Level: uint32(u.Level),
+		Account: &shadowsocks_2022.Account{Key: u.Password},
+	}, nil
+}
+
 type ShadowsocksServerConfig struct {
 	Cipher      string                   `json:"method"`
 	Password    string                   `json:"password"`
@@ -46,7 +68,7 @@ type ShadowsocksServerConfig struct {
 	NetworkList *NetworkList             `json:"network"`
 }
 
-func (v *ShadowsocksServerConfig) Build() (proto.Message, error) {
+func (v *ShadowsocksServerConfig) Build() (interface{}, error) {
 	errors.PrintNonRemovalDeprecatedFeatureWarning("Shadowsocks (with no Forward Secrecy, etc.)", "VLESS Encryption")
 
 	if v.Clients != nil {
@@ -64,24 +86,9 @@ func (v *ShadowsocksServerConfig) Build() (proto.Message, error) {
 		if len(v.Users) > 0 {
 			config.Users = make([]*protocol.User, len(v.Users))
 			processUser := func(idx int) error {
-				user := v.Users[idx]
-				account := &shadowsocks.Account{
-					Password:   user.Password,
-					CipherType: cipherFromString(user.Cipher),
-				}
-				if account.Password == "" {
-					return errors.New("Shadowsocks password is not specified.")
-				}
-				if account.CipherType < shadowsocks.CipherType_AES_128_GCM ||
-					account.CipherType > shadowsocks.CipherType_XCHACHA20_POLY1305 {
-					return errors.New("unsupported cipher method: ", user.Cipher)
-				}
-				config.Users[idx] = &protocol.User{
-					Email:   user.Email,
-					Level:   uint32(user.Level),
-					Account: serial.ToTypedMessage(account),
-				}
-				return nil
+				user, err := v.Users[idx].build()
+				config.Users[idx] = user
+				return err
 			}
 			if err := task.ParallelForN(len(v.Users), processUser); err != nil {
 				return nil, err
@@ -101,14 +108,14 @@ func (v *ShadowsocksServerConfig) Build() (proto.Message, error) {
 		config.Users = append(config.Users, &protocol.User{
 			Email:   v.Email,
 			Level:   uint32(v.Level),
-			Account: serial.ToTypedMessage(account),
+			Account: account,
 		})
 	}
 
 	return config, nil
 }
 
-func buildShadowsocks2022(v *ShadowsocksServerConfig) (proto.Message, error) {
+func buildShadowsocks2022(v *ShadowsocksServerConfig) (interface{}, error) {
 	v.Cipher = strings.ToLower(v.Cipher)
 	if len(v.Users) == 0 {
 		config := new(shadowsocks_2022.ServerConfig)
@@ -127,6 +134,11 @@ func buildShadowsocks2022(v *ShadowsocksServerConfig) (proto.Message, error) {
 		return nil, errors.New("shadowsocks 2022 (multi-user): only blake3-aes-*-gcm methods are supported")
 	}
 
+	for _, user := range v.Users {
+		if user == nil {
+			return nil, errors.New("null user configuration")
+		}
+	}
 	if v.Users[0].Address == nil {
 		config := new(shadowsocks_2022.MultiUserServerConfig)
 		config.Method = v.Cipher
@@ -135,19 +147,9 @@ func buildShadowsocks2022(v *ShadowsocksServerConfig) (proto.Message, error) {
 
 		config.Users = make([]*protocol.User, len(v.Users))
 		processUser := func(idx int) error {
-			user := v.Users[idx]
-			if user.Cipher != "" {
-				return errors.New("shadowsocks 2022 (multi-user): users must have empty method")
-			}
-			account := &shadowsocks_2022.Account{
-				Key: user.Password,
-			}
-			config.Users[idx] = &protocol.User{
-				Email:   user.Email,
-				Level:   uint32(user.Level),
-				Account: serial.ToTypedMessage(account),
-			}
-			return nil
+			user, err := v.Users[idx].build2022()
+			config.Users[idx] = user
+			return err
 		}
 		if err := task.ParallelForN(len(v.Users), processUser); err != nil {
 			return nil, err
@@ -186,7 +188,7 @@ type ShadowsocksClientConfig struct {
 	Password string   `json:"password"`
 }
 
-func (v *ShadowsocksClientConfig) Build() (proto.Message, error) {
+func (v *ShadowsocksClientConfig) Build() (interface{}, error) {
 	errors.PrintNonRemovalDeprecatedFeatureWarning("Shadowsocks (with no Forward Secrecy, etc.)", "VLESS Encryption")
 
 	if v.Address == nil {
@@ -219,10 +221,10 @@ func (v *ShadowsocksClientConfig) Build() (proto.Message, error) {
 		User: &protocol.User{
 			Level: uint32(v.Level),
 			Email: v.Email,
-			Account: serial.ToTypedMessage(&shadowsocks.Account{
+			Account: &shadowsocks.Account{
 				Password:   v.Password,
 				CipherType: cipherFromString(v.Cipher),
-			}),
+			},
 		},
 	}
 	config.Server = ss

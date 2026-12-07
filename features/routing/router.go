@@ -2,7 +2,6 @@ package routing
 
 import (
 	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/features"
 )
 
@@ -14,7 +13,7 @@ type Router interface {
 
 	// PickRoute returns a route decision based on the given routing context.
 	PickRoute(ctx Context) (Route, error)
-	AddRule(config *serial.TypedMessage, shouldAppend bool) error
+	AddRule(config interface{}, shouldAppend bool) error
 	RemoveRule(tag string) error
 	ListRule() []Route
 }
@@ -57,7 +56,7 @@ func (DefaultRouter) PickRoute(ctx Context) (Route, error) {
 }
 
 // AddRule implements Router.
-func (DefaultRouter) AddRule(config *serial.TypedMessage, shouldAppend bool) error {
+func (DefaultRouter) AddRule(config interface{}, shouldAppend bool) error {
 	return common.ErrNoClue
 }
 

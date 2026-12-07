@@ -51,6 +51,10 @@ func (s *WeightManager) Apply(tag string, value float64) float64 {
 	return s.scaler(value, s.Get(tag))
 }
 
+func (s *WeightManager) preview(tag string, value float64) float64 {
+	return s.scaler(value, s.findValue(tag))
+}
+
 func (s *WeightManager) findValue(tag string) float64 {
 	for _, w := range s.settings {
 		matched := s.getMatch(tag, w.Match, w.Regexp)

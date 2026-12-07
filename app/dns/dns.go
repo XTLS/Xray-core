@@ -25,7 +25,9 @@ type DNS struct {
 	disableFallbackIfMatch bool
 	enableParallelQuery    bool
 	ipOption               *dns.IPOption
+	hostsMu                sync.RWMutex
 	hosts                  *StaticHosts
+	hostMappings           []*Config_HostMapping
 	clients                []*Client
 	ctx                    context.Context
 	domainMatcher          geodata.DomainMatcher
@@ -179,6 +181,7 @@ func New(ctx context.Context, config *Config) (*DNS, error) {
 
 	return &DNS{
 		hosts:                  hosts,
+		hostMappings:           config.StaticHosts,
 		ipOption:               &ipOption,
 		clients:                clients,
 		ctx:                    ctx,
@@ -273,7 +276,10 @@ func (s *DNS) LookupIP(domain string, option dns.IPOption) ([]net.IP, uint32, er
 	}
 
 	// Static host lookup
-	switch addrs, err := s.hosts.Lookup(domain, option); {
+	s.hostsMu.RLock()
+	hosts := s.hosts
+	s.hostsMu.RUnlock()
+	switch addrs, err := hosts.Lookup(domain, option); {
 	case err != nil:
 		if go_errors.Is(err, dns.ErrEmptyResponse) {
 			return nil, 0, dns.ErrEmptyResponse
@@ -578,4 +584,28 @@ func init() {
 	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
 		return New(ctx, config.(*Config))
 	}))
+}
+
+// HostMappings snapshots the immutable configuration used by the host matcher.
+func (s *DNS) HostMappings() []*Config_HostMapping {
+	s.hostsMu.RLock()
+	defer s.hostsMu.RUnlock()
+	return append([]*Config_HostMapping(nil), s.hostMappings...)
+}
+
+func (s *DNS) ReplaceHosts(mappings []*Config_HostMapping) error {
+	hosts, err := NewStaticHosts(mappings)
+	if err != nil {
+		return err
+	}
+	s.hostsMu.Lock()
+	s.hosts, s.hostMappings = hosts, mappings
+	s.hostsMu.Unlock()
+	return nil
+}
+
+func (s *DNS) ClearCache() {
+	for _, client := range s.clients {
+		client.ClearCache()
+	}
 }

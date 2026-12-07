@@ -6,9 +6,7 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/proxy/masque"
-	"google.golang.org/protobuf/proto"
 )
 
 type MasqueClientConfig struct {
@@ -17,7 +15,7 @@ type MasqueClientConfig struct {
 	RemoteDNS []string `json:"remoteDNS"`
 }
 
-func (c *MasqueClientConfig) Build() (proto.Message, error) {
+func (c *MasqueClientConfig) Build() (interface{}, error) {
 	if c.Address == nil {
 		return nil, errors.New(`MASQUE: "address" is not set`)
 	}
@@ -44,6 +42,19 @@ type MasqueUserConfig struct {
 	Email string `json:"email"`
 }
 
+func (u *MasqueUserConfig) build() (*protocol.User, error) {
+	if u == nil || u.Email == "" {
+		return nil, errors.New(`MASQUE: "email" is empty`)
+	}
+	if strings.Contains(u.Email, ":") {
+		return nil, errors.New(`MASQUE: invalid "email" `, u.Email)
+	}
+	if u.Pass == "" {
+		return nil, errors.New(`MASQUE: "pass" of `, u.Email, ` is empty`)
+	}
+	return &protocol.User{Email: u.Email, Level: u.Level, Account: &masque.Account{Password: u.Pass}}, nil
+}
+
 type MasqueServerConfig struct {
 	Users   []*MasqueUserConfig `json:"users"`
 	Clients []*MasqueUserConfig `json:"clients"`
@@ -51,7 +62,7 @@ type MasqueServerConfig struct {
 	MTU     uint32              `json:"mtu"`
 }
 
-func (c *MasqueServerConfig) Build() (proto.Message, error) {
+func (c *MasqueServerConfig) Build() (interface{}, error) {
 	if c.Clients != nil {
 		c.Users = c.Clients
 	}
@@ -61,25 +72,16 @@ func (c *MasqueServerConfig) Build() (proto.Message, error) {
 	}
 	emails := make(map[string]bool)
 	for _, user := range c.Users {
-		if user.Email == "" {
-			return nil, errors.New(`MASQUE: "email" is empty`)
-		}
-		if strings.Contains(user.Email, ":") {
-			return nil, errors.New(`MASQUE: invalid "email" `, user.Email)
-		}
-		if user.Pass == "" {
-			return nil, errors.New(`MASQUE: "pass" of `, user.Email, ` is empty`)
+		built, err := user.build()
+		if err != nil {
+			return nil, err
 		}
 		email := strings.ToLower(user.Email)
 		if emails[email] {
 			return nil, errors.New(`MASQUE: duplicate "email" `, user.Email)
 		}
 		emails[email] = true
-		config.Users = append(config.Users, &protocol.User{
-			Email:   user.Email,
-			Level:   user.Level,
-			Account: serial.ToTypedMessage(&masque.Account{Password: user.Pass}),
-		})
+		config.Users = append(config.Users, built)
 	}
 	if len(c.Address) == 0 {
 		return nil, errors.New(`MASQUE: "address" is not set`)

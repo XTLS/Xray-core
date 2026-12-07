@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/features"
 )
 
@@ -16,9 +15,9 @@ type Handler interface {
 	// The tag of this handler.
 	Tag() string
 	// Returns the active receiver settings.
-	ReceiverSettings() *serial.TypedMessage
+	ReceiverSettings() interface{}
 	// Returns the active proxy settings.
-	ProxySettings() *serial.TypedMessage
+	ProxySettings() interface{}
 }
 
 // Manager is a feature that manages InboundHandlers.

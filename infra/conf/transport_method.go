@@ -18,7 +18,6 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/platform/filesystem"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/grpc"
@@ -33,12 +32,11 @@ import (
 	"github.com/xtls/xray-core/transport/internet/websocket"
 	"github.com/xtls/xray-core/transport/internet/xdrive"
 	"golang.org/x/net/http/httpguts"
-	"google.golang.org/protobuf/proto"
 )
 
 type NoOpConnectionAuthenticator struct{}
 
-func (NoOpConnectionAuthenticator) Build() (proto.Message, error) {
+func (NoOpConnectionAuthenticator) Build() (interface{}, error) {
 	return new(noop.ConnectionConfig), nil
 }
 
@@ -216,7 +214,7 @@ type Authenticator struct {
 	Response AuthenticatorResponse `json:"response"`
 }
 
-func (v *Authenticator) Build() (proto.Message, error) {
+func (v *Authenticator) Build() (interface{}, error) {
 	config := new(http.Config)
 	requestConfig, err := v.Request.Build()
 	if err != nil {
@@ -244,7 +242,7 @@ type TCPConfig struct {
 }
 
 // Build implements Buildable.
-func (c *TCPConfig) Build() (proto.Message, error) {
+func (c *TCPConfig) Build() (interface{}, error) {
 	config := new(tcp.Config)
 	if len(c.HeaderConfig) > 0 {
 		headerConfig, _, err := tcpHeaderLoader.Load(c.HeaderConfig)
@@ -255,7 +253,7 @@ func (c *TCPConfig) Build() (proto.Message, error) {
 		if err != nil {
 			return nil, errors.New("invalid TCP header config").Base(err)
 		}
-		config.HeaderSettings = serial.ToTypedMessage(ts)
+		config.HeaderSettings = ts
 	}
 	if c.AcceptProxyProtocol {
 		config.AcceptProxyProtocol = c.AcceptProxyProtocol
@@ -314,7 +312,7 @@ func newRangeConfig(input Int32Range) *splithttp.RangeConfig {
 }
 
 // Build implements Buildable.
-func (c *SplitHTTPConfig) Build() (proto.Message, error) {
+func (c *SplitHTTPConfig) Build() (interface{}, error) {
 	if c.Extra != nil {
 		var extra SplitHTTPConfig
 		if err := json.Unmarshal(c.Extra, &extra); err != nil {
@@ -544,7 +542,7 @@ type KCPConfig struct {
 }
 
 // Build implements Buildable.
-func (c *KCPConfig) Build() (proto.Message, error) {
+func (c *KCPConfig) Build() (interface{}, error) {
 	config := common.Must2(internet.CreateTransportConfig(kcp.ProtocolName)).(*kcp.Config)
 
 	if c.Mtu != nil {
@@ -593,7 +591,7 @@ type GRPCConfig struct {
 	UserAgent           string `json:"user_agent"`
 }
 
-func (g *GRPCConfig) Build() (proto.Message, error) {
+func (g *GRPCConfig) Build() (interface{}, error) {
 	if g.IdleTimeout <= 0 {
 		g.IdleTimeout = 0
 	}
@@ -626,7 +624,7 @@ type WebSocketConfig struct {
 }
 
 // Build implements Buildable.
-func (c *WebSocketConfig) Build() (proto.Message, error) {
+func (c *WebSocketConfig) Build() (interface{}, error) {
 	path := c.Path
 	var ed uint32
 	if u, err := url.Parse(path); err == nil {
@@ -667,7 +665,7 @@ type HttpUpgradeConfig struct {
 }
 
 // Build implements Buildable.
-func (c *HttpUpgradeConfig) Build() (proto.Message, error) {
+func (c *HttpUpgradeConfig) Build() (interface{}, error) {
 	path := c.Path
 	var ed uint32
 	if u, err := url.Parse(path); err == nil {
@@ -768,7 +766,7 @@ type HysteriaConfig struct {
 	Masquerade     Masquerade `json:"masquerade"`
 }
 
-func (c *HysteriaConfig) Build() (proto.Message, error) {
+func (c *HysteriaConfig) Build() (interface{}, error) {
 	if c.Version != 2 {
 		return nil, errors.New("version != 2")
 	}
@@ -813,7 +811,7 @@ type MasqueConfig struct {
 	Xmux    XmuxConfig        `json:"xmux"`
 }
 
-func (c *MasqueConfig) Build() (proto.Message, error) {
+func (c *MasqueConfig) Build() (interface{}, error) {
 	var warp *masque.Warp
 	host := c.Host
 	path := c.Path
@@ -1014,7 +1012,7 @@ type XDriveS3Config struct {
 }
 
 // Build implements Buildable.
-func (c *XDriveConfig) Build() (proto.Message, error) {
+func (c *XDriveConfig) Build() (interface{}, error) {
 	switch c.Service {
 	case "local":
 	case "Google Drive":

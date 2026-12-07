@@ -39,23 +39,6 @@ func newUserByEmail(config *DefaultConfig) *userByEmail {
 	}
 }
 
-func (v *userByEmail) addNoLock(u *protocol.MemoryUser) bool {
-	email := strings.ToLower(u.Email)
-	_, found := v.cache[email]
-	if found {
-		return false
-	}
-	v.cache[email] = u
-	return true
-}
-
-func (v *userByEmail) Add(u *protocol.MemoryUser) bool {
-	v.Lock()
-	defer v.Unlock()
-
-	return v.addNoLock(u)
-}
-
 func (v *userByEmail) GetOrGenerate(email string) (*protocol.MemoryUser, bool) {
 	email = strings.ToLower(email)
 
@@ -85,19 +68,6 @@ func (v *userByEmail) Get(email string) *protocol.MemoryUser {
 	v.Lock()
 	defer v.Unlock()
 	return v.cache[email]
-}
-
-func (v *userByEmail) Remove(email string) bool {
-	email = strings.ToLower(email)
-
-	v.Lock()
-	defer v.Unlock()
-
-	if _, found := v.cache[email]; !found {
-		return false
-	}
-	delete(v.cache, email)
-	return true
 }
 
 // Handler is an inbound connection handler that handles messages in VMess protocol.
@@ -168,20 +138,47 @@ func (h *Handler) GetUsersCount(context.Context) int64 {
 }
 
 func (h *Handler) AddUser(ctx context.Context, user *protocol.MemoryUser) error {
-	if len(user.Email) > 0 && !h.usersByEmail.Add(user) {
-		return errors.New("User ", user.Email, " already exists.")
+	cache := h.usersByEmail
+	cache.Lock()
+	defer cache.Unlock()
+	email := strings.ToLower(user.Email)
+	if email != "" && cache.cache[email] != nil {
+		return protocol.ErrUserExists
 	}
-	return h.clients.Add(user)
+	if err := h.clients.Add(user); err != nil {
+		return err
+	}
+	if email != "" {
+		cache.cache[email] = user
+	}
+	return nil
+}
+
+func (h *Handler) ReplaceUser(ctx context.Context, email string, next *protocol.MemoryUser) error {
+	email = strings.ToLower(email)
+	cache := h.usersByEmail
+	cache.Lock()
+	defer cache.Unlock()
+	if cache.cache[email] == nil {
+		return protocol.ErrUserNotFound
+	}
+	if err := h.clients.Replace(email, next); err != nil {
+		return err
+	}
+	cache.cache[email] = next
+	return nil
 }
 
 func (h *Handler) RemoveUser(ctx context.Context, email string) error {
-	if email == "" {
-		return errors.New("Email must not be empty.")
-	}
-	if !h.usersByEmail.Remove(email) {
-		return errors.New("User ", email, " not found.")
+	email = strings.ToLower(email)
+	cache := h.usersByEmail
+	cache.Lock()
+	defer cache.Unlock()
+	if email == "" || cache.cache[email] == nil {
+		return protocol.ErrUserNotFound
 	}
 	h.clients.Remove(email)
+	delete(cache.cache, email)
 	return nil
 }
 

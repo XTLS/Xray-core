@@ -11,7 +11,6 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/proxy/tun"
-	"google.golang.org/protobuf/proto"
 )
 
 type TunConfig struct {
@@ -28,7 +27,7 @@ type TunConfig struct {
 	AutoSystemWfpBlockLeak []string `json:"autoSystemWfpBlockLeak"`
 }
 
-func (v *TunConfig) Build() (proto.Message, error) {
+func (v *TunConfig) Build() (interface{}, error) {
 	config := &tun.Config{
 		Name:                   v.Name,
 		Desc:                   v.Desc,

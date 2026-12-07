@@ -10,3 +10,8 @@ func init() {
 		return new(Config)
 	}))
 }
+
+type Config struct {
+	HeaderSettings      interface{} `json:"headerSettings,omitempty"`
+	AcceptProxyProtocol bool        `json:"acceptProxyProtocol,omitempty"`
+}

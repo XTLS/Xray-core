@@ -6,6 +6,58 @@ import (
 	"github.com/xtls/xray-core/features/policy"
 )
 
+type Second struct {
+	Value uint32 `json:"value,omitempty"`
+}
+
+func (x *Second) GetValue() uint32 {
+	if x != nil {
+		return x.Value
+	}
+	return 0
+}
+
+type Policy struct {
+	Timeout *Policy_Timeout `json:"timeout,omitempty"`
+	Stats   *Policy_Stats   `json:"stats,omitempty"`
+	Buffer  *Policy_Buffer  `json:"buffer,omitempty"`
+}
+
+type SystemPolicy struct {
+	Stats *SystemPolicy_Stats `json:"stats,omitempty"`
+}
+
+type Config struct {
+	Level  map[uint32]*Policy `json:"level,omitempty"`
+	System *SystemPolicy      `json:"system,omitempty"`
+}
+
+// Policy_Timeout holds the timeouts for each stage, in seconds.
+type Policy_Timeout struct {
+	Handshake      *Second `json:"handshake,omitempty"`
+	ConnectionIdle *Second `json:"connectionIdle,omitempty"`
+	UplinkOnly     *Second `json:"uplinkOnly,omitempty"`
+	DownlinkOnly   *Second `json:"downlinkOnly,omitempty"`
+}
+
+type Policy_Stats struct {
+	UserUplink   bool `json:"userUplink,omitempty"`
+	UserDownlink bool `json:"userDownlink,omitempty"`
+	UserOnline   bool `json:"userOnline,omitempty"`
+}
+
+type Policy_Buffer struct {
+	// Buffer size per connection, in bytes. -1 for unlimited buffer.
+	Connection int32 `json:"connection,omitempty"`
+}
+
+type SystemPolicy_Stats struct {
+	InboundUplink    bool `json:"inboundUplink,omitempty"`
+	InboundDownlink  bool `json:"inboundDownlink,omitempty"`
+	OutboundUplink   bool `json:"outboundUplink,omitempty"`
+	OutboundDownlink bool `json:"outboundDownlink,omitempty"`
+}
+
 // Duration converts Second to time.Duration.
 func (s *Second) Duration() time.Duration {
 	if s == nil {

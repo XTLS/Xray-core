@@ -6,13 +6,11 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/common/uuid"
 	"github.com/xtls/xray-core/proxy/vmess"
 	"github.com/xtls/xray-core/proxy/vmess/inbound"
 	"github.com/xtls/xray-core/proxy/vmess/outbound"
-	"google.golang.org/protobuf/proto"
 )
 
 type VMessAccount struct {
@@ -61,7 +59,7 @@ type VMessInboundConfig struct {
 }
 
 // Build implements Buildable
-func (c *VMessInboundConfig) Build() (proto.Message, error) {
+func (c *VMessInboundConfig) Build() (interface{}, error) {
 	errors.PrintNonRemovalDeprecatedFeatureWarning("VMess (with no Forward Secrecy, etc.)", "VLESS Encryption")
 
 	config := &inbound.Config{}
@@ -91,7 +89,7 @@ func (c *VMessInboundConfig) Build() (proto.Message, error) {
 		}
 		account.ID = u.String()
 
-		user.Account = serial.ToTypedMessage(account.Build())
+		user.Account = account.Build()
 		config.User[idx] = user
 		return nil
 	}
@@ -114,7 +112,7 @@ type VMessOutboundConfig struct {
 }
 
 // Build implements Buildable
-func (c *VMessOutboundConfig) Build() (proto.Message, error) {
+func (c *VMessOutboundConfig) Build() (interface{}, error) {
 	errors.PrintNonRemovalDeprecatedFeatureWarning("VMess (with no Forward Secrecy, etc.)", "VLESS Encryption")
 
 	multiplex, err := c.Multiplex.Build()
@@ -142,7 +140,7 @@ func (c *VMessOutboundConfig) Build() (proto.Message, error) {
 		User: &protocol.User{
 			Level:   c.Level,
 			Email:   c.Email,
-			Account: serial.ToTypedMessage(account.Build()),
+			Account: account.Build(),
 		},
 	}
 

@@ -8,6 +8,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xtls/xray-core/app/dispatcher"
@@ -76,6 +77,8 @@ type Handler struct {
 	validator              vless.Validator
 	decryption             *encryption.ServerInstance
 	outboundHandlerManager outbound.Manager
+	reverseMu              sync.Mutex
+	reverseClosed          bool
 	observer               features.Feature
 	ctx                    context.Context
 	fallbacks              map[string]map[string]map[string]*Fallback // or nil
@@ -184,20 +187,22 @@ func isMuxAndNotXUDP(request *protocol.RequestHeader, first *buf.Buffer) bool {
 }
 
 func (h *Handler) GetReverse(a *vless.MemoryAccount) (*reverse.PublicEndpoint, error) {
+	h.reverseMu.Lock()
+	defer h.reverseMu.Unlock()
+	if h.reverseClosed {
+		return nil, errors.New("reverse: inbound is closed")
+	}
 	u := h.validator.Get(a.ID.UUID())
 	if u == nil {
-		return nil, errors.New("reverse: user " + a.ID.String() + " doesn't exist anymore")
+		return nil, errors.New("reverse: user does not exist anymore")
 	}
 	a = u.Account.(*vless.MemoryAccount)
 	if a.Reverse == nil || a.Reverse.Tag == "" {
-		return nil, errors.New("reverse: user " + a.ID.String() + " is not allowed to create reverse proxy")
+		return nil, errors.New("reverse: user is not allowed to create reverse proxy")
 	}
 	r := h.outboundHandlerManager.GetHandler(a.Reverse.Tag)
 	if r == nil {
 		r = reverse.NewPublicEndpoint(a.Reverse.Tag, h.observer)
-		for len(h.outboundHandlerManager.ListHandlers(h.ctx)) == 0 {
-			time.Sleep(time.Second) // prevents this outbound from becoming the default outbound
-		}
 		if err := h.outboundHandlerManager.AddHandler(h.ctx, r); err != nil {
 			r.Close()
 			return nil, err
@@ -210,13 +215,22 @@ func (h *Handler) GetReverse(a *vless.MemoryAccount) (*reverse.PublicEndpoint, e
 }
 
 func (h *Handler) RemoveReverse(u *protocol.MemoryUser) {
+	h.reverseMu.Lock()
+	defer h.reverseMu.Unlock()
+	h.removeReverse(u)
+}
+
+func (h *Handler) removeReverse(u *protocol.MemoryUser) {
 	if u != nil {
 		a := u.Account.(*vless.MemoryAccount)
 		if a.Reverse != nil && a.Reverse.Tag != "" {
 			if publicEndpoint, ok := h.outboundHandlerManager.GetHandler(a.Reverse.Tag).(*reverse.PublicEndpoint); ok {
-				publicEndpoint.Close()
+				if manager, ok := h.outboundHandlerManager.(interface {
+					RemoveHandlerIfSame(context.Context, outbound.Handler) error
+				}); ok {
+					_ = manager.RemoveHandlerIfSame(h.ctx, publicEndpoint)
+				}
 			}
-			h.outboundHandlerManager.RemoveHandler(h.ctx, a.Reverse.Tag)
 		}
 	}
 }
@@ -226,8 +240,11 @@ func (h *Handler) Close() error {
 	if h.decryption != nil {
 		h.decryption.Close()
 	}
+	h.reverseMu.Lock()
+	defer h.reverseMu.Unlock()
+	h.reverseClosed = true
 	for _, u := range h.validator.GetAll() {
-		h.RemoveReverse(u)
+		h.removeReverse(u)
 	}
 	return errors.Combine(common.Close(h.validator))
 }
@@ -239,8 +256,35 @@ func (h *Handler) AddUser(ctx context.Context, u *protocol.MemoryUser) error {
 
 // RemoveUser implements proxy.UserManager.RemoveUser().
 func (h *Handler) RemoveUser(ctx context.Context, e string) error {
-	h.RemoveReverse(h.validator.GetByEmail(e))
-	return h.validator.Del(e)
+	h.reverseMu.Lock()
+	defer h.reverseMu.Unlock()
+	user := h.validator.GetByEmail(e)
+	if err := h.validator.Del(e); err != nil {
+		return err
+	}
+	h.removeReverse(user)
+	return nil
+}
+
+func (h *Handler) ReplaceUser(ctx context.Context, email string, next *protocol.MemoryUser) error {
+	h.reverseMu.Lock()
+	defer h.reverseMu.Unlock()
+	validator, ok := h.validator.(interface {
+		Replace(string, *protocol.MemoryUser) (*protocol.MemoryUser, error)
+	})
+	if !ok {
+		return errors.New("validator cannot replace a user")
+	}
+	previous, err := validator.Replace(email, next)
+	if err != nil {
+		return err
+	}
+	oldReverse := previous.Account.(*vless.MemoryAccount).Reverse
+	newReverse := next.Account.(*vless.MemoryAccount).Reverse
+	if oldReverse != nil && (newReverse == nil || oldReverse.Tag != newReverse.Tag) {
+		h.removeReverse(previous)
+	}
+	return nil
 }
 
 // GetUser implements proxy.UserManager.GetUser().
@@ -542,7 +586,7 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	account := request.User.Account.(*vless.MemoryAccount)
 
 	if account.Reverse != nil && request.Command != protocol.RequestCommandRvs {
-		return errors.New("for safety reasons, user " + account.ID.String() + " is not allowed to use forward proxy")
+		return errors.New("reverse proxy user is not allowed to use forward proxy")
 	}
 
 	var input *bytes.Reader
@@ -577,12 +621,12 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 				input, rawInput = vless.AccessTLSBuffers(target)
 			}
 		} else {
-			return errors.New("account " + account.ID.String() + " is not able to use the flow " + requestAddons.Flow)
+			return errors.New("account is not able to use the flow " + requestAddons.Flow)
 		}
 	case "":
 		inbound.CanSpliceCopy = 3
 		if account.Flow == vless.XRV && (request.Command == protocol.RequestCommandTCP || isMuxAndNotXUDP(request, first)) {
-			return errors.New("account " + account.ID.String() + " is rejected since the client flow is empty. Note that the pure TLS proxy has certain TLS in TLS characters.")
+			return errors.New("account is rejected since the client flow is empty. Note that the pure TLS proxy has certain TLS in TLS characters.")
 		}
 	default:
 		return errors.New("unknown request flow " + requestAddons.Flow)

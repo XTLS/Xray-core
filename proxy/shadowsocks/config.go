@@ -6,17 +6,59 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"io"
-
-	"google.golang.org/protobuf/proto"
+	"strconv"
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/crypto"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/hkdf"
 )
+
+type CipherType int32
+
+const (
+	CipherType_UNKNOWN            CipherType = 0
+	CipherType_AES_128_GCM        CipherType = 5
+	CipherType_AES_256_GCM        CipherType = 6
+	CipherType_CHACHA20_POLY1305  CipherType = 7
+	CipherType_XCHACHA20_POLY1305 CipherType = 8
+)
+
+func (x CipherType) String() string {
+	switch x {
+	case CipherType_UNKNOWN:
+		return "UNKNOWN"
+	case CipherType_AES_128_GCM:
+		return "AES_128_GCM"
+	case CipherType_AES_256_GCM:
+		return "AES_256_GCM"
+	case CipherType_CHACHA20_POLY1305:
+		return "CHACHA20_POLY1305"
+	case CipherType_XCHACHA20_POLY1305:
+		return "XCHACHA20_POLY1305"
+	default:
+		return strconv.Itoa(int(x))
+	}
+}
+
+type Account struct {
+	Password   string     `json:"password,omitempty"`
+	CipherType CipherType `json:"cipherType,omitempty"`
+	IvCheck    bool       `json:"ivCheck,omitempty"`
+}
+
+type ServerConfig struct {
+	Users   []*protocol.User `json:"users,omitempty"`
+	Network []net.Network    `json:"network,omitempty"`
+}
+
+type ClientConfig struct {
+	Server *protocol.ServerEndpoint `json:"server,omitempty"`
+}
 
 // MemoryAccount is an account type converted from Account.
 type MemoryAccount struct {
@@ -34,13 +76,6 @@ func (a *MemoryAccount) Equals(another protocol.Account) bool {
 		return bytes.Equal(a.Key, account.Key)
 	}
 	return false
-}
-
-func (a *MemoryAccount) ToProto() proto.Message {
-	return &Account{
-		CipherType: a.CipherType,
-		Password:   a.Password,
-	}
 }
 
 func createAesGcm(key []byte) cipher.AEAD {

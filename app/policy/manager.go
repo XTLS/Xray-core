@@ -2,6 +2,7 @@ package policy
 
 import (
 	"context"
+	"sync"
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/features/policy"
@@ -9,6 +10,7 @@ import (
 
 // Instance is an instance of Policy manager.
 type Instance struct {
+	mu     sync.RWMutex
 	levels map[uint32]*Policy
 	system *SystemPolicy
 }
@@ -37,6 +39,8 @@ func (*Instance) Type() interface{} {
 
 // ForLevel implements policy.Manager.
 func (m *Instance) ForLevel(level uint32) policy.Session {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	if p, ok := m.levels[level]; ok {
 		return p.ToCorePolicy()
 	}
@@ -45,6 +49,8 @@ func (m *Instance) ForLevel(level uint32) policy.Session {
 
 // ForSystem implements policy.Manager.
 func (m *Instance) ForSystem() policy.System {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	if m.system == nil {
 		return policy.System{}
 	}
@@ -65,4 +71,40 @@ func init() {
 	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
 		return New(ctx, config.(*Config))
 	}))
+}
+
+func (m *Instance) Snapshot() (map[uint32]policy.Session, policy.System) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	levels := make(map[uint32]policy.Session, len(m.levels))
+	for level, config := range m.levels {
+		levels[level] = config.ToCorePolicy()
+	}
+	var system policy.System
+	if m.system != nil {
+		system = m.system.ToCorePolicy()
+	}
+	return levels, system
+}
+
+func (m *Instance) SetLevel(level uint32, config *Policy) {
+	p := defaultPolicy()
+	p.overrideWith(config)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.levels[level] = p
+}
+
+func (m *Instance) DeleteLevel(level uint32) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, exists := m.levels[level]
+	delete(m.levels, level)
+	return exists
+}
+
+func (m *Instance) SetSystem(config *SystemPolicy) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.system = config
 }

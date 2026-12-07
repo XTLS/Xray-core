@@ -11,7 +11,6 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/features"
@@ -33,9 +32,9 @@ func NewPublicEndpoint(tag string, observer features.Feature) *PublicEndpoint {
 	return &PublicEndpoint{tag: tag, observer: observer}
 }
 
-func (p *PublicEndpoint) Tag() string                          { return p.tag }
-func (p *PublicEndpoint) SenderSettings() *serial.TypedMessage { return nil }
-func (p *PublicEndpoint) ProxySettings() *serial.TypedMessage  { return nil }
+func (p *PublicEndpoint) Tag() string         { return p.tag }
+func (p *PublicEndpoint) SenderSettings() any { return nil }
+func (p *PublicEndpoint) ProxySettings() any  { return nil }
 func (p *PublicEndpoint) Dispatch(ctx context.Context, link *transport.Link) {
 	reader, writer := link.Reader, link.Writer
 	if err := p.HandleConnection(ctx, link); err != nil {
@@ -222,3 +221,5 @@ func (w *PublicWorker) writeControl(s *multiplex.Session, state Control_State) e
 	w.timer.Update()
 	return s.WriteMultiBuffer(buf.MergeBytes(nil, b))
 }
+
+func (*PublicEndpoint) IsVirtual() bool { return true }

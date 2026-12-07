@@ -5,13 +5,52 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/cmdarg"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/main/confloader"
-	"google.golang.org/protobuf/proto"
 )
+
+// Config is the master config of Xray. Xray takes this config as input and
+// functions accordingly.
+type Config struct {
+	// Inbound handler configurations. Must have at least one item.
+	Inbound []*InboundHandlerConfig `json:"inbound,omitempty"`
+	// Outbound handler configurations. Must have at least one item. The first
+	// item is used as default for routing.
+	Outbound []*OutboundHandlerConfig `json:"outbound,omitempty"`
+	// App is for configurations of all features in Xray. A feature must
+	// implement the Feature interface, and its config type must be registered
+	// through common.RegisterConfig.
+	App []interface{} `json:"app,omitempty"`
+	// Configuration for extensions. The config may not work if corresponding
+	// extension is not loaded into Xray. Xray will ignore such config during
+	// initialization.
+	Extension []interface{} `json:"extension,omitempty"`
+}
+
+// InboundHandlerConfig is the configuration for inbound handler.
+type InboundHandlerConfig struct {
+	// Tag of the inbound handler. The tag must be unique among all inbound
+	// handlers
+	Tag string `json:"tag,omitempty"`
+	// Settings for how this inbound proxy is handled.
+	ReceiverSettings interface{} `json:"receiverSettings,omitempty"`
+	// Settings for inbound proxy. Must be one of the inbound proxies.
+	ProxySettings interface{} `json:"proxySettings,omitempty"`
+}
+
+// OutboundHandlerConfig is the configuration for outbound handler.
+type OutboundHandlerConfig struct {
+	// Tag of this outbound handler.
+	Tag string `json:"tag,omitempty"`
+	// Settings for how to dial connection for this outbound handler.
+	SenderSettings interface{} `json:"senderSettings,omitempty"`
+	// Settings for this outbound proxy. Must be one of the outbound proxies.
+	ProxySettings interface{} `json:"proxySettings,omitempty"`
+	// If not zero, this outbound will be expired in seconds. Not used for now.
+	Expire int64 `json:"expire,omitempty"`
+	// Comment of this outbound handler. Not used for now.
+	Comment string `json:"comment,omitempty"`
+}
 
 // ConfigFormat is a configurable format of Xray config file.
 type ConfigFormat struct {
@@ -81,8 +120,6 @@ func GetMergedConfig(args cmdarg.Arg) (string, error) {
 
 func GetFormatByExtension(ext string) string {
 	switch strings.ToLower(ext) {
-	case "pb", "protobuf":
-		return "protobuf"
 	case "yaml", "yml":
 		return "yaml"
 	case "toml":
@@ -107,10 +144,12 @@ func GetFormat(filename string) string {
 }
 
 func LoadConfig(formatName string, input interface{}) (*Config, error) {
+	if formatName == "" || strings.EqualFold(formatName, "auto") {
+		formatName = "auto"
+	}
 	switch v := input.(type) {
 	case cmdarg.Arg:
 		files := make([]*ConfigSource, len(v))
-		hasProtobuf := false
 		for i, file := range v {
 			var f string
 
@@ -120,76 +159,35 @@ func LoadConfig(formatName string, input interface{}) (*Config, error) {
 				} else {
 					f = "json"
 				}
+				if f == "" {
+					return nil, errors.New("Failed to get format of ", file)
+				}
 			} else {
-				f = formatName
+				f = GetFormatByExtension(formatName)
+				if f == "" {
+					return nil, errors.New("Unable to load config in ", formatName)
+				}
 			}
 
-			if f == "" {
-				return nil, errors.New("Failed to get format of ", file)
-			}
-
-			if f == "protobuf" {
-				hasProtobuf = true
-			}
 			files[i] = &ConfigSource{
 				Name:   file,
 				Format: f,
 			}
 		}
 
-		// only one protobuf config file is allowed
-		if hasProtobuf {
-			if len(v) == 1 {
-				return configLoaderByName["protobuf"].Loader(v)
-			} else {
-				return nil, errors.New("Only one protobuf config file is allowed")
-			}
-		}
-
 		// to avoid import cycle
 		return ConfigBuilderForFiles(files)
 	case io.Reader:
-		if f, found := configLoaderByName[formatName]; found {
+		fName := GetFormatByExtension(formatName)
+		if fName == "" {
+			fName = strings.ToLower(formatName)
+		}
+		if f, found := configLoaderByName[fName]; found {
 			return f.Loader(v)
 		} else {
-			return nil, errors.New("Unable to load config in", formatName)
+			return nil, errors.New("Unable to load config in ", formatName)
 		}
 	}
 
 	return nil, errors.New("Unable to load config")
-}
-
-func loadProtobufConfig(data []byte) (*Config, error) {
-	config := new(Config)
-	if err := proto.Unmarshal(data, config); err != nil {
-		return nil, err
-	}
-	return config, nil
-}
-
-func init() {
-	common.Must(RegisterConfigLoader(&ConfigFormat{
-		Name:      "Protobuf",
-		Extension: []string{"pb"},
-		Loader: func(input interface{}) (*Config, error) {
-			switch v := input.(type) {
-			case cmdarg.Arg:
-				r, err := confloader.LoadConfig(v[0])
-				if err != nil {
-					return nil, err
-				}
-				data, err := buf.ReadAllToBytes(r)
-				if err != nil {
-					return nil, err
-				}
-				return loadProtobufConfig(data)
-			case io.Reader:
-				data, err := buf.ReadAllToBytes(v)
-				common.Must(err)
-				return loadProtobufConfig(data)
-			default:
-				return nil, errors.New("unknown type")
-			}
-		},
-	}))
 }

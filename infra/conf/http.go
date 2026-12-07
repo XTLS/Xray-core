@@ -2,9 +2,7 @@ package conf
 
 import (
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/proxy/http"
-	"google.golang.org/protobuf/proto"
 )
 
 type HTTPAccount struct {
@@ -26,7 +24,7 @@ type HTTPServerConfig struct {
 	UserLevel   uint32         `json:"userLevel"`
 }
 
-func (c *HTTPServerConfig) Build() (proto.Message, error) {
+func (c *HTTPServerConfig) Build() (interface{}, error) {
 	config := &http.ServerConfig{
 		AllowTransparent: c.Transparent,
 		UserLevel:        c.UserLevel,
@@ -56,7 +54,7 @@ type HTTPClientConfig struct {
 	Headers  map[string]string `json:"headers"`
 }
 
-func (v *HTTPClientConfig) Build() (proto.Message, error) {
+func (v *HTTPClientConfig) Build() (interface{}, error) {
 	config := new(http.ClientConfig)
 
 	server := &protocol.ServerEndpoint{
@@ -71,7 +69,7 @@ func (v *HTTPClientConfig) Build() (proto.Message, error) {
 		user := &protocol.User{
 			Level:   v.Level,
 			Email:   v.Email,
-			Account: serial.ToTypedMessage(account.Build()),
+			Account: account.Build(),
 		}
 		server.User = user
 	}

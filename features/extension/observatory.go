@@ -4,13 +4,12 @@ import (
 	"context"
 
 	"github.com/xtls/xray-core/features"
-	"google.golang.org/protobuf/proto"
 )
 
 type Observatory interface {
 	features.Feature
 
-	GetObservation(ctx context.Context) (proto.Message, error)
+	GetObservation(ctx context.Context) (interface{}, error)
 }
 
 type BurstObservatory interface {
