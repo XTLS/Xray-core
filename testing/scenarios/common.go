@@ -69,9 +69,23 @@ func InitializeServerConfigs(configs ...*core.Config) ([]*exec.Cmd, error) {
 		servers = append(servers, server)
 	}
 
-	time.Sleep(time.Second * 2)
-
 	return servers, nil
+}
+
+// startWriter passes output through and closes ready once core logs that all features have started.
+type startWriter struct {
+	w     io.Writer
+	ready chan struct{}
+	done  bool
+}
+
+func (w *startWriter) Write(p []byte) (int, error) {
+	n, err := w.w.Write(p)
+	if !w.done && bytes.Contains(p, []byte("core: Xray ")) && bytes.Contains(p, []byte(" started")) {
+		w.done = true
+		close(w.ready)
+	}
+	return n, err
 }
 
 func InitializeServerConfig(config *core.Config) (*exec.Cmd, error) {
@@ -87,8 +101,18 @@ func InitializeServerConfig(config *core.Config) (*exec.Cmd, error) {
 	}
 	proc := RunXrayProtobuf(configBytes)
 
+	started := &startWriter{w: proc.Stdout, ready: make(chan struct{})}
+	proc.Stdout = started
+
 	if err := proc.Start(); err != nil {
 		return nil, err
+	}
+
+	select {
+	case <-started.ready:
+	case <-time.After(time.Second * 20):
+		CloseServer(proc)
+		return nil, errors.New("xray did not report started in time")
 	}
 
 	return proc, nil

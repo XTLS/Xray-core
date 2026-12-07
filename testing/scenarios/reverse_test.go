@@ -140,7 +140,7 @@ func TestReverseProxy(t *testing.T) {
 
 	defer CloseAllServers(servers)
 
-	if err := retry.Timed(20, 100).On(testTCPConn(externalPort, 1, time.Second)); err != nil {
+	if err := retry.Timed(40, 100).On(testTCPConn(externalPort, 1, time.Second)); err != nil {
 		t.Fatal(err)
 	}
 

@@ -592,7 +592,8 @@ func TestVlessRealityFingerprints(t *testing.T) {
 		serverConfig := &core.Config{
 			App: []*serial.TypedMessage{
 				serial.ToTypedMessage(&log.Config{
-					ErrorLogType: log.LogType_None,
+					ErrorLogType:  log.LogType_Console,
+					ErrorLogLevel: clog.Severity_Warning,
 				}),
 			},
 			Inbound: []*core.InboundHandlerConfig{
@@ -639,7 +640,8 @@ func TestVlessRealityFingerprints(t *testing.T) {
 		clientConfig := &core.Config{
 			App: []*serial.TypedMessage{
 				serial.ToTypedMessage(&log.Config{
-					ErrorLogType: log.LogType_None,
+					ErrorLogType:  log.LogType_Console,
+					ErrorLogLevel: clog.Severity_Warning,
 				}),
 			},
 			Inbound: []*core.InboundHandlerConfig{
