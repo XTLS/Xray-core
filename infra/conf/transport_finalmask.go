@@ -980,11 +980,13 @@ type XMC struct {
 	// (xmc:data / xmc:pad). Vanilla's "minecraft" namespace is rejected.
 	DataChannel    string `json:"dataChannel,omitempty"`
 	PaddingChannel string `json:"paddingChannel,omitempty"`
-	// Minecraft network protocol number the client advertises, for example 777
-	// for 26.3. Zero detects it from the peer's status response (cached per
-	// destination) and falls back to the newest version the mask knows. Set it to
-	// skip detection or to pin a version; the server follows whatever the client
-	// names.
+	// Minecraft release the mask presents, for example 777 for 26.3. On the
+	// client this is the version its handshake advertises: zero detects it from
+	// the peer's status response (cached per destination) and falls back to the
+	// newest version the mask knows. On the server this is the release it
+	// imitates: the status response reports it and a client that names any other
+	// protocol version is rejected the way a vanilla server rejects it. Zero
+	// selects the newest version.
 	ProtocolVersion uint32 `json:"protocolVersion,omitempty"`
 }
 

@@ -142,7 +142,15 @@ func (c *Config) WrapConnServer(conn net.Conn) (net.Conn, error) {
 		return nil, fmt.Errorf("minecraft finalmask: empty profiles")
 	}
 
-	cc, err := wrapConnServer(conn, profiles, c.Password, c.RsaPrivateKey, c.RsaPublicKey, paddingSchedule, verifier, dataChannel, paddingChannel)
+	// The server presents one release: its status reports it and its login
+	// rejects every other protocol version, exactly like the vanilla server it
+	// imitates. Zero selects the newest row.
+	protocol, err := c.gameVersion()
+	if err != nil {
+		return nil, fmt.Errorf("minecraft finalmask: %w", err)
+	}
+
+	cc, err := wrapConnServer(conn, protocol, profiles, c.Password, c.RsaPrivateKey, c.RsaPublicKey, paddingSchedule, verifier, dataChannel, paddingChannel)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}

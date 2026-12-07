@@ -197,13 +197,15 @@ type Config struct {
 	// game, and reusing one would collide with a vanilla payload.
 	DataChannel    string `protobuf:"bytes,15,opt,name=data_channel,json=dataChannel,proto3" json:"data_channel,omitempty"`
 	PaddingChannel string `protobuf:"bytes,16,opt,name=padding_channel,json=paddingChannel,proto3" json:"padding_channel,omitempty"`
-	// Minecraft release the client advertises in its handshake, as a network
-	// protocol number (for example 777 for 26.3). Zero probes the peer: the
-	// client asks for its status and advertises the protocol the peer reports,
-	// falling back to the newest version the mask knows when the peer does not
-	// answer (the probe result is cached per destination). Set it to skip the
-	// probe or to pin a version; the server always follows the version the
-	// client names.
+	// Minecraft release the mask presents, as a network protocol number (for
+	// example 777 for 26.3). On the client it is the version its handshake
+	// advertises: zero asks the peer for its status and advertises the protocol
+	// it reports, falling back to the newest version the mask knows when the
+	// peer does not answer (the probe result is cached per destination). On the
+	// server it is the release the mask imitates: the status response reports
+	// it, and a client that names any other protocol version is rejected with
+	// the same Login Disconnect a vanilla server sends. Zero selects the newest
+	// row.
 	ProtocolVersion uint32 `protobuf:"varint,17,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache

@@ -13,6 +13,7 @@ import (
 	"net"
 	"sync"
 	"time"
+	"unicode/utf16"
 )
 
 const (
@@ -27,7 +28,14 @@ const (
 	maxPlayerNameLength = 16
 )
 
-var errYggdrasilNotJoined = errors.New("player did not join the minecraft session")
+var (
+	errYggdrasilNotJoined = errors.New("player did not join the minecraft session")
+	// errYggdrasilProfileMismatch is the API answering with somebody other than
+	// the client that is logging in. Vanilla's session server cannot return a
+	// profile that does not match the request, so this is a verification
+	// failure (unverified_username), not an outage (authservers_down).
+	errYggdrasilProfileMismatch = errors.New("yggdrasil profile does not match the login")
+)
 
 // serverSessionID is the connection session id that Login Finished carries from
 // 26.2 on. Vanilla generates it once per server rather than per connection, so
@@ -58,9 +66,15 @@ type serverConn struct {
 	// to use the same ids, and the client is the side that names the version.
 	protocol protocolVersion
 
-	handshakeLock   sync.Mutex
-	lifecycleMu     sync.Mutex
-	closed          bool
+	handshakeLock sync.Mutex
+	lifecycleMu   sync.Mutex
+	closed        bool
+	// loginHeard is set once the first login packet arrived: after that a
+	// timeout is vanilla's slow_login, before it a timeout is a silent close.
+	loginHeard bool
+	// handshakeWindow overrides serverHandshakeTimeout; tests shorten it so the
+	// timeout paths do not take half a minute.
+	handshakeWindow time.Duration
 	profiles        []loginProfile
 	password        string
 	rsaPrivateKey   *rsa.PrivateKey
@@ -84,10 +98,18 @@ func (c *serverConn) handshake() error {
 		return nil
 	}
 
-	if err := c.deadlines.beginHandshake(); err != nil {
+	if err := c.deadlines.beginHandshake(c.loginWindow()); err != nil {
 		return fmt.Errorf("set deadline: %w", err)
 	}
 	defer func() { _ = c.deadlines.endHandshake() }()
+
+	// A server list ping from before 1.7 opens with 0xFE, which no frame length
+	// of this protocol can be. Vanilla answers it from a pipeline handler that
+	// runs ahead of the frame decoder, so the mask looks at the first byte and
+	// answers the same way instead of failing to decode a frame.
+	if handled, legacyErr := c.answerLegacyPing(); handled {
+		return legacyErr
+	}
 
 	var (
 		protocolNumber Varint
@@ -114,67 +136,30 @@ func (c *serverConn) handshake() error {
 
 	switch nextState {
 	case 1:
-
-		// Ping
-
-		for range 2 {
-
-			pkt, err := readPacket(c.reader)
-			if err != nil {
-				return fmt.Errorf("read packet: %w", err)
-			}
-
-			switch pkt.packetID {
-			case statusServerboundRequest: // Status Request
-
-				err = writePacket(c.writer, statusClientboundResponse, new(String(statusResponse(latestProtocolVersion))))
-				if err != nil {
-					return fmt.Errorf("write status response: %w", err)
-				}
-
-			case statusServerboundPing: // Ping
-
-				var payload Long
-				err = pkt.readFields(&payload)
-				if err != nil {
-					return fmt.Errorf("read ping packet: %w", err)
-				}
-
-				err = writePacket(c.writer, statusClientboundPong, &payload)
-				if err != nil {
-					return fmt.Errorf("write ping response: %w", err)
-				}
-
-			}
-
-		}
-
-		return fmt.Errorf("ping")
+		return c.status()
 
 	case 2, 3:
 
 		// Login. A vanilla server starts the login protocol, checks the version
-		// against its own, and only then reads Login Start; TRANSFER shares the
-		// login but is only accepted when the server allows transfers, which the
-		// mask does not.
+		// against the one it presents, and only then reads Login Start; TRANSFER
+		// shares the login but is only accepted when the server allows
+		// transfers, which the mask does not.
 		if nextState == 3 {
-			reason := `{"translate":"multiplayer.disconnect.transfers_disabled"}`
-			_ = writePacket(c.writer, latestProtocolVersion.login.clientboundLoginDisconnect, new(String(reason)))
+			_ = writePacket(c.writer, c.protocol.login.clientboundLoginDisconnect, new(String(disconnectTransfersDisabled)))
 			return fmt.Errorf("transfers are disabled")
 		}
 
-		// The version picks the row, not the other way around: the ids are the
-		// registration order of the peer's own protocol, so the client decides.
-		// An unknown version is rejected with the same Login Disconnect a vanilla
-		// server sends for it. The disconnect id is taken from the newest row
-		// because no row matches, and no release has ever moved it.
+		// One mask is one vanilla release at a time: it reports c.protocol in
+		// its status and speaks exactly that row, so a client that names any
+		// other protocol version gets the Login Disconnect the real release
+		// would send. Answering the whole table here would let a probe see a
+		// server claim 26.3 and still log in a client that asked for 1.21.1.
 		protocol, known := protocolVersionByNumber(protocolNumber)
-		if !known {
-			reason := String(loginRejectReason(protocolNumber))
-			_ = writePacket(c.writer, latestProtocolVersion.login.clientboundLoginDisconnect, &reason)
-			return fmt.Errorf("unsupported protocol version: %d", protocolNumber)
+		if !known || protocol != c.protocol {
+			reason := String(loginRejectReason(c.protocol, protocolNumber))
+			_ = writePacket(c.writer, c.protocol.login.clientboundLoginDisconnect, &reason)
+			return fmt.Errorf("unsupported protocol version: %d (server presents %d)", protocolNumber, c.protocol.number)
 		}
-		c.protocol = protocol
 
 		if err = c.login(); err != nil {
 			return err
@@ -186,11 +171,230 @@ func (c *serverConn) handshake() error {
 	}
 }
 
+// loginWindow is the budget of the pre-login phase: vanilla's 30 s, or the test
+// override.
+func (c *serverConn) loginWindow() time.Duration {
+	if c.handshakeWindow > 0 {
+		return c.handshakeWindow
+	}
+	return serverHandshakeTimeout
+}
+
+// status runs the status state the way vanilla's ServerStatusPacketListenerImpl
+// does: the first Status Request is answered once, a second one closes the
+// connection without an answer, and a Ping is answered with its own payload and
+// then closes. A client that asks twice gets one response, and a client that
+// pings without asking first still gets its Pong.
+func (c *serverConn) status() error {
+	responded := false
+	for {
+		pkt, err := readPacket(c.reader)
+		if err != nil {
+			return fmt.Errorf("read status packet: %w", err)
+		}
+
+		switch pkt.packetID {
+		case statusServerboundRequest:
+			if responded {
+				return fmt.Errorf("duplicate status request")
+			}
+			responded = true
+			if err = writePacket(c.writer, statusClientboundResponse, new(String(statusResponse(c.protocol)))); err != nil {
+				return fmt.Errorf("write status response: %w", err)
+			}
+
+		case statusServerboundPing:
+			var payload Long
+			if err = pkt.readFields(&payload); err != nil {
+				return fmt.Errorf("read ping packet: %w", err)
+			}
+			if err = writePacket(c.writer, statusClientboundPong, &payload); err != nil {
+				return fmt.Errorf("write ping response: %w", err)
+			}
+			return fmt.Errorf("ping")
+
+		default:
+			return fmt.Errorf("bad status packet id: %d", pkt.packetID)
+		}
+	}
+}
+
+// legacyPingPrefix is the first byte of the pre-1.7 server list ping, which a
+// vanilla server answers from a pipeline handler that runs ahead of the frame
+// decoder.
+const (
+	legacyPingPrefix     = 0xFE
+	legacyPingVersionOne = 0x01
+	// legacyPingProtocolVersion is the constant vanilla reports in the extended
+	// legacy ping. It is not a real network version: the format predates them.
+	legacyPingProtocolVersion = 127
+	// legacyCustomPayloadPacket and legacyPingHost are the 1.6 ping's plugin
+	// message; vanilla only answers a 1.6-shaped ping when the payload is valid.
+	legacyCustomPayloadPacket = 250
+	legacyPingHostChannel     = "MC|PingHost"
+	legacyPingMinProtocol     = 73
+)
+
+// answerLegacyPing answers a pre-1.7 server list ping. handled is false when
+// the connection did not open with the legacy prefix, or when the bytes are not
+// a ping vanilla would answer; the caller then carries on with the frame
+// decoder, which is exactly where vanilla lets an invalid legacy packet fall.
+func (c *serverConn) answerLegacyPing() (handled bool, err error) {
+	reader, ok := c.reader.(*bufio.Reader)
+	if !ok {
+		return false, nil
+	}
+
+	// Peek blocks until at least one byte arrives, exactly like the handshake
+	// read that would follow, so a silent connection still times out here.
+	if _, err := reader.Peek(1); err != nil {
+		return false, nil
+	}
+
+	buffered := reader.Buffered()
+	data, err := reader.Peek(buffered)
+	if err != nil {
+		return false, nil
+	}
+
+	consumed, body, ok := legacyResponse(data, c.protocol)
+	if !ok {
+		return false, nil
+	}
+	if _, err := reader.Discard(consumed); err != nil {
+		return true, fmt.Errorf("read legacy ping: %w", err)
+	}
+	if err := writeLegacyKick(c.writer, body); err != nil {
+		return true, fmt.Errorf("write legacy ping response: %w", err)
+	}
+	return true, fmt.Errorf("legacy ping")
+}
+
+// legacyResponse parses the bytes vanilla's LegacyQueryHandler looks at and
+// returns how many of them the answer consumed. A lone prefix is the pre-1.3
+// ping, prefix plus version byte is the 1.4-1.5 ping (no payload), and a 1.6
+// ping carries the custom payload vanilla validates before answering.
+func legacyResponse(data []byte, server protocolVersion) (consumed int, body string, ok bool) {
+	if len(data) < 1 || data[0] != legacyPingPrefix {
+		return 0, "", false
+	}
+
+	const motd, online, maxPlayers = "A Minecraft Server", 0, 20
+	version0 := fmt.Sprintf("%s§%d§%d", motd, online, maxPlayers)
+	version1 := fmt.Sprintf("§1\x00%d\x00%s\x00%s\x00%d\x00%d", legacyPingProtocolVersion, server.name, motd, online, maxPlayers)
+
+	if len(data) == 1 {
+		return 1, version0, true
+	}
+	if data[1] != legacyPingVersionOne {
+		return 0, "", false
+	}
+	if len(data) == 2 {
+		return 2, version1, true
+	}
+	if !validLegacyCustomPayload(data[2:]) {
+		return 0, "", false
+	}
+	return len(data), version1, true
+}
+
+// validLegacyCustomPayload mirrors LegacyQueryHandler.readCustomPayloadPacket:
+// the 1.6 ping carries a plugin message on MC|PingHost whose payload declares
+// the remaining bytes, a protocol version at least 73, the host and the port.
+func validLegacyCustomPayload(data []byte) bool {
+	offset := 0
+	readByte := func() (byte, bool) {
+		if offset >= len(data) {
+			return 0, false
+		}
+		b := data[offset]
+		offset++
+		return b, true
+	}
+	readShort := func() (int, bool) {
+		hi, ok := readByte()
+		if !ok {
+			return 0, false
+		}
+		lo, ok := readByte()
+		if !ok {
+			return 0, false
+		}
+		return int(hi)<<8 | int(lo), true
+	}
+	readInt := func() (int, bool) {
+		v := 0
+		for range 4 {
+			b, ok := readByte()
+			if !ok {
+				return 0, false
+			}
+			v = v<<8 | int(b)
+		}
+		return v, true
+	}
+	readLegacyString := func() (string, bool) {
+		charCount, ok := readShort()
+		if !ok || charCount < 0 || offset+charCount*2 > len(data) {
+			return "", false
+		}
+		units := make([]uint16, charCount)
+		for i := range units {
+			hi := data[offset+2*i]
+			lo := data[offset+2*i+1]
+			units[i] = uint16(hi)<<8 | uint16(lo)
+		}
+		offset += charCount * 2
+		return string(utf16.Decode(units)), true
+	}
+
+	packetID, ok := readByte()
+	if !ok || packetID != legacyCustomPayloadPacket {
+		return false
+	}
+	channel, ok := readLegacyString()
+	if !ok || channel != legacyPingHostChannel {
+		return false
+	}
+	payloadSize, ok := readShort()
+	if !ok || payloadSize != len(data)-offset {
+		return false
+	}
+	protocol, ok := readByte()
+	if !ok || protocol < legacyPingMinProtocol {
+		return false
+	}
+	if _, ok := readLegacyString(); !ok {
+		return false
+	}
+	port, ok := readInt()
+	if !ok || port > 65535 {
+		return false
+	}
+	return true
+}
+
+// writeLegacyKick writes the pre-1.7 kick packet: 0xFF, the UTF-16 code unit
+// count as a big-endian short, then the reason in UTF-16BE.
+func writeLegacyKick(w io.Writer, reason string) error {
+	units := utf16.Encode([]rune(reason))
+	buf := make([]byte, 3+2*len(units))
+	buf[0] = 0xFF
+	buf[1] = byte(len(units) >> 8)
+	buf[2] = byte(len(units))
+	for i, unit := range units {
+		buf[3+2*i] = byte(unit >> 8)
+		buf[4+2*i] = byte(unit)
+	}
+	_, err := w.Write(buf)
+	return err
+}
+
 // login runs the login state once the protocol version is known.
 func (c *serverConn) login() error {
 	// login start
 
-	pkt, err := readPacket(c.reader)
+	pkt, err := c.readLoginPacket()
 	if err != nil {
 		return fmt.Errorf("read login start packet: %w", err)
 	}
@@ -200,16 +404,23 @@ func (c *serverConn) login() error {
 	}
 
 	var (
-		username String
+		username playerName
 		uuid     UUID
 	)
 
 	err = pkt.readFields(&username, &uuid)
 	if err != nil {
+		// A name longer than sixteen characters fails vanilla's readUtf(16)
+		// while the packet is decoded, so it never reaches the username check
+		// and the client sees a decoder error. The text is fixed, so the mask
+		// sends the same bytes; anything else is not a shape vanilla produces.
+		if errors.Is(err, errPlayerNameTooLong) {
+			return c.rejectLogin(genericReason(exceptionNameTooLong))
+		}
 		return fmt.Errorf("read login start packet: %w", err)
 	}
 	if !validPlayerName(string(username)) {
-		return fmt.Errorf("invalid player name: %q", string(username))
+		return c.rejectLogin(genericReason(exceptionInvalidUsername))
 	}
 	profile, found := findProfile(c.profiles, string(username), uuid)
 
@@ -241,11 +452,17 @@ func (c *serverConn) login() error {
 		decryptedVerifyToken []byte
 	)
 
-	pkt, err = readPacket(c.reader)
+	pkt, err = c.readLoginPacket()
 	if err != nil {
 		return fmt.Errorf("read encrypt response: %w", err)
 	}
 
+	// A second Login Start is what vanilla's login listener answers with
+	// java.lang.IllegalStateException: Unexpected hello packet: the state is no
+	// longer HELLO, so Validate.validState fires before the packet is looked at.
+	if pkt.packetID == c.protocol.login.serverboundLoginStart {
+		return c.rejectLogin(genericReason(exceptionUnexpectedHello))
+	}
 	if pkt.packetID != c.protocol.login.serverboundKey {
 		return fmt.Errorf("bad encrypt response packet id")
 	}
@@ -268,7 +485,10 @@ func (c *serverConn) login() error {
 	// on. See decryptSharedSecret.
 	decryptedVerifyToken, verifyTokenOK := decryptVerifyToken(c.rsaPrivateKey, encryptedVerifyToken)
 	if !verifyTokenOK || !challengesEqual(verifyToken, decryptedVerifyToken) {
-		return fmt.Errorf("verify token mismatch")
+		// Vanilla reports this through Connection.exceptionCaught, whose
+		// message is fixed, so the mask sends the same bytes instead of
+		// closing silently.
+		return c.rejectLogin(genericReason(exceptionProtocolError))
 	}
 
 	sharedSecret, blockCipher, sharedSecretOK := c.decryptSharedSecret(encryptedSharedSecret)
@@ -293,32 +513,32 @@ func (c *serverConn) login() error {
 		// unknown player to the client rather than the API outage a second
 		// session server round trip would guess at.
 		if len(decryptedVerifyToken) != len(verifyToken) {
-			return fmt.Errorf("verify token mismatch")
+			return c.rejectLogin(genericReason(exceptionProtocolError))
 		}
 
 		serverID := minecraftServerID(string(serverId), sharedSecret, c.rsaPublicKey)
 		profile, err = c.verifyYggdrasilLogin(string(username), uuid, serverID)
 		if err != nil {
-			reason = `{"translate":"multiplayer.disconnect.unverified_username"}`
-			if !errors.Is(err, errYggdrasilNotJoined) {
-				reason = `{"translate":"multiplayer.disconnect.authservers_down"}`
-			}
+			reason = yggdrasilRejectReason(err)
 		}
 	} else {
 		// verify password
 		receivedPassword := decryptedVerifyToken[len(verifyToken):]
 
 		if subtle.ConstantTimeCompare(receivedPassword, []byte(c.password)) != 1 {
-			// A wrong password is reported as an outage, the answer vanilla
-			// gives when the session check that would have authorised the
-			// player fails. Only a peer that already sent the right password can
-			// reach the profile check below, so the whitelist answer is never
-			// visible to a guesser.
-			reason = `{"translate":"multiplayer.disconnect.authservers_down"}`
+			// Legacy mode has no vanilla equivalent, so the closest exit is
+			// vanilla's "this server could not verify you"
+			// (unverified_username). authservers_down would claim an outage that
+			// does not exist. Only a peer that already sent the right password
+			// can reach the profile check below, so the whitelist answer is
+			// never visible to a guesser.
+			reason = disconnectUnverifiedUsername
 		} else if !found {
 			// The password is shared, the profile list is not: only a holder of
-			// the password can ever see this answer.
-			reason = `{"text":"You are not white-listed on this server!"}`
+			// the password can ever see this answer. Vanilla's whitelist
+			// rejection is a translatable component like every other reason,
+			// which is what this is now.
+			reason = disconnectNotWhitelisted
 		}
 	}
 
@@ -339,15 +559,114 @@ func (c *serverConn) login() error {
 	}
 
 	var loginAcknowledgedLength int
-	pkt, loginAcknowledgedLength, err = readPacketWithLength(c.reader)
+	pkt, loginAcknowledgedLength, err = c.readLoginPacketWithLength()
 	if err != nil {
 		return fmt.Errorf("read login acknowledged: %w", err)
+	}
+	if pkt.packetID == c.protocol.login.serverboundLoginStart {
+		return c.rejectLogin(genericReason(exceptionUnexpectedHello))
+	}
+	if pkt.packetID == c.protocol.login.serverboundKey {
+		return c.rejectLogin(genericReason(exceptionUnexpectedKey))
 	}
 	if err = validateLoginAcknowledgedPacket(pkt, c.protocol.login.serverboundLoginAcknowledged); err != nil {
 		return err
 	}
 
+	// Vanilla's 30 s applies to the login, not to the configuration that
+	// follows, and the startup padding is validated against the longer budget,
+	// so the window is restored before the padding starts.
+	if err = c.deadlines.extendHandshake(handshakeTimeout); err != nil {
+		return fmt.Errorf("set deadline: %w", err)
+	}
+
 	return c.startProxy(loginAcknowledgedLength)
+}
+
+// readLoginPacket reads one login packet and answers the login window the way
+// vanilla does. A read that runs out of the 30 s budget is not a silent close:
+// vanilla's ServerLoginPacketListenerImpl sends multiplayer.disconnect.slow_login
+// and then closes, so a probe that stops answering still sees a Login Disconnect.
+func (c *serverConn) readLoginPacket() (*mcPacket, error) {
+	pkt, err := readPacket(c.reader)
+	c.noteLoginPacket(pkt, err)
+	return pkt, err
+}
+
+func (c *serverConn) readLoginPacketWithLength() (*mcPacket, int, error) {
+	pkt, length, err := readPacketWithLength(c.reader)
+	c.noteLoginPacket(pkt, err)
+	return pkt, length, err
+}
+
+func (c *serverConn) noteLoginPacket(pkt *mcPacket, err error) {
+	if err == nil {
+		c.loginHeard = true
+		return
+	}
+	if !isTimeoutError(err) || !c.loginHeard {
+		// Vanilla's login listener ticks from the intention and sends
+		// slow_login at 600 ticks, but a connection that never sent Login
+		// Start is closed by the 30 s read timeout instead, without a packet.
+		// Observed: hello-then-silence gets slow_login, handshake-then-silence
+		// does not.
+		return
+	}
+	// The deadline that just fired is the login window itself, so the answer
+	// gets a short window of its own; the connection is closed right after.
+	_ = c.deadlines.beginClosingWriteWindow(loginTimeoutWriteWindow)
+	_ = writeDisconnectPacket(c.writer, c.protocol.login.clientboundLoginDisconnect, disconnectSlowLogin)
+}
+
+// rejectLogin writes a Login Disconnect and returns the error that closes the
+// connection. The reason goes through the current writer, so a fault before the
+// cipher is installed is plaintext, exactly like vanilla's.
+func (c *serverConn) rejectLogin(reason string) error {
+	if err := writeDisconnectPacket(c.writer, c.protocol.login.clientboundLoginDisconnect, reason); err != nil {
+		return fmt.Errorf("write login disconnect: %w", err)
+	}
+	return fmt.Errorf("login rejected: %s", reason)
+}
+
+func isTimeoutError(err error) bool {
+	var netErr net.Error
+	return err != nil && errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// playerName is vanilla's Login Start name, read with readUtf(16). Utf8String
+// fails the packet decode when the field is longer than sixteen characters (or
+// more than forty-eight encoded bytes), before the username rule ever runs, and
+// that failure reaches the client as a decoder error rather than an invalid
+// username. The two are distinguished here so each gets the Login Disconnect
+// reason vanilla sends for it.
+type playerName string
+
+var errPlayerNameTooLong = errors.New("player name longer than sixteen characters")
+
+// maxPlayerNameEncodedLength is byteBufUtil.utf8MaxBytes(16): three bytes per
+// character, the most a sixteen-character UTF-8 name can take.
+const maxPlayerNameEncodedLength = 3 * maxPlayerNameLength
+
+func (v *playerName) readFrom(r io.Reader) error {
+	var length Varint
+	if err := length.readFrom(r); err != nil {
+		return fmt.Errorf("read player name: %w", err)
+	}
+	if length < 0 || length > maxPlayerNameEncodedLength {
+		return errPlayerNameTooLong
+	}
+	buf := make([]byte, length)
+	if _, err := io.ReadFull(r, buf); err != nil {
+		return fmt.Errorf("read player name: %w", err)
+	}
+	name := string(buf)
+	// Utf8String counts Java chars (UTF-16 code units), so sixteen astral
+	// characters are already longer than a name may be.
+	if len(utf16.Encode([]rune(name))) > maxPlayerNameLength {
+		return errPlayerNameTooLong
+	}
+	*v = playerName(name)
+	return nil
 }
 
 // startProxy runs the startup padding and hands the connection to the tick
@@ -391,12 +710,14 @@ func validPlayerName(name string) bool {
 	return true
 }
 
-// statusResponse is the status JSON a vanilla server of this version builds:
-// a collapsed literal description, the player counts with an empty sample, and
-// the version the server speaks.
+// statusResponse is the status JSON a vanilla server of this version builds: a
+// collapsed literal description, the player counts, and the version the server
+// speaks. Vanilla writes "sample" only when the list is not empty, so a server
+// with nobody online sends no sample key at all; the mask has no player list,
+// and an empty array here would be a tell.
 func statusResponse(version protocolVersion) string {
 	return fmt.Sprintf(
-		`{"description":"A Minecraft Server","players":{"max":20,"online":0,"sample":[]},"version":{"name":%q,"protocol":%d},"enforcesSecureChat":true}`,
+		`{"description":"A Minecraft Server","players":{"max":20,"online":0},"version":{"name":%q,"protocol":%d},"enforcesSecureChat":true}`,
 		version.name,
 		version.number,
 	)
@@ -418,10 +739,10 @@ func (c *serverConn) verifyYggdrasilLogin(username string, uuid UUID, serverID s
 				return loginProfile{}, err
 			}
 			if profileUUID != uuid {
-				return loginProfile{}, fmt.Errorf("yggdrasil profile UUID mismatch")
+				return loginProfile{}, fmt.Errorf("%w: uuid", errYggdrasilProfileMismatch)
 			}
 			if account.Name != username {
-				return loginProfile{}, fmt.Errorf("yggdrasil profile name mismatch")
+				return loginProfile{}, fmt.Errorf("%w: name", errYggdrasilProfileMismatch)
 			}
 			return loginProfile{
 				Username:   account.Name,
@@ -444,6 +765,19 @@ func (c *serverConn) verifyYggdrasilLogin(username string, uuid UUID, serverID s
 			}
 		}
 	}
+}
+
+// yggdrasilRejectReason maps a verification failure to the reason vanilla sends.
+// Vanilla answers a session the session server does not know with
+// unverified_username and only a real outage with authservers_down; the mask
+// keeps that split, and treats an API that answered with somebody other than
+// the logging-in client as a verification failure rather than an outage the
+// player can wait out.
+func yggdrasilRejectReason(err error) string {
+	if errors.Is(err, errYggdrasilNotJoined) || errors.Is(err, errYggdrasilProfileMismatch) {
+		return disconnectUnverifiedUsername
+	}
+	return disconnectAuthServersDown
 }
 
 func validateLoginAcknowledgedPacket(pkt *mcPacket, packetID int) error {
@@ -515,7 +849,7 @@ func (c *serverConn) SetWriteDeadline(t time.Time) error {
 	return c.deadlines.setWriteDeadline(t)
 }
 
-func wrapConnServer(c net.Conn, profiles []loginProfile, password string, rsaPrivateKeyDER []byte, rsaPublicKey []byte, paddingSchedule []paddingTurn, yggdrasil *yggdrasilVerifier, dataChannel, paddingChannel string) (*serverConn, error) {
+func wrapConnServer(c net.Conn, protocol protocolVersion, profiles []loginProfile, password string, rsaPrivateKeyDER []byte, rsaPublicKey []byte, paddingSchedule []paddingTurn, yggdrasil *yggdrasilVerifier, dataChannel, paddingChannel string) (*serverConn, error) {
 	if len(profiles) == 0 && yggdrasil == nil {
 		return nil, fmt.Errorf("empty profiles")
 	}
@@ -535,6 +869,7 @@ func wrapConnServer(c net.Conn, profiles []loginProfile, password string, rsaPri
 		writer:          c,
 		c:               c,
 		state:           serverStateHandshake,
+		protocol:        protocol,
 		profiles:        profiles,
 		password:        password,
 		rsaPrivateKey:   rsaPrivateKey,
