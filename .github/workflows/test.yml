@@ -72,6 +72,9 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
+          cache-dependency-path: |
+            go.mod
+            .github/workflows/test.yml
       - name: Restore Geodat Cache
         uses: actions/cache/restore@v6
         with:
