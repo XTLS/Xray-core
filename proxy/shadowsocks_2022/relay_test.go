@@ -130,30 +130,20 @@ func TestRelayUDPSessionStabilityAndDispatch(t *testing.T) {
 	var mu sync.Mutex
 
 	disp := &dummyDispatcher{
-		onDispatch: func(ctx context.Context, d net.Destination) (*transport.Link, error) {
+		onDispatch: func(_ context.Context, _ net.Destination, link *transport.Link) error {
 			dispatchCount.Add(1)
-			linkR, linkW := gonet.Pipe()
-			t.Cleanup(func() {
-				linkW.Close()
-				linkR.Close()
-			})
-			link := &transport.Link{
-				Reader: buf.NewReader(linkR),
-				Writer: &customWriter{
-					write: func(mb buf.MultiBuffer) error {
-						mu.Lock()
-						defer mu.Unlock()
-						for _, b := range mb {
-							cpy := make([]byte, b.Len())
-							copy(cpy, b.Bytes())
-							receivedPackets = append(receivedPackets, cpy)
-							b.Release()
-						}
-						return nil
-					},
+			t.Cleanup(func() { common.Interrupt(link.Reader) })
+			return buf.Copy(link.Reader, &customWriter{
+				write: func(mb buf.MultiBuffer) error {
+					defer buf.ReleaseMulti(mb)
+					mu.Lock()
+					defer mu.Unlock()
+					for _, b := range mb {
+						receivedPackets = append(receivedPackets, append([]byte(nil), b.Bytes()...))
+					}
+					return nil
 				},
-			}
-			return link, nil
+			})
 		},
 	}
 
@@ -183,7 +173,7 @@ func TestRelayUDPSessionStabilityAndDispatch(t *testing.T) {
 	}
 	time.Sleep(50 * time.Millisecond)
 
-	// Check dispatch count: For the SAME UDP session, Dispatch MUST be called exactly ONCE!
+	// Check dispatch count: For the same UDP session, DispatchLink must be called exactly once.
 	if count := dispatchCount.Load(); count != 1 {
 		t.Fatalf("CRITICAL BUG CONFIRMED: expected dispatchCount = 1 for same session, got %d (sessionID was corrupted by Encrypt!)", count)
 	}
@@ -228,25 +218,16 @@ func (w *customWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	return w.write(mb)
 }
 
-func (w *customWriter) Close() error {
-	return nil
-}
-
-func (w *customWriter) Interrupt() {}
-
 type dummyDispatcher struct {
-	onDispatch func(ctx context.Context, dest net.Destination) (*transport.Link, error)
-}
-
-func (d *dummyDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
-	if d.onDispatch != nil {
-		return d.onDispatch(ctx, dest)
-	}
-	return nil, errors.New("not handled")
+	onDispatch func(context.Context, net.Destination, *transport.Link) error
 }
 
 func (d *dummyDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error {
-	return nil
+	if d.onDispatch == nil {
+		return errors.New("not handled")
+	}
+	defer common.Close(link.Writer)
+	return d.onDispatch(ctx, dest, link)
 }
 
 func (d *dummyDispatcher) Start() error      { return nil }
@@ -310,22 +291,8 @@ func TestRelayTCPHandshakeForwarding(t *testing.T) {
 			defer downstreamW.Close()
 
 			disp := &dummyDispatcher{
-				onDispatch: func(ctx context.Context, dest net.Destination) (*transport.Link, error) {
-					inLink := &transport.Link{
-						Reader: buf.NewReader(downstreamR),
-						Writer: &customWriter{
-							write: func(mb buf.MultiBuffer) error {
-								defer buf.ReleaseMulti(mb)
-								for _, b := range mb {
-									if _, err := downstreamW.Write(b.Bytes()); err != nil {
-										return err
-									}
-								}
-								return nil
-							},
-						},
-					}
-					return inLink, nil
+				onDispatch: func(_ context.Context, _ net.Destination, link *transport.Link) error {
+					return buf.Copy(link.Reader, buf.NewWriter(downstreamW))
 				},
 			}
 

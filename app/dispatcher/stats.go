@@ -23,3 +23,9 @@ func (w *SizeStatWriter) Close() error {
 func (w *SizeStatWriter) Interrupt() {
 	common.Interrupt(w.Writer)
 }
+
+func (w *SizeStatWriter) MuxReplyDestination() (buf.Writer, func(buf.Writer) buf.Writer) {
+	return buf.RebindMuxReply(w.Writer, func(writer buf.Writer) buf.Writer {
+		return &SizeStatWriter{Writer: writer, Counter: w.Counter}
+	})
+}
