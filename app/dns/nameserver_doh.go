@@ -26,6 +26,9 @@ import (
 	"golang.org/x/net/http2"
 )
 
+// dialDeadlineKey carries the deadline of the query that makes the HTTP client dial.
+type dialDeadlineKey struct{}
+
 // DoHNameServer implemented DNS over HTTPS (RFC8484) Wire Format,
 // which is compatible with traditional dns over udp(RFC1035),
 // thus most of the DOH implementation is copied from udpns.go
@@ -53,12 +56,26 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 		Transport: &http2.Transport{
 			IdleConnTimeout: net.ConnIdleTimeout,
 			ReadIdleTimeout: net.ChromeH2KeepAlivePeriod,
-			DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
+			DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (_ net.Conn, err error) {
+				// net/http dials with a context detached from the query (Go 1.23+; x/net/http2 hands
+				// dialing to net/http since Go 1.27), and later queries wait for the same dial.
+				// Without a bound, a dial stuck on a dead path fails every query until the outbound's
+				// idle timeout, even after the path recovers. End it with the query that started it.
+				if d, ok := ctx.Value(dialDeadlineKey{}).(time.Time); ok {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithDeadline(ctx, d)
+					defer cancel()
+				}
 				dest, err := net.ParseDestination(network + ":" + addr)
 				if err != nil {
 					return nil, err
 				}
 				var conn net.Conn
+				defer func() {
+					if err != nil && conn != nil {
+						conn.Close()
+					}
+				}()
 				if dispatcher != nil {
 					dnsCtx := toDnsContext(ctx, s.dohURL)
 					if h2c {
@@ -66,11 +83,6 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 						dnsCtx = session.ContextWithMitmServerName(dnsCtx, url.Hostname())
 					}
 					link, err := dispatcher.Dispatch(dnsCtx, dest)
-					select {
-					case <-ctx.Done():
-						return nil, ctx.Err()
-					default:
-					}
 					if err != nil {
 						return nil, err
 					}
@@ -86,6 +98,9 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 						cnc.ConnectionOutputMulti(link.Reader),
 						cnc.ConnectionOnClose(cc),
 					)
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
 				} else {
 					log.Record(&log.AccessMessage{
 						From:   "DNS",
@@ -237,6 +252,9 @@ func (s *DoHNameServer) dohHTTPSContext(ctx context.Context, b []byte) ([]byte, 
 
 	hc := s.httpClient
 
+	if d, ok := ctx.Deadline(); ok {
+		ctx = context.WithValue(ctx, dialDeadlineKey{}, d)
+	}
 	resp, err := hc.Do(req.WithContext(ctx))
 	if err != nil {
 		return nil, err
