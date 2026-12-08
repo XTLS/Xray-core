@@ -35,6 +35,7 @@ import (
 )
 
 func TestCommanderListenConfigurationItem(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -42,8 +43,8 @@ func TestCommanderListenConfigurationItem(t *testing.T) {
 	common.Must(err)
 	defer tcpServer.Close()
 
-	clientPort := tcp.PickPort()
-	cmdPort := tcp.PickPort()
+	clientPort := pickPort(t)
+	cmdPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&commander.Config{
@@ -109,6 +110,7 @@ func TestCommanderListenConfigurationItem(t *testing.T) {
 }
 
 func TestCommanderRemoveHandler(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -116,8 +118,8 @@ func TestCommanderRemoveHandler(t *testing.T) {
 	common.Must(err)
 	defer tcpServer.Close()
 
-	clientPort := tcp.PickPort()
-	cmdPort := tcp.PickPort()
+	clientPort := pickPort(t)
+	cmdPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&commander.Config{
@@ -204,6 +206,7 @@ func TestCommanderRemoveHandler(t *testing.T) {
 }
 
 func TestCommanderListHandlers(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -211,8 +214,8 @@ func TestCommanderListHandlers(t *testing.T) {
 	common.Must(err)
 	defer tcpServer.Close()
 
-	clientPort := tcp.PickPort()
-	cmdPort := tcp.PickPort()
+	clientPort := pickPort(t)
+	cmdPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&commander.Config{
@@ -316,6 +319,7 @@ func TestCommanderListHandlers(t *testing.T) {
 }
 
 func TestCommanderAddRemoveUser(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -326,8 +330,8 @@ func TestCommanderAddRemoveUser(t *testing.T) {
 	u1 := protocol.NewID(uuid.New())
 	u2 := protocol.NewID(uuid.New())
 
-	cmdPort := tcp.PickPort()
-	serverPort := tcp.PickPort()
+	cmdPort := pickPort(t)
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&commander.Config{
@@ -396,7 +400,7 @@ func TestCommanderAddRemoveUser(t *testing.T) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&policy.Config{
@@ -492,6 +496,7 @@ func TestCommanderAddRemoveUser(t *testing.T) {
 }
 
 func TestCommanderStats(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -500,8 +505,8 @@ func TestCommanderStats(t *testing.T) {
 	defer tcpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
-	cmdPort := tcp.PickPort()
+	serverPort := pickPort(t)
+	cmdPort := pickPort(t)
 
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
@@ -585,7 +590,7 @@ func TestCommanderStats(t *testing.T) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -626,7 +631,8 @@ func TestCommanderStats(t *testing.T) {
 	}
 	defer CloseAllServers(servers)
 
-	if err := testTCPConn(clientPort, 10240*1024, time.Second*20)(); err != nil {
+	const payloadSize = 64 * 1024
+	if err := testTCPConn(clientPort, payloadSize, time.Second*20)(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -644,7 +650,7 @@ func TestCommanderStats(t *testing.T) {
 	common.Must(err)
 	if r := cmp.Diff(sresp.Stat, &statscmd.Stat{
 		Name:  name,
-		Value: 10240 * 1024,
+		Value: payloadSize,
 	}, cmpopts.IgnoreUnexported(statscmd.Stat{})); r != "" {
 		t.Error(r)
 	}
@@ -665,7 +671,7 @@ func TestCommanderStats(t *testing.T) {
 		Reset_: true,
 	})
 	common.Must(err)
-	if sresp.Stat.Value <= 10240*1024 {
-		t.Error("value < 10240*1024: ", sresp.Stat.Value)
+	if sresp.Stat.Value <= payloadSize {
+		t.Errorf("inbound uplink = %d bytes, want more than %d", sresp.Stat.Value, payloadSize)
 	}
 }

@@ -10,11 +10,8 @@ import (
 	"github.com/xtls/xray-core/common/uuid"
 )
 
-func BuildXray() error {
+func buildXray() error {
 	genTestBinaryPath()
-	if _, err := os.Stat(testBinaryPath); err == nil {
-		return nil
-	}
 
 	cmd := exec.Command("go", "test", "-tags", "coverage coveragemain", "-coverpkg", "github.com/xtls/xray-core/...", "-c", "-o", testBinaryPath, GetSourcePath())
 	return cmd.Run()

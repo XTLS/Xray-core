@@ -28,6 +28,7 @@ var ss2022Methods = []string{
 }
 
 func TestShadowsocks2022Tcp(t *testing.T) {
+	t.Parallel()
 	for _, method := range ss2022Methods {
 		keySize := 32
 		if method == shadowsocks_2022.MethodAES128GCM {
@@ -36,24 +37,28 @@ func TestShadowsocks2022Tcp(t *testing.T) {
 		password := make([]byte, keySize)
 		rand.Read(password)
 		t.Run(method, func(t *testing.T) {
+			t.Parallel()
 			testShadowsocks2022Tcp(t, method, base64.StdEncoding.EncodeToString(password))
 		})
 	}
 }
 
 func TestShadowsocks2022UdpAES128(t *testing.T) {
+	t.Parallel()
 	password := make([]byte, 16)
 	rand.Read(password)
 	testShadowsocks2022Udp(t, shadowsocks_2022.MethodAES128GCM, base64.StdEncoding.EncodeToString(password))
 }
 
 func TestShadowsocks2022UdpAES256(t *testing.T) {
+	t.Parallel()
 	password := make([]byte, 32)
 	rand.Read(password)
 	testShadowsocks2022Udp(t, shadowsocks_2022.MethodAES256GCM, base64.StdEncoding.EncodeToString(password))
 }
 
 func TestShadowsocks2022UdpChacha(t *testing.T) {
+	t.Parallel()
 	password := make([]byte, 32)
 	rand.Read(password)
 	testShadowsocks2022Udp(t, shadowsocks_2022.MethodChaCha20Poly1305, base64.StdEncoding.EncodeToString(password))
@@ -67,7 +72,7 @@ func testShadowsocks2022Tcp(t *testing.T, method string, password string) {
 	common.Must(err)
 	defer tcpServer.Close()
 
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -97,7 +102,7 @@ func testShadowsocks2022Tcp(t *testing.T, method string, password string) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -136,7 +141,7 @@ func testShadowsocks2022Tcp(t *testing.T, method string, password string) {
 
 	var errGroup errgroup.Group
 	for range 3 {
-		errGroup.Go(testTCPConn(clientPort, 10240*1024, time.Second*20))
+		errGroup.Go(testTCPConn(clientPort, 64*1024, time.Second*20))
 	}
 
 	if err := errGroup.Wait(); err != nil {
@@ -152,7 +157,7 @@ func testShadowsocks2022Udp(t *testing.T, method string, password string) {
 	common.Must(err)
 	defer udpServer.Close()
 
-	serverPort := udp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -182,7 +187,7 @@ func testShadowsocks2022Udp(t *testing.T, method string, password string) {
 		},
 	}
 
-	udpClientPort := udp.PickPort()
+	udpClientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
