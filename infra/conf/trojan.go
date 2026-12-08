@@ -20,10 +20,10 @@ import (
 // TrojanClientConfig is configuration of trojan servers
 type TrojanClientConfig struct {
 	Address  Address `json:"address"`
-	Port     uint16   `json:"port"`
-	Level    byte     `json:"level"`
-	Email    string   `json:"email"`
-	Password string   `json:"password"`
+	Port     uint16  `json:"port"`
+	Level    byte    `json:"level"`
+	Email    string  `json:"email"`
+	Password string  `json:"password"`
 
 	LegacyServers json.RawMessage `json:"servers"` // removed legacy nested format
 }
