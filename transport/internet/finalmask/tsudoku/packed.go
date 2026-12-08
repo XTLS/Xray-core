@@ -1,4 +1,4 @@
-package sudoku
+package tsudoku
 
 import (
 	"errors"
@@ -26,7 +26,7 @@ import (
 // epochSymbols is the number of symbols, padding included, per epoch.
 const epochSymbols = 1 << 14
 
-const packedLabel = "sudoku packed"
+const packedLabel = "tsudoku packed"
 
 // templateCells lists the 32 universal 5-cell templates in lexicographic order:
 // every 5-cell set, in increasing cells, whose projection tells all 288
@@ -221,7 +221,7 @@ func (e *packedEncoder) append(dst, p []byte, tail int) []byte {
 const chunk = 256
 
 // errGroup reports bytes that are not a group of the layout.
-var errGroup = errors.New("sudoku: malformed group")
+var errGroup = errors.New("tsudoku: malformed group")
 
 // packedDecoder decodes one direction. It is not safe for concurrent use.
 type packedDecoder struct {

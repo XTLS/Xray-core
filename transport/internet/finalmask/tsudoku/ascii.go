@@ -1,4 +1,4 @@
-package sudoku
+package tsudoku
 
 import (
 	"errors"
@@ -17,7 +17,7 @@ import (
 // hint v<<5|p and the padding 0x10..0x17 and 0x80..0x87. Both ends know the
 // layout from their configuration, so the stream need not announce it.
 
-var errASCII = errors.New("sudoku: malformed ASCII stream")
+var errASCII = errors.New("tsudoku: malformed ASCII stream")
 
 // hintSet holds the bytes of a layout. A hint is indexed by cell<<2|v.
 type hintSet struct {

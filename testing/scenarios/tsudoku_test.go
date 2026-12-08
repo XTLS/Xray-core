@@ -22,7 +22,7 @@ import (
 	"github.com/xtls/xray-core/testing/servers/udp"
 )
 
-// The sudoku finalmask over every protocol: each case runs a server and a
+// The tsudoku finalmask over every protocol: each case runs a server and a
 // client in process, built from JSON so that the mask takes its key from the
 // protocol as a real configuration does, and passes TCP (and, where the
 // protocol carries it, UDP) traffic through both.
@@ -248,36 +248,36 @@ func startMaskCase(t *testing.T, c maskCase, serverMask, clientMask string) (cli
 	return clientTCP, clientUDP
 }
 
-func TestSudokuFinalmaskProtocols(t *testing.T) {
-	masks := [...]string{`{"type":"sudoku"}`, `{"type":"sudoku","settings":{"lowEntropy":true,"paddingRate":0.3}}`}
+func TestTsudokuFinalmaskProtocols(t *testing.T) {
+	masks := [...]string{`{"type":"tsudoku"}`, `{"type":"tsudoku","settings":{"lowEntropy":true,"paddingRate":0.3}}`}
 	for i, c := range maskCases(t) {
 		t.Run(c.name, func(t *testing.T) { runMaskCase(t, c, masks[i%2]) })
 	}
 }
 
-// TestSudokuFinalmaskKeys checks that a protocol with several users and no
+// TestTsudokuFinalmaskKeys checks that a protocol with several users and no
 // key of the whole server, or with no key at all, is refused.
-func TestSudokuFinalmaskKeys(t *testing.T) {
-	const mask = `"streamSettings":{"finalmask":{"tcp":[{"type":"sudoku"}]}}`
+func TestTsudokuFinalmaskKeys(t *testing.T) {
+	const mask = `"streamSettings":{"finalmask":{"tcp":[{"type":"tsudoku"}]}}`
 	for name, config := range map[string]string{
 		"several users": `{"inbounds":[{"port":1,"protocol":"vless","settings":{"decryption":"none","clients":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811"},{"id":"00000000-0000-0000-0000-000000000001"}]},` + mask + `}]}`,
 		"no key":        `{"inbounds":[{"port":1,"protocol":"socks","settings":{"auth":"noauth"},` + mask + `}]}`,
 	} {
-		if _, err := serial.LoadJSONConfig(strings.NewReader(config)); err == nil || !strings.Contains(err.Error(), "finalmask sudoku") {
+		if _, err := serial.LoadJSONConfig(strings.NewReader(config)); err == nil || !strings.Contains(err.Error(), "finalmask tsudoku") {
 			t.Errorf("%s: want a key error, got %v", name, err)
 		}
 	}
 }
 
-// TestSudokuFinalmaskMismatch checks, over a stream and over datagrams, that
+// TestTsudokuFinalmaskMismatch checks, over a stream and over datagrams, that
 // ends disagreeing on the layout pass no traffic: the mask is on the path.
-func TestSudokuFinalmaskMismatch(t *testing.T) {
+func TestTsudokuFinalmaskMismatch(t *testing.T) {
 	for _, c := range maskCases(t) {
 		if c.name != "vless" && c.name != "hysteria" {
 			continue
 		}
 		t.Run(c.name, func(t *testing.T) {
-			clientTCP, _ := startMaskCase(t, c, `{"type":"sudoku","settings":{"lowEntropy":true}}`, `{"type":"sudoku"}`)
+			clientTCP, _ := startMaskCase(t, c, `{"type":"tsudoku","settings":{"lowEntropy":true}}`, `{"type":"tsudoku"}`)
 			if err := testTCPConn(clientTCP, 1024, time.Second)(); err == nil {
 				t.Fatal("traffic passed between mismatched masks")
 			}

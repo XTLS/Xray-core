@@ -32,7 +32,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet/finalmask/proxyprotocol"
 	"github.com/xtls/xray-core/transport/internet/finalmask/realm"
 	"github.com/xtls/xray-core/transport/internet/finalmask/salamander"
-	"github.com/xtls/xray-core/transport/internet/finalmask/sudoku"
+	"github.com/xtls/xray-core/transport/internet/finalmask/tsudoku"
 	"github.com/xtls/xray-core/transport/internet/finalmask/udphop"
 	"github.com/xtls/xray-core/transport/internet/finalmask/xdns"
 	"github.com/xtls/xray-core/transport/internet/finalmask/xicmp"
@@ -84,7 +84,7 @@ var (
 		"header-custom":  func() interface{} { return new(HeaderCustomTCP) },
 		"proxy-protocol": func() interface{} { return new(ProxyProtocol) },
 		"fragment":       func() interface{} { return new(FragmentMask) },
-		"sudoku":         func() interface{} { return new(Sudoku) },
+		"tsudoku":        func() interface{} { return new(Tsudoku) },
 		"xmc":            func() interface{} { return new(XMC) },
 	}, "type", "settings")
 
@@ -94,7 +94,7 @@ var (
 		"mkcp-legacy":   func() interface{} { return new(MkcpLegacy) },
 		"noise":         func() interface{} { return new(NoiseMask) },
 		"salamander":    func() interface{} { return new(Salamander) },
-		"sudoku":        func() interface{} { return new(Sudoku) },
+		"tsudoku":       func() interface{} { return new(Tsudoku) },
 		"xdns":          func() interface{} { return new(XDNS) },
 		"xicmp":         func() interface{} { return new(Xicmp) },
 		"realm":         func() interface{} { return new(Realm) },
@@ -1447,16 +1447,16 @@ type FinalMask struct {
 	QuicParams *QuicParamsConfig `json:"quicParams"`
 }
 
-// Sudoku is the finalmask settings of sudoku. Its key is not set here: it is
-// taken from the protocol of the inbound or outbound, see bindSudokuKey.
-type Sudoku struct {
+// Tsudoku is the finalmask settings of tsudoku. Its key is not set here: it is
+// taken from the protocol of the inbound or outbound, see bindTsudokuKey.
+type Tsudoku struct {
 	PaddingRate float64 `json:"paddingRate"`
 	LowEntropy  bool    `json:"lowEntropy"`
 }
 
-func (c *Sudoku) Build() (proto.Message, error) {
+func (c *Tsudoku) Build() (proto.Message, error) {
 	if c.PaddingRate < 0 || c.PaddingRate > 1 {
-		return nil, errors.New(`sudoku: "paddingRate" must be between 0 and 1`)
+		return nil, errors.New(`tsudoku: "paddingRate" must be between 0 and 1`)
 	}
-	return &sudoku.Config{PaddingRate: c.PaddingRate, LowEntropy: c.LowEntropy}, nil
+	return &tsudoku.Config{PaddingRate: c.PaddingRate, LowEntropy: c.LowEntropy}, nil
 }

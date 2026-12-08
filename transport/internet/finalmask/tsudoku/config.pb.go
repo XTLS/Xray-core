@@ -2,9 +2,9 @@
 // versions:
 // 	protoc-gen-go v1.36.12
 // 	protoc        (unknown)
-// source: transport/internet/finalmask/sudoku/config.proto
+// source: transport/internet/finalmask/tsudoku/config.proto
 
-package sudoku
+package tsudoku
 
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
@@ -35,7 +35,7 @@ type Config struct {
 
 func (x *Config) Reset() {
 	*x = Config{}
-	mi := &file_transport_internet_finalmask_sudoku_config_proto_msgTypes[0]
+	mi := &file_transport_internet_finalmask_tsudoku_config_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -47,7 +47,7 @@ func (x *Config) String() string {
 func (*Config) ProtoMessage() {}
 
 func (x *Config) ProtoReflect() protoreflect.Message {
-	mi := &file_transport_internet_finalmask_sudoku_config_proto_msgTypes[0]
+	mi := &file_transport_internet_finalmask_tsudoku_config_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -60,7 +60,7 @@ func (x *Config) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Config.ProtoReflect.Descriptor instead.
 func (*Config) Descriptor() ([]byte, []int) {
-	return file_transport_internet_finalmask_sudoku_config_proto_rawDescGZIP(), []int{0}
+	return file_transport_internet_finalmask_tsudoku_config_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *Config) GetPaddingRate() float64 {
@@ -84,35 +84,35 @@ func (x *Config) GetKey() []byte {
 	return nil
 }
 
-var File_transport_internet_finalmask_sudoku_config_proto protoreflect.FileDescriptor
+var File_transport_internet_finalmask_tsudoku_config_proto protoreflect.FileDescriptor
 
-const file_transport_internet_finalmask_sudoku_config_proto_rawDesc = "" +
+const file_transport_internet_finalmask_tsudoku_config_proto_rawDesc = "" +
 	"\n" +
-	"0transport/internet/finalmask/sudoku/config.proto\x12(xray.transport.internet.finalmask.sudoku\"^\n" +
+	"1transport/internet/finalmask/tsudoku/config.proto\x12)xray.transport.internet.finalmask.tsudoku\"^\n" +
 	"\x06Config\x12!\n" +
 	"\fpadding_rate\x18\x01 \x01(\x01R\vpaddingRate\x12\x1f\n" +
 	"\vlow_entropy\x18\x02 \x01(\bR\n" +
 	"lowEntropy\x12\x10\n" +
-	"\x03key\x18\x03 \x01(\fR\x03keyB\x9a\x01\n" +
-	",com.xray.transport.internet.finalmask.sudokuP\x01Z=github.com/xtls/Xray-core/transport/internet/finalmask/sudoku\xaa\x02(Xray.Transport.Internet.Finalmask.Sudokub\x06proto3"
+	"\x03key\x18\x03 \x01(\fR\x03keyB\x9d\x01\n" +
+	"-com.xray.transport.internet.finalmask.tsudokuP\x01Z>github.com/xtls/Xray-core/transport/internet/finalmask/tsudoku\xaa\x02)Xray.Transport.Internet.Finalmask.Tsudokub\x06proto3"
 
 var (
-	file_transport_internet_finalmask_sudoku_config_proto_rawDescOnce sync.Once
-	file_transport_internet_finalmask_sudoku_config_proto_rawDescData []byte
+	file_transport_internet_finalmask_tsudoku_config_proto_rawDescOnce sync.Once
+	file_transport_internet_finalmask_tsudoku_config_proto_rawDescData []byte
 )
 
-func file_transport_internet_finalmask_sudoku_config_proto_rawDescGZIP() []byte {
-	file_transport_internet_finalmask_sudoku_config_proto_rawDescOnce.Do(func() {
-		file_transport_internet_finalmask_sudoku_config_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_transport_internet_finalmask_sudoku_config_proto_rawDesc), len(file_transport_internet_finalmask_sudoku_config_proto_rawDesc)))
+func file_transport_internet_finalmask_tsudoku_config_proto_rawDescGZIP() []byte {
+	file_transport_internet_finalmask_tsudoku_config_proto_rawDescOnce.Do(func() {
+		file_transport_internet_finalmask_tsudoku_config_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_transport_internet_finalmask_tsudoku_config_proto_rawDesc), len(file_transport_internet_finalmask_tsudoku_config_proto_rawDesc)))
 	})
-	return file_transport_internet_finalmask_sudoku_config_proto_rawDescData
+	return file_transport_internet_finalmask_tsudoku_config_proto_rawDescData
 }
 
-var file_transport_internet_finalmask_sudoku_config_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
-var file_transport_internet_finalmask_sudoku_config_proto_goTypes = []any{
-	(*Config)(nil), // 0: xray.transport.internet.finalmask.sudoku.Config
+var file_transport_internet_finalmask_tsudoku_config_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
+var file_transport_internet_finalmask_tsudoku_config_proto_goTypes = []any{
+	(*Config)(nil), // 0: xray.transport.internet.finalmask.tsudoku.Config
 }
-var file_transport_internet_finalmask_sudoku_config_proto_depIdxs = []int32{
+var file_transport_internet_finalmask_tsudoku_config_proto_depIdxs = []int32{
 	0, // [0:0] is the sub-list for method output_type
 	0, // [0:0] is the sub-list for method input_type
 	0, // [0:0] is the sub-list for extension type_name
@@ -120,26 +120,26 @@ var file_transport_internet_finalmask_sudoku_config_proto_depIdxs = []int32{
 	0, // [0:0] is the sub-list for field type_name
 }
 
-func init() { file_transport_internet_finalmask_sudoku_config_proto_init() }
-func file_transport_internet_finalmask_sudoku_config_proto_init() {
-	if File_transport_internet_finalmask_sudoku_config_proto != nil {
+func init() { file_transport_internet_finalmask_tsudoku_config_proto_init() }
+func file_transport_internet_finalmask_tsudoku_config_proto_init() {
+	if File_transport_internet_finalmask_tsudoku_config_proto != nil {
 		return
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
-			RawDescriptor: unsafe.Slice(unsafe.StringData(file_transport_internet_finalmask_sudoku_config_proto_rawDesc), len(file_transport_internet_finalmask_sudoku_config_proto_rawDesc)),
+			RawDescriptor: unsafe.Slice(unsafe.StringData(file_transport_internet_finalmask_tsudoku_config_proto_rawDesc), len(file_transport_internet_finalmask_tsudoku_config_proto_rawDesc)),
 			NumEnums:      0,
 			NumMessages:   1,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
-		GoTypes:           file_transport_internet_finalmask_sudoku_config_proto_goTypes,
-		DependencyIndexes: file_transport_internet_finalmask_sudoku_config_proto_depIdxs,
-		MessageInfos:      file_transport_internet_finalmask_sudoku_config_proto_msgTypes,
+		GoTypes:           file_transport_internet_finalmask_tsudoku_config_proto_goTypes,
+		DependencyIndexes: file_transport_internet_finalmask_tsudoku_config_proto_depIdxs,
+		MessageInfos:      file_transport_internet_finalmask_tsudoku_config_proto_msgTypes,
 	}.Build()
-	File_transport_internet_finalmask_sudoku_config_proto = out.File
-	file_transport_internet_finalmask_sudoku_config_proto_goTypes = nil
-	file_transport_internet_finalmask_sudoku_config_proto_depIdxs = nil
+	File_transport_internet_finalmask_tsudoku_config_proto = out.File
+	file_transport_internet_finalmask_tsudoku_config_proto_goTypes = nil
+	file_transport_internet_finalmask_tsudoku_config_proto_depIdxs = nil
 }

@@ -1,4 +1,4 @@
-package sudoku
+package tsudoku
 
 import (
 	"encoding/binary"
@@ -13,9 +13,9 @@ import (
 // 256-entry table drawn after it for the rest of the datagram. Padding is
 // placed as in the packed codec and ends every datagram on a whole group.
 
-const datagramLabel = "sudoku datagram"
+const datagramLabel = "tsudoku datagram"
 
-var errDatagram = errors.New("sudoku: bad datagram")
+var errDatagram = errors.New("tsudoku: bad datagram")
 
 // datagrams holds the tables of one direction. It is immutable, so safe
 // for concurrent use.

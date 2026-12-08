@@ -1,4 +1,4 @@
-package sudoku
+package tsudoku
 
 import (
 	"crypto/hmac"
@@ -23,7 +23,7 @@ import (
 // (TLS randoms and key shares, Shadowsocks salts, VMess auth IDs, ...), so
 // the rest of the direction goes through the 5-hint packed codec keyed by
 //
-//	HMAC-SHA256(K, "sudoku up" or "sudoku down" || those bytes),
+//	HMAC-SHA256(K, "tsudoku up" or "tsudoku down" || those bytes),
 //
 // tables that differ per connection and per direction, the template
 // changing every epoch. The two directions switch on their own, each after
@@ -31,7 +31,7 @@ import (
 // and however little it says.
 //
 // Over UDP every datagram decodes on its own through the datagram codec,
-// keyed by HMAC-SHA256(K, "sudoku datagram up" or "... down"); datagrams
+// keyed by HMAC-SHA256(K, "tsudoku datagram up" or "... down"); datagrams
 // are as large as the wrapped protocol makes them, 1.25 x (1 + paddingRate)
 // times as many bytes on the wire.
 
@@ -40,8 +40,8 @@ import (
 const handshakeBytes = 64
 
 const (
-	sessionLabel = "sudoku"
-	asciiLabel   = "sudoku ascii"
+	sessionLabel = "tsudoku"
+	asciiLabel   = "tsudoku ascii"
 )
 
 type dir uint8
@@ -70,7 +70,7 @@ func (c *Config) derive(label string, d dir, data []byte) []byte {
 
 func (c *Config) check() error {
 	if len(c.Key) == 0 {
-		return errors.New("finalmask sudoku: no key; it is taken from the protocol of the inbound or outbound")
+		return errors.New("finalmask tsudoku: no key; it is taken from the protocol of the inbound or outbound")
 	}
 	return nil
 }

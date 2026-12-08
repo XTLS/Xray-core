@@ -17,7 +17,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet/finalmask/mkcp/header"
 	"github.com/xtls/xray-core/transport/internet/finalmask/mkcp/original"
 	"github.com/xtls/xray-core/transport/internet/finalmask/salamander"
-	"github.com/xtls/xray-core/transport/internet/finalmask/sudoku"
+	"github.com/xtls/xray-core/transport/internet/finalmask/tsudoku"
 )
 
 func mustSendRecv(
@@ -286,18 +286,18 @@ func TestPacketConnReadWrite(t *testing.T) {
 			layers: 2,
 		},
 		{
-			name:   "sudoku",
-			mask:   &sudoku.Config{Key: []byte("sudoku-mask")},
+			name:   "tsudoku",
+			mask:   &tsudoku.Config{Key: []byte("tsudoku-mask")},
 			layers: 1,
 		},
 		{
-			name:   "sudoku-padded",
-			mask:   &sudoku.Config{Key: []byte("sudoku-mask"), PaddingRate: 0.5},
+			name:   "tsudoku-padded",
+			mask:   &tsudoku.Config{Key: []byte("tsudoku-mask"), PaddingRate: 0.5},
 			layers: 1,
 		},
 		{
-			name:   "sudoku-low-entropy",
-			mask:   &sudoku.Config{Key: []byte("sudoku-mask"), LowEntropy: true},
+			name:   "tsudoku-low-entropy",
+			mask:   &tsudoku.Config{Key: []byte("tsudoku-mask"), LowEntropy: true},
 			layers: 1,
 		},
 		{

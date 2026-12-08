@@ -26,25 +26,25 @@ import (
 	vmessout "github.com/xtls/xray-core/proxy/vmess/outbound"
 	"github.com/xtls/xray-core/proxy/wireguard"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/finalmask/sudoku"
+	"github.com/xtls/xray-core/transport/internet/finalmask/tsudoku"
 	hytransport "github.com/xtls/xray-core/transport/internet/hysteria"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"google.golang.org/protobuf/proto"
 )
 
-// bindSudokuKey gives the sudoku masks of a stream the key of the protocol
+// bindTsudokuKey gives the tsudoku masks of a stream the key of the protocol
 // they wrap. It must be one the server and every client hold alike: a key
 // of the whole server first (REALITY, VLESS Encryption, Shadowsocks 2022,
 // WireGuard), else the credential of the only user, since with several the
 // server could not tell whose key a connection uses before decoding it.
-func bindSudokuKey(settings proto.Message, ss *internet.StreamConfig, server bool) error {
+func bindTsudokuKey(settings proto.Message, ss *internet.StreamConfig, server bool) error {
 	if ss == nil {
 		return nil
 	}
 	var key []byte
 	for _, masks := range [][]*serial.TypedMessage{ss.Tcpmasks, ss.Udpmasks} {
 		for i, m := range masks {
-			c, ok := instance(m.GetInstance()).(*sudoku.Config)
+			c, ok := instance(m.GetInstance()).(*tsudoku.Config)
 			if !ok {
 				continue
 			}
@@ -54,9 +54,9 @@ func bindSudokuKey(settings proto.Message, ss *internet.StreamConfig, server boo
 					err = errors.New("no key to take: use REALITY, VLESS Encryption, Shadowsocks 2022, WireGuard or a single user")
 				}
 				if err != nil {
-					return errors.New("finalmask sudoku: ").Base(err)
+					return errors.New("finalmask tsudoku: ").Base(err)
 				}
-				h := sha256.Sum256(append([]byte("xray finalmask sudoku\x00"), b...))
+				h := sha256.Sum256(append([]byte("xray finalmask tsudoku\x00"), b...))
 				key = h[:]
 			}
 			c.Key = key

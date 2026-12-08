@@ -1,4 +1,4 @@
-package sudoku
+package tsudoku
 
 import (
 	"encoding/binary"
