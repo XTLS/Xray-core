@@ -1,9 +1,9 @@
 syntax = "proto3";
 
-package xray.transport.internet.finalmask.sudoku;
-option go_package = "github.com/xtls/Xray-core/transport/internet/finalmask/sudoku";
-option csharp_namespace = "Xray.Transport.Internet.Finalmask.Sudoku";
-option java_package = "com.xray.transport.internet.finalmask.sudoku";
+package xray.transport.internet.finalmask.tsudoku;
+option go_package = "github.com/xtls/Xray-core/transport/internet/finalmask/tsudoku";
+option csharp_namespace = "Xray.Transport.Internet.Finalmask.Tsudoku";
+option java_package = "com.xray.transport.internet.finalmask.tsudoku";
 option java_multiple_files = true;
 
 message Config {
