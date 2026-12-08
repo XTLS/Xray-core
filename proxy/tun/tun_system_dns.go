@@ -7,16 +7,16 @@ import (
 	"net/netip"
 
 	appdns "github.com/xtls/xray-core/app/dns"
+	"github.com/xtls/xray-core/app/dns/localdns"
+	feature_dns "github.com/xtls/xray-core/app/dns/types"
+	"github.com/xtls/xray-core/app/outbound"
+	routingsession "github.com/xtls/xray-core/app/router/session"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/errors"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
-	feature_dns "github.com/xtls/xray-core/features/dns"
-	"github.com/xtls/xray-core/features/dns/localdns"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/routing"
-	routingsession "github.com/xtls/xray-core/features/routing/session"
 	"github.com/xtls/xray-core/proxy/dns"
 )
 

@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/features/policy"
 )
 
 // Instance is an instance of Policy manager.
@@ -32,21 +31,21 @@ func New(ctx context.Context, config *Config) (*Instance, error) {
 
 // Type implements common.HasType.
 func (*Instance) Type() interface{} {
-	return policy.ManagerType()
+	return ManagerType()
 }
 
 // ForLevel implements policy.Manager.
-func (m *Instance) ForLevel(level uint32) policy.Session {
+func (m *Instance) ForLevel(level uint32) Session {
 	if p, ok := m.levels[level]; ok {
 		return p.ToCorePolicy()
 	}
-	return policy.SessionDefault()
+	return SessionDefault()
 }
 
 // ForSystem implements policy.Manager.
-func (m *Instance) ForSystem() policy.System {
+func (m *Instance) ForSystem() System {
 	if m.system == nil {
-		return policy.System{}
+		return System{}
 	}
 	return m.system.ToCorePolicy()
 }

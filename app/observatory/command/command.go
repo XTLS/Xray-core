@@ -6,7 +6,6 @@ import (
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/common"
 	core "github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/extension"
 	"google.golang.org/grpc"
 )
 
@@ -14,7 +13,7 @@ type service struct {
 	UnimplementedObservatoryServiceServer
 	v *core.Instance
 
-	observatory extension.Observatory
+	observatory observatory.Observatory
 }
 
 func (s *service) GetOutboundStatus(ctx context.Context, request *GetOutboundStatusRequest) (*GetOutboundStatusResponse, error) {
@@ -36,7 +35,7 @@ func init() {
 	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, cfg interface{}) (interface{}, error) {
 		s := core.MustFromContext(ctx)
 		sv := &service{v: s}
-		err := s.RequireFeatures(func(Observatory extension.Observatory) {
+		err := s.RequireFeatures(func(Observatory observatory.Observatory) {
 			sv.observatory = Observatory
 		}, false)
 		if err != nil {

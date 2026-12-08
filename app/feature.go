@@ -1,4 +1,4 @@
-package features
+package app
 
 import (
 	"github.com/xtls/xray-core/common"

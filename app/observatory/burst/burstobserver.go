@@ -5,13 +5,12 @@ import (
 	"sync"
 
 	"github.com/xtls/xray-core/app/observatory"
+	"github.com/xtls/xray-core/app/outbound"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/signal/done"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/extension"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/routing"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -62,7 +61,7 @@ func (o *Observer) createResult() []*observatory.OutboundStatus {
 }
 
 func (o *Observer) Type() interface{} {
-	return extension.ObservatoryType()
+	return observatory.ObservatoryType()
 }
 
 func (o *Observer) Start() error {

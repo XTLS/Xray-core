@@ -9,11 +9,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/features/routing/dns"
 )
 
 type Condition interface {
@@ -360,7 +359,7 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
 	var dstPort uint16 = 0
 
 	// do not use resolved IP because Android process lookup needs original dst ip
-	resolvableContext, ok := ctx.(*dns.ResolvableContext)
+	resolvableContext, ok := ctx.(*ResolvableContext)
 	if ok && len(resolvableContext.Context.GetTargetIPs()) > 0 {
 		dstIP = resolvableContext.Context.GetTargetIPs()[0].String()
 		dstPort = uint16(resolvableContext.Context.GetTargetPort())

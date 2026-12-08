@@ -4,11 +4,11 @@ import (
 	"context"
 	"strings"
 
+	"github.com/xtls/xray-core/app/dns/localdns"
+	featureDNS "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/errors"
 	xlua "github.com/xtls/xray-core/common/lua"
 	"github.com/xtls/xray-core/common/net"
-	featureDNS "github.com/xtls/xray-core/features/dns"
-	"github.com/xtls/xray-core/features/dns/localdns"
 	lua "github.com/yuin/gopher-lua"
 )
 

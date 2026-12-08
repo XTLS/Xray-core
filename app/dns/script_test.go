@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	featureDNS "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/net"
-	featureDNS "github.com/xtls/xray-core/features/dns"
 )
 
 type scriptNameServer struct {

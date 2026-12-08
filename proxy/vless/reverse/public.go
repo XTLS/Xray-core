@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xtls/xray-core/app"
+	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -14,22 +16,20 @@ import (
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
-	"github.com/xtls/xray-core/features"
-	"github.com/xtls/xray-core/features/extension"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/transport"
 	"google.golang.org/protobuf/proto"
 )
 
 type PublicEndpoint struct {
-	observer features.Feature
+	observer app.Feature
 	tag      string
 	closed   bool
 	access   sync.Mutex
 	workers  []*PublicWorker
 }
 
-func NewPublicEndpoint(tag string, observer features.Feature) *PublicEndpoint {
+func NewPublicEndpoint(tag string, observer app.Feature) *PublicEndpoint {
 	return &PublicEndpoint{tag: tag, observer: observer}
 }
 
@@ -71,7 +71,7 @@ func (p *PublicEndpoint) Accept(ctx context.Context, link *transport.Link) error
 	}
 	p.workers = append(p.workers, worker)
 	p.access.Unlock()
-	if observer, ok := p.observer.(extension.BurstObservatory); ok {
+	if observer, ok := p.observer.(observatory.BurstObservatory); ok {
 		go observer.Check([]string{p.tag})
 	}
 	go p.heartbeat(worker, s)

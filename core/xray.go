@@ -5,18 +5,18 @@ import (
 	"reflect"
 	"sync"
 
+	"github.com/xtls/xray-core/app"
+	"github.com/xtls/xray-core/app/dns/localdns"
+	"github.com/xtls/xray-core/app/dns/types"
+	"github.com/xtls/xray-core/app/inbound"
+	"github.com/xtls/xray-core/app/outbound"
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/platform"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/features"
-	"github.com/xtls/xray-core/features/dns"
-	"github.com/xtls/xray-core/features/dns/localdns"
-	"github.com/xtls/xray-core/features/inbound"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/transport/internet"
 )
 
@@ -35,7 +35,7 @@ type resolution struct {
 	callback interface{}
 }
 
-func getFeature(allFeatures []features.Feature, t reflect.Type) features.Feature {
+func getFeature(allFeatures []app.Feature, t reflect.Type) app.Feature {
 	for _, f := range allFeatures {
 		if reflect.TypeOf(f.Type()) == t {
 			return f
@@ -44,7 +44,7 @@ func getFeature(allFeatures []features.Feature, t reflect.Type) features.Feature
 	return nil
 }
 
-func (r *resolution) callbackResolution(allFeatures []features.Feature) error {
+func (r *resolution) callbackResolution(allFeatures []app.Feature) error {
 	callback := reflect.ValueOf(r.callback)
 	var input []reflect.Value
 	callbackType := callback.Type()
@@ -81,7 +81,7 @@ func (r *resolution) callbackResolution(allFeatures []features.Feature) error {
 // Instance combines all Xray features.
 type Instance struct {
 	statusLock                 sync.Mutex
-	features                   []features.Feature
+	features                   []app.Feature
 	pendingResolutions         []resolution
 	pendingOptionalResolutions []resolution
 	running                    bool
@@ -202,7 +202,7 @@ func initInstanceWithConfig(config *Config, server *Instance) (bool, error) {
 		if err != nil {
 			return true, err
 		}
-		if feature, ok := obj.(features.Feature); ok {
+		if feature, ok := obj.(app.Feature); ok {
 			if err := server.AddFeature(feature); err != nil {
 				return true, err
 			}
@@ -211,7 +211,7 @@ func initInstanceWithConfig(config *Config, server *Instance) (bool, error) {
 
 	essentialFeatures := []struct {
 		Type     interface{}
-		Instance features.Feature
+		Instance app.Feature
 	}{
 		{dns.ClientType(), localdns.New()},
 		{policy.ManagerType(), policy.DefaultManager{}},
@@ -278,7 +278,7 @@ func (s *Instance) Close() error {
 }
 
 // RequireFeatures registers a callback, which will be called when all dependent features are registered.
-// The callback must be a func(). All its parameters must be features.Feature.
+// The callback must be a func(). All its parameters must be app.Feature.
 func (s *Instance) RequireFeatures(callback interface{}, optional bool) error {
 	callbackType := reflect.TypeOf(callback)
 	if callbackType.Kind() != reflect.Func {
@@ -319,7 +319,7 @@ func (s *Instance) RequireFeatures(callback interface{}, optional bool) error {
 }
 
 // AddFeature registers a feature into current Instance.
-func (s *Instance) AddFeature(feature features.Feature) error {
+func (s *Instance) AddFeature(feature app.Feature) error {
 	if s.IsRunning() {
 		if err := feature.Start(); err != nil {
 			errors.LogInfoInner(s.ctx, err, "failed to start feature")
@@ -376,7 +376,7 @@ func (s *Instance) AddFeature(feature features.Feature) error {
 }
 
 // GetFeature returns a feature of the given type, or nil if such feature is not registered.
-func (s *Instance) GetFeature(featureType interface{}) features.Feature {
+func (s *Instance) GetFeature(featureType interface{}) app.Feature {
 	return getFeature(s.features, reflect.TypeOf(featureType))
 }
 

@@ -1,16 +1,16 @@
 package routing
 
 import (
+	"github.com/xtls/xray-core/app"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/features"
 )
 
 // Router is a feature to choose an outbound tag for the given request.
 //
 // xray:api:stable
 type Router interface {
-	features.Feature
+	app.Feature
 
 	// PickRoute returns a route decision based on the given routing context.
 	PickRoute(ctx Context) (Route, error)

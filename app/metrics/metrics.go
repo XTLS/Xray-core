@@ -11,14 +11,13 @@ import (
 	"strings"
 
 	"github.com/xtls/xray-core/app/observatory"
+	"github.com/xtls/xray-core/app/outbound"
+	feature_stats "github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/signal/done"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/extension"
-	"github.com/xtls/xray-core/features/outbound"
-	feature_stats "github.com/xtls/xray-core/features/stats"
 )
 
 type MetricsHandler struct {
@@ -210,11 +209,11 @@ func (p *MetricsHandler) stats() map[string]map[string]map[string]int64 {
 }
 
 func (p *MetricsHandler) observatoryStatus() interface{} {
-	feature := core.MustFromContext(p.ctx).GetFeature(extension.ObservatoryType())
+	feature := core.MustFromContext(p.ctx).GetFeature(observatory.ObservatoryType())
 	if feature == nil {
 		return nil
 	}
-	observatoryFeature := feature.(extension.Observatory)
+	observatoryFeature := feature.(observatory.Observatory)
 	resp := map[string]*observatory.OutboundStatus{}
 	if o, err := observatoryFeature.GetObservation(context.Background()); err != nil {
 		return err

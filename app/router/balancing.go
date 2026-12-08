@@ -5,11 +5,10 @@ import (
 	sync "sync"
 
 	"github.com/xtls/xray-core/app/observatory"
+	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/extension"
-	"github.com/xtls/xray-core/features/outbound"
 )
 
 type BalancingStrategy interface {
@@ -24,7 +23,7 @@ type RoundRobinStrategy struct {
 	FallbackTag string
 
 	ctx         context.Context
-	observatory extension.Observatory
+	observatory observatory.Observatory
 	mu          sync.Mutex
 	index       int
 }
@@ -32,7 +31,7 @@ type RoundRobinStrategy struct {
 func (s *RoundRobinStrategy) InjectContext(ctx context.Context) {
 	s.ctx = ctx
 	if len(s.FallbackTag) > 0 {
-		common.Must(core.RequireFeatures(s.ctx, func(observatory extension.Observatory) error {
+		common.Must(core.RequireFeatures(s.ctx, func(observatory observatory.Observatory) error {
 			s.observatory = observatory
 			return nil
 		}))
@@ -119,7 +118,7 @@ func (b *Balancer) PickOutbound() (string, error) {
 }
 
 func (b *Balancer) InjectContext(ctx context.Context) {
-	if contextReceiver, ok := b.strategy.(extension.ContextReceiver); ok {
+	if contextReceiver, ok := b.strategy.(interface{ InjectContext(context.Context) }); ok {
 		contextReceiver.InjectContext(ctx)
 	}
 }

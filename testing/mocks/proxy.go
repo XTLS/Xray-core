@@ -10,7 +10,7 @@ import (
 
 	gomock "github.com/golang/mock/gomock"
 	net "github.com/xtls/xray-core/common/net"
-	routing "github.com/xtls/xray-core/features/routing"
+	routing "github.com/xtls/xray-core/app/routing"
 	transport "github.com/xtls/xray-core/transport"
 	internet "github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"

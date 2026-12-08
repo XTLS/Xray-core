@@ -7,7 +7,6 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/dice"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/extension"
 )
 
 // RandomStrategy represents a random balancing strategy
@@ -15,13 +14,13 @@ type RandomStrategy struct {
 	FallbackTag string
 
 	ctx         context.Context
-	observatory extension.Observatory
+	observatory observatory.Observatory
 }
 
 func (s *RandomStrategy) InjectContext(ctx context.Context) {
 	s.ctx = ctx
 	if len(s.FallbackTag) > 0 {
-		common.Must(core.RequireFeatures(s.ctx, func(observatory extension.Observatory) error {
+		common.Must(core.RequireFeatures(s.ctx, func(observatory observatory.Observatory) error {
 			s.observatory = observatory
 			return nil
 		}))

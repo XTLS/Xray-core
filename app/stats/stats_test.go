@@ -5,13 +5,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/stats"
 	. "github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/features/stats"
 )
 
 func TestInterface(t *testing.T) {
-	_ = stats.Manager(new(Manager))
+	_ = stats.Manager(new(Instance))
 }
 
 func TestStatsChannelRunnable(t *testing.T) {
@@ -21,7 +21,7 @@ func TestStatsChannelRunnable(t *testing.T) {
 	m := raw.(stats.Manager)
 
 	ch1, err := m.RegisterChannel("test.channel.1")
-	c1 := ch1.(*Channel)
+	c1 := ch1.(*ChannelImpl)
 	common.Must(err)
 
 	if c1.Running() {
@@ -35,7 +35,7 @@ func TestStatsChannelRunnable(t *testing.T) {
 	}
 
 	ch2, err := m.RegisterChannel("test.channel.2")
-	c2 := ch2.(*Channel)
+	c2 := ch2.(*ChannelImpl)
 	common.Must(err)
 
 	if !c2.Running() {
@@ -70,7 +70,7 @@ func TestStatsChannelRunnable(t *testing.T) {
 	}
 
 	ch3, err := m.RegisterChannel("test.channel.3")
-	c3 := ch3.(*Channel)
+	c3 := ch3.(*ChannelImpl)
 	common.Must(err)
 
 	if c3.Running() {

@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xtls/xray-core/app/outbound"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	v2net "github.com/xtls/xray-core/common/net"
@@ -18,9 +20,6 @@ import (
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/extension"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/transport/internet/tagged"
 	"google.golang.org/protobuf/proto"
 )
@@ -43,7 +42,7 @@ func (o *Observer) GetObservation(ctx context.Context) (proto.Message, error) {
 }
 
 func (o *Observer) Type() interface{} {
-	return extension.ObservatoryType()
+	return ObservatoryType()
 }
 
 func (o *Observer) Start() error {

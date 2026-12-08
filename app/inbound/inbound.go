@@ -3,9 +3,9 @@ package inbound
 import (
 	"context"
 
+	"github.com/xtls/xray-core/app"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/features"
 )
 
 // Handler is the interface for handlers that process inbound connections.
@@ -25,7 +25,7 @@ type Handler interface {
 //
 // xray:api:stable
 type Manager interface {
-	features.Feature
+	app.Feature
 	// GetHandler returns an InboundHandler for the given tag.
 	GetHandler(ctx context.Context, tag string) (Handler, error)
 	// AddHandler adds the given handler into this Manager.

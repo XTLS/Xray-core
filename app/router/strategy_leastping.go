@@ -7,12 +7,11 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/extension"
 )
 
 type LeastPingStrategy struct {
 	ctx         context.Context
-	observatory extension.Observatory
+	observatory observatory.Observatory
 }
 
 func (l *LeastPingStrategy) GetPrincipleTarget(strings []string) []string {
@@ -21,7 +20,7 @@ func (l *LeastPingStrategy) GetPrincipleTarget(strings []string) []string {
 
 func (l *LeastPingStrategy) InjectContext(ctx context.Context) {
 	l.ctx = ctx
-	common.Must(core.RequireFeatures(l.ctx, func(observatory extension.Observatory) error {
+	common.Must(core.RequireFeatures(l.ctx, func(observatory observatory.Observatory) error {
 		l.observatory = observatory
 		return nil
 	}))

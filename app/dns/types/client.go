@@ -1,10 +1,10 @@
 package dns
 
 import (
+	"github.com/xtls/xray-core/app"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/features"
 )
 
 // IPOption is an object for IP query options.
@@ -18,7 +18,7 @@ type IPOption struct {
 //
 // xray:api:stable
 type Client interface {
-	features.Feature
+	app.Feature
 
 	// LookupIP returns IP address for the given domain. IPs may contain IPv4 and/or IPv6 addresses.
 	LookupIP(domain string, option IPOption) ([]net.IP, uint32, error)

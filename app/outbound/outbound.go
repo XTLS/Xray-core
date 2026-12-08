@@ -3,9 +3,9 @@ package outbound
 import (
 	"context"
 
+	"github.com/xtls/xray-core/app"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/features"
 	"github.com/xtls/xray-core/transport"
 )
 
@@ -28,7 +28,7 @@ type HandlerSelector interface {
 //
 // xray:api:stable
 type Manager interface {
-	features.Feature
+	app.Feature
 	// GetHandler returns an outbound.Handler for the given tag.
 	GetHandler(tag string) Handler
 	// GetDefaultHandler returns the default outbound.Handler. It is usually the first outbound.Handler specified in the configuration.
