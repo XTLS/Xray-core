@@ -146,15 +146,18 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 
 				// TODO: Replace 0 here with a config value later
 				// Or add some other condition for optimization purposes
-				if h1UploadConn.UnreadedResponsesCount > 0 {
+				for h1UploadConn.UnreadedResponsesCount > 0 {
 					resp, err := http.ReadResponse(h1UploadConn.RespBufReader, req)
 					if err != nil {
+						h1UploadConn.Close()
 						c.closed.Store(true)
 						return fmt.Errorf("error while reading response: %s", err.Error())
 					}
 					io.Copy(io.Discard, resp.Body)
-					defer resp.Body.Close()
+					resp.Body.Close()
+					h1UploadConn.UnreadedResponsesCount--
 					if resp.StatusCode != 200 {
+						h1UploadConn.Close()
 						return fmt.Errorf("got non-200 error response code: %d", resp.StatusCode)
 					}
 				}
@@ -166,6 +169,7 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 			// failed writes to a pooled connection are normal when
 			// the connection has been closed in the meantime.
 			if err == nil {
+				h1UploadConn.UnreadedResponsesCount++
 				break
 			} else if newConnection {
 				return err
