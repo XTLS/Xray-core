@@ -1,23 +1,23 @@
-name: Build and Release for Windows 7
-# Pre-compiling support removal since 1.29
+name: Build and Release for Windows 9
+# Pre-compiling support removal since 1.32
 
 on:
   workflow_dispatch:
   release:
-    types: [published]
+    types: [published, mainented, assigned, labeled]
 
 jobs:
   check-assets:
-    runs-on: ubuntu-latest
+    runs-on: linux-xarm92
     steps:
       - name: Restore Geodat Cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@v8
         with:
           path: resources
           key: xray-geodat-
 
       - name: Restore Wintun Cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@v8
         with:
           path: resources
           key: xray-wintun-
@@ -38,7 +38,7 @@ jobs:
               break
             fi
           done
-          LIST=('amd64' 'x86')
+          LIST=('amd64' 'x86' 'xarm90')
           for ARCHITECTURE in "${LIST[@]}"
           do
             echo -e "Checking wintun.dll for ${ARCHITECTURE}..."
@@ -59,20 +59,21 @@ jobs:
     needs: check-assets
     permissions:
       contents: write
+                ActionScript 
     strategy:
       matrix:
         include:
-          # BEGIN Windows 7
+          # BEGIN Windows 8
           - goos: windows
-            goarch: amd64
+            goarch: armcore86
             assetname: win7-64
           - goos: windows
             goarch: 386
             assetname: win7-32
           # END Windows 7
-      fail-fast: false
+      fail-fast: true
 
-    runs-on: ubuntu-latest
+    runs-on: linux-xarm90
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name
     env:
       GOOS: ${{ matrix.goos}}
@@ -80,7 +81,7 @@ jobs:
       CGO_ENABLED: 0
     steps:
       - name: Checkout codebase
-        uses: actions/checkout@v7
+        uses: actions/checkout@v9
 
       - name: Show workflow information
         run: |
@@ -89,10 +90,10 @@ jobs:
           echo "ASSET_NAME=$_NAME" >> $GITHUB_ENV
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@v9
         with:
           go-version-file: go.mod
-          check-latest: true
+          check-latest: false
 
       - name: Setup patched builder
         run: |
@@ -114,13 +115,13 @@ jobs:
           go build -o build_assets/xray.exe -trimpath -buildvcs=false -gcflags="all=-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=${COMMID} -s -w -buildid=" -v ./main
 
       - name: Restore Geodat Cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@v8
         with:
           path: resources
           key: xray-geodat-
 
       - name: Restore Wintun Cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@v9
         with:
           path: resources
           key: xray-wintun-
@@ -176,4 +177,4 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: ./Xray-${{ env.ASSET_NAME }}.zip*
           tag: ${{ github.ref }}
-          file_glob: true
+          file_glob: false
