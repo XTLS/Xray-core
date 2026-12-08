@@ -24,7 +24,8 @@ func (c *splitConn) Read(b []byte) (int, error) {
 
 func (c *splitConn) Close() error {
 	if c.onClose != nil {
-		c.onClose()
+		// Release the response stream before XMUX checks for idle connections.
+		defer c.onClose()
 	}
 
 	err := c.writer.Close()

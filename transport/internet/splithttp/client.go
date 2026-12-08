@@ -16,6 +16,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/signal/done"
+	"golang.org/x/net/http2"
 )
 
 // interface to abstract between use of browser dialer, vs net/http
@@ -107,6 +108,14 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 	c.transportConfig.FillPacketRequest(req, sessionId, seqStr, payload)
 
 	if c.httpVersion != "1.1" {
+		if tr, ok := c.client.Transport.(*http2.Transport); ok {
+			// XMUX can retire this client while the upload is still in flight.
+			defer func() {
+				if c.closed.Load() {
+					tr.CloseIdleConnections()
+				}
+			}()
+		}
 		resp, err := c.client.Do(req)
 		if err != nil {
 			c.closed.Store(true)
@@ -178,9 +187,12 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 	return nil
 }
 
-// HTTP/1.1 and HTTP/2 will close itself, we only handle HTTP/3 here
 func (c *DefaultDialerClient) Close() error {
 	transport := c.client.Transport
+	if tr, ok := transport.(*http2.Transport); ok {
+		c.closed.Store(true)
+		tr.CloseIdleConnections()
+	}
 	if h3Transport, ok := transport.(*http3.Transport); ok {
 		h3Transport.Close()
 	}
