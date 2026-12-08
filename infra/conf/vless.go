@@ -228,10 +228,15 @@ type VLessOutboundConfig struct {
 	Reverse    *VLessReverseConfig `json:"reverse"`
 	Testpre    uint32              `json:"testpre"`
 	Testseed   []uint32            `json:"testseed"`
+
+	LegacyVnext json.RawMessage `json:"vnext"` // removed legacy nested format
 }
 
 // Build implements Buildable
 func (c *VLessOutboundConfig) Build() (proto.Message, error) {
+	if c.LegacyVnext != nil {
+		return nil, errors.PrintRemovedFeatureError(`VLESS outbound "settings.vnext"`, `flat "settings" ("address", "port", ... directly in "settings")`)
+	}
 	multiplex, err := c.Multiplex.Build()
 	if err != nil {
 		return nil, err

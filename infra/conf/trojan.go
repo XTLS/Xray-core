@@ -24,10 +24,15 @@ type TrojanClientConfig struct {
 	Level    byte    `json:"level"`
 	Email    string  `json:"email"`
 	Password string  `json:"password"`
+
+	LegacyServers json.RawMessage `json:"servers"` // removed legacy nested format
 }
 
 // Build implements Buildable
 func (c *TrojanClientConfig) Build() (proto.Message, error) {
+	if c.LegacyServers != nil {
+		return nil, errors.PrintRemovedFeatureError(`Trojan outbound "settings.servers"`, `flat "settings" ("address", "port", ... directly in "settings")`)
+	}
 	errors.PrintNonRemovalDeprecatedFeatureWarning("Trojan (with no Flow, etc.)", "VLESS with Flow & Seed")
 
 	config := &trojan.ClientConfig{}

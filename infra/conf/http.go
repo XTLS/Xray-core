@@ -1,6 +1,9 @@
 package conf
 
 import (
+	"encoding/json"
+
+	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/proxy/http"
@@ -54,9 +57,14 @@ type HTTPClientConfig struct {
 	Username string            `json:"user"`
 	Password string            `json:"pass"`
 	Headers  map[string]string `json:"headers"`
+
+	LegacyServers json.RawMessage `json:"servers"` // removed legacy nested format
 }
 
 func (v *HTTPClientConfig) Build() (proto.Message, error) {
+	if v.LegacyServers != nil {
+		return nil, errors.PrintRemovedFeatureError(`HTTP outbound "settings.servers"`, `flat "settings" ("address", "port", ... directly in "settings")`)
+	}
 	config := new(http.ClientConfig)
 
 	server := &protocol.ServerEndpoint{
