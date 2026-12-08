@@ -929,6 +929,9 @@ func (c *XDNS) Build() (proto.Message, error) {
 				return nil, err
 			}
 			quicConfig = proto.(*internet.QuicParams)
+			if quicConfig.Congestion == "brutal" {
+				return nil, errors.New(`XDNS: "brutal" is for Hysteria, use "force-brutal", "bbr" or "reno"`)
+			}
 		}
 		for j := range c.Resolvers[i].Addrs {
 			var u *url.URL

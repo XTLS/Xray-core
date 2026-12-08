@@ -19,11 +19,11 @@ import (
 
 // TrojanClientConfig is configuration of trojan servers
 type TrojanClientConfig struct {
-	Address  *Address `json:"address"`
-	Port     uint16   `json:"port"`
-	Level    byte     `json:"level"`
-	Email    string   `json:"email"`
-	Password string   `json:"password"`
+	Address  Address `json:"address"`
+	Port     uint16  `json:"port"`
+	Level    byte    `json:"level"`
+	Email    string  `json:"email"`
+	Password string  `json:"password"`
 }
 
 // Build implements Buildable
@@ -32,9 +32,6 @@ func (c *TrojanClientConfig) Build() (proto.Message, error) {
 
 	config := &trojan.ClientConfig{}
 
-	if c.Address == nil {
-		return nil, errors.New("Trojan server address is not set.")
-	}
 	if c.Port == 0 {
 		return nil, errors.New("Invalid Trojan port.")
 	}
