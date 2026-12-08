@@ -131,7 +131,7 @@ type UDPSessionManager struct {
 
 func NewUDPSessionManager(timeout time.Duration) *UDPSessionManager {
 	return &UDPSessionManager{
-		sessions: utils.NewTypedSyncMap[uint64, *ServerUDPSession](),
+		sessions: &utils.TypedSyncMap[uint64, *ServerUDPSession]{},
 		timeout:  timeout,
 	}
 }

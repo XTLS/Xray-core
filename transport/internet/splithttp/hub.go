@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apernet/quic-go"
@@ -53,6 +54,8 @@ type httpSession struct {
 	// after the client connects, this becomes "done" and the session lives as
 	// long as the GET request.
 	isFullyConnected *done.Instance
+	// ensures at most one GET binds to uploadQueue
+	isGETBound atomic.Bool
 }
 
 func (h *requestHandler) upsertSession(sessionId string) *httpSession {
@@ -351,6 +354,11 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		writer.WriteHeader(http.StatusOK)
 	} else if request.Method == "GET" || sessionId == "" { // stream-down, stream-one
 		if sessionId != "" {
+			if !currentSession.isGETBound.CompareAndSwap(false, true) {
+				errors.LogInfo(context.Background(), "duplicate GET request on session")
+				writer.WriteHeader(http.StatusForbidden)
+				return
+			}
 			// after GET is done, the connection is finished. disable automatic
 			// session reaping, and handle it in defer
 			currentSession.isFullyConnected.Close()

@@ -17,6 +17,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
+	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
 	"github.com/xtls/xray-core/features/routing"
@@ -48,7 +49,7 @@ type Server struct {
 	mu  sync.Mutex
 
 	pub   [32]byte
-	users *sync.Map
+	users *utils.TypedSyncMap[[32]byte, *protocol.MemoryUser]
 }
 
 func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
@@ -98,13 +99,15 @@ func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
 	var pub [32]byte
 	curve25519.ScalarBaseMult(&pub, pri)
 
-	users := &sync.Map{}
+	users := &utils.TypedSyncMap[[32]byte, *protocol.MemoryUser]{}
 	for _, u := range conf.Users {
 		user, err := u.ToMemoryUser()
 		if err != nil {
 			return nil, err
 		}
-		users.Store(user.Account.(*MemoryAccount).Pub, user)
+		peer := user.Account.(*MemoryAccount)
+		peer.Ctx, peer.Cancel = context.WithCancel(context.Background())
+		users.Store(peer.Pub, user)
 	}
 
 	s := &Server{
@@ -158,6 +161,7 @@ func (s *Server) AddUser(ctx context.Context, user *protocol.MemoryUser) error {
 	if err != nil {
 		return err
 	}
+	peer.Ctx, peer.Cancel = context.WithCancel(context.Background())
 	s.users.Store(peer.Pub, user)
 	return nil
 }
@@ -175,14 +179,15 @@ func (s *Server) RemoveUser(ctx context.Context, email string) error {
 			return err
 		}
 		s.users.Delete(peer.Pub)
+		peer.Cancel()
 	}
 	return nil
 }
 
 func (s *Server) GetUser(ctx context.Context, email string) (user *protocol.MemoryUser) {
-	s.users.Range(func(key, value any) bool {
-		if value.(*protocol.MemoryUser).Email == email {
-			user = value.(*protocol.MemoryUser)
+	s.users.Range(func(key [32]byte, value *protocol.MemoryUser) bool {
+		if value.Email == email {
+			user = value
 			return false
 		}
 		return true
@@ -191,11 +196,11 @@ func (s *Server) GetUser(ctx context.Context, email string) (user *protocol.Memo
 }
 
 func (s *Server) GetUserByAddr(ctx context.Context, addr netip.Addr) (user *protocol.MemoryUser) {
-	s.users.Range(func(key, value any) bool {
-		peer := value.(*protocol.MemoryUser).Account.(*MemoryAccount)
+	s.users.Range(func(key [32]byte, value *protocol.MemoryUser) bool {
+		peer := value.Account.(*MemoryAccount)
 		for i := range peer.AllowedIPs {
 			if peer.AllowedIPs[i].Contains(addr) {
-				user = value.(*protocol.MemoryUser)
+				user = value
 				return false
 			}
 		}
@@ -205,15 +210,15 @@ func (s *Server) GetUserByAddr(ctx context.Context, addr netip.Addr) (user *prot
 }
 
 func (s *Server) GetUsers(ctx context.Context) (users []*protocol.MemoryUser) {
-	s.users.Range(func(key, value interface{}) bool {
-		users = append(users, value.(*protocol.MemoryUser))
+	s.users.Range(func(key [32]byte, value *protocol.MemoryUser) bool {
+		users = append(users, value)
 		return true
 	})
 	return
 }
 
 func (s *Server) GetUsersCount(context.Context) (count int64) {
-	s.users.Range(func(key, value interface{}) bool {
+	s.users.Range(func(key [32]byte, value *protocol.MemoryUser) bool {
 		count++
 		return true
 	})
@@ -295,8 +300,8 @@ func (s *Server) Start() error {
 	dev := device.NewDevice(s.tun, bind, logger)
 	var cfg strings.Builder
 	cfg.WriteString("private_key=" + s.conf.SecretKey + "\n")
-	s.users.Range(func(key, value any) bool {
-		peer := value.(*protocol.MemoryUser).Account.(*MemoryAccount)
+	s.users.Range(func(key [32]byte, value *protocol.MemoryUser) bool {
+		peer := value.Account.(*MemoryAccount)
 		cfg.WriteString("public_key=" + hex.EncodeToString(peer.Pub[:]) + "\n")
 		for i := range peer.AllowedIPs {
 			cfg.WriteString("allowed_ip=" + peer.AllowedIPs[i].String() + "\n")
@@ -349,6 +354,10 @@ func (s *Server) HandleConnection(conn net.Conn, dest net.Destination) {
 		errors.LogError(context.Background(), "nil user form ", remote, " to ", dest)
 		return
 	}
+
+	var userCancel context.CancelFunc
+	ctx, userCancel = c.ContextWithParents(ctx, user.Account.(*MemoryAccount).Ctx)
+	defer userCancel()
 
 	source := net.DestinationFromAddr(remote)
 	inbound := session.Inbound{
