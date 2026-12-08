@@ -133,6 +133,10 @@ func (o *Observer) clearRemovedOutbounds(outbounds []string) {
 	o.status = pruned
 }
 
+func isProbeStatusAlive(statusCode int) bool {
+	return statusCode >= 200 && statusCode < 300
+}
+
 func (o *Observer) probe(outbound string) ProbeResult {
 	errorCollectorForRequest := newErrorCollector()
 
@@ -186,6 +190,9 @@ func (o *Observer) probe(outbound string) ProbeResult {
 		}
 		if response.Body != nil {
 			response.Body.Close()
+		}
+		if !isProbeStatusAlive(response.StatusCode) {
+			return errors.New("unexpected status code: ", response.StatusCode)
 		}
 		endTime := time.Now()
 		GETTime = endTime.Sub(startTime)
