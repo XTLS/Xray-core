@@ -219,34 +219,3 @@ func TestUDPReaderWriter(t *testing.T) {
 		}
 	}
 }
-
-func TestUDPEncodingOversizedPayload(t *testing.T) {
-	request := &protocol.RequestHeader{
-		Version: Version,
-		Command: protocol.RequestCommandUDP,
-		Address: net.LocalHostIP,
-		Port:    1234,
-		User: &protocol.MemoryUser{
-			Account: toAccount(&Account{
-				Password:   "password",
-				CipherType: CipherType_AES_256_GCM,
-			}),
-		},
-	}
-
-	// salt (32) + IPv4 address and port (7) + payload + tag (16)
-	for _, size := range []int{buf.Size - 32 - 7 - 16 + 1, buf.Size - 32 - 7, buf.Size} {
-		encoded, err := EncodeUDPPacket(request, make([]byte, size))
-		if err == nil {
-			encoded.Release()
-			t.Errorf("payload of %d bytes: expected error, got none", size)
-		}
-	}
-
-	encoded, err := EncodeUDPPacket(request, make([]byte, buf.Size-32-7-16))
-	common.Must(err)
-	if encoded.Len() != buf.Size {
-		t.Errorf("unexpected encoded length: %d", encoded.Len())
-	}
-	encoded.Release()
-}

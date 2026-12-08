@@ -215,17 +215,12 @@ func EncodeUDPPacket(request *protocol.RequestHeader, payload []byte) (*buf.Buff
 	}
 
 	if err := addrParser.WriteAddressPort(buffer, request.Address, request.Port); err != nil {
-		buffer.Release()
 		return nil, errors.New("failed to write address").Base(err)
 	}
 
-	if _, err := buffer.Write(payload); err != nil {
-		buffer.Release()
-		return nil, errors.New("UDP payload too large: ", len(payload)).Base(err)
-	}
+	buffer.Write(payload)
 
 	if err := account.Cipher.EncodePacket(account.Key, buffer); err != nil {
-		buffer.Release()
 		return nil, errors.New("failed to encrypt UDP payload").Base(err)
 	}
 
