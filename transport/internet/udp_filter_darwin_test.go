@@ -14,6 +14,7 @@ import (
 
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
+	"golang.org/x/net/ipv4"
 	"golang.org/x/sys/unix"
 )
 
@@ -246,6 +247,33 @@ func TestFilteredUDPConnDropsIgnoredInterface(t *testing.T) {
 			_, _, _, _, err = fc.ReadMsgUDPAddrPort(buf, nil)
 			expectTimeout("ReadMsgUDPAddrPort", err)
 
+			if n, err := fc.ReadBatch(nil, 0); n != 0 || err != nil {
+				t.Fatalf("ReadBatch(nil) = (%d, %v), want (0, nil)", n, err)
+			}
+
+			send("drop-readbatch-largeoob")
+			batchMsgs := []ipv4.Message{{
+				Buffers: [][]byte{buf},
+				OOB:     make([]byte, 128),
+			}}
+			_ = fc.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+			_, err = fc.ReadBatch(batchMsgs, 0)
+			expectTimeout("ReadBatch(large oob)", err)
+			if batchMsgs[0].N != 0 || batchMsgs[0].NN != 0 || batchMsgs[0].Addr != nil {
+				t.Fatalf("ReadBatch(large oob) leaked dropped packet fields: %+v", batchMsgs[0])
+			}
+
+			send("drop-readbatch-niloob")
+			batchNilOOB := []ipv4.Message{{
+				Buffers: [][]byte{buf},
+			}}
+			_ = fc.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+			_, err = fc.ReadBatch(batchNilOOB, 0)
+			expectTimeout("ReadBatch(nil oob)", err)
+			if batchNilOOB[0].OOB != nil || batchNilOOB[0].NN != 0 {
+				t.Fatalf("ReadBatch(nil oob) corrupted caller OOB: %+v", batchNilOOB[0])
+			}
+
 			// After undoing the ignore registration, packets from lo0 must be delivered normally.
 			undo()
 			send("deliver-after-undo")
@@ -256,6 +284,16 @@ func TestFilteredUDPConnDropsIgnoredInterface(t *testing.T) {
 			}
 			if string(buf[:n]) != "deliver-after-undo" || from == nil {
 				t.Fatalf("unexpected payload %q from %v", string(buf[:n]), from)
+			}
+
+			send("deliver-readbatch-after-undo")
+			_ = fc.SetReadDeadline(time.Now().Add(time.Second))
+			batchCount, err := fc.ReadBatch(batchMsgs, 0)
+			if err != nil || batchCount != 1 {
+				t.Fatalf("ReadBatch after undo = (%d, %v), want (1, nil)", batchCount, err)
+			}
+			if string(buf[:batchMsgs[0].N]) != "deliver-readbatch-after-undo" || batchMsgs[0].Addr == nil || batchMsgs[0].NN == 0 {
+				t.Fatalf("ReadBatch unexpected message: payload=%q addr=%v nn=%d", string(buf[:batchMsgs[0].N]), batchMsgs[0].Addr, batchMsgs[0].NN)
 			}
 		})
 	}
@@ -273,8 +311,9 @@ func TestDefaultSystemDialerDarwinTunUDP(t *testing.T) {
 	dialer := &DefaultSystemDialer{}
 	dest := net.UDPDestination(net.IPAddress(gonet.IPv4(127, 0, 0, 1)), 53)
 
-	// IPv4 TUN inbound must open a single-family udp4 socket so it cannot live-collide
-	// with a local udp4 0.0.0.0:port socket on Darwin.
+	// Even when triggered by an IPv4 TUN inbound, outbound UDP must stay
+	// dual-stack so family-changing transports (e.g. UDPHop remote IPv4->IPv6
+	// hops or Full-Cone mixed-family writes) can reuse the socket for IPv6.
 	tunCtx := session.ContextWithInbound(context.Background(), &session.Inbound{
 		Name:   "tun",
 		Source: net.UDPDestination(net.IPAddress(gonet.IPv4(172, 18, 0, 2)), 62120),
@@ -293,24 +332,43 @@ func TestDefaultSystemDialerDarwinTunUDP(t *testing.T) {
 		t.Fatalf("expected *filteredUDPConn, got %T", wrapper.PacketConn)
 	}
 	localUDP := wrapper.PacketConn.LocalAddr().(*gonet.UDPAddr)
-	if localUDP.IP.To4() == nil {
-		t.Fatalf("IPv4 TUN outbound UDP bound to %v, want IPv4-only udp4 socket", localUDP)
+	if localUDP.IP.To4() != nil {
+		t.Fatalf("IPv4 TUN outbound UDP bound to %v, want dual-stack [::] socket", localUDP)
 	}
 
-	// Verify quic-go's OOBCapablePacketConn methods remain intact on the wrapped PacketConn.
-	type oobCapable interface {
+	// Verify an IPv6 WriteTo succeeds on the socket opened for an IPv4 TUN inbound.
+	if v6Peer, err := gonet.ListenUDP("udp6", &gonet.UDPAddr{IP: gonet.IPv6loopback, Port: 0}); err == nil {
+		defer v6Peer.Close()
+		v6Addr := v6Peer.LocalAddr().(*gonet.UDPAddr)
+		if _, err := wrapper.PacketConn.WriteTo([]byte("v6-hop"), v6Addr); err != nil {
+			t.Fatalf("WriteTo IPv6 destination on IPv4-TUN-initiated socket failed: %v", err)
+		}
+		_ = v6Peer.SetReadDeadline(time.Now().Add(time.Second))
+		v6Buf := make([]byte, 32)
+		n, _, err := v6Peer.ReadFromUDP(v6Buf)
+		if err != nil || string(v6Buf[:n]) != "v6-hop" {
+			t.Fatalf("IPv6 peer read = (%q, %v), want (\"v6-hop\", nil)", string(v6Buf[:n]), err)
+		}
+	}
+
+	// Verify quic-go's OOBCapablePacketConn and batchConn interfaces remain intact
+	// so QUIC reads go through filteredUDPConn.ReadBatch instead of bypassing via SyscallConn.
+	type quicBatchCapable interface {
 		gonet.PacketConn
 		gonet.Conn
 		SyscallConn() (syscall.RawConn, error)
 		SetReadBuffer(int) error
 		ReadMsgUDP(b, oob []byte) (n, oobn, flags int, addr *gonet.UDPAddr, err error)
 		WriteMsgUDP(b, oob []byte, addr *gonet.UDPAddr) (n, oobn int, err error)
+		ReadBatch(ms []ipv4.Message, flags int) (int, error)
 	}
-	if _, ok := wrapper.PacketConn.(oobCapable); !ok {
-		t.Fatalf("%T no longer implements OOBCapablePacketConn", wrapper.PacketConn)
+	bc, ok := wrapper.PacketConn.(quicBatchCapable)
+	if !ok {
+		t.Fatalf("%T does not implement quic-go OOBCapablePacketConn + batchConn", wrapper.PacketConn)
 	}
 
-	// Verify PacketConnWrapper.Read / ReadFrom drops a packet arriving on the ignored interface.
+	// Verify both PacketConnWrapper.Read and quic-go's ReadBatch path drop packets
+	// arriving on the ignored interface.
 	sender, err := gonet.DialUDP("udp4", nil, &gonet.UDPAddr{IP: gonet.IPv4(127, 0, 0, 1), Port: localUDP.Port})
 	if err != nil {
 		t.Fatal(err)
@@ -325,26 +383,19 @@ func TestDefaultSystemDialerDarwinTunUDP(t *testing.T) {
 		t.Fatal("wrapper.Read delivered a packet from the ignored interface")
 	}
 
-	// Non-TUN inbound keeps dual-stack udp46 (for FullCone mixed IPv4/IPv6).
-	socksCtx := session.ContextWithInbound(context.Background(), &session.Inbound{
-		Name:   "socks",
-		Source: net.UDPDestination(net.IPAddress(gonet.IPv4(127, 0, 0, 1)), 54321),
-	})
-	socksConn, err := dialer.Dial(socksCtx, nil, dest, nil)
-	if err != nil {
+	if _, err := sender.Write([]byte("quic-batch-ignored")); err != nil {
 		t.Fatal(err)
 	}
-	defer socksConn.Close()
-	socksWrapper := socksConn.(*net.PacketConnWrapper)
-	if _, ok := socksWrapper.PacketConn.(*filteredUDPConn); !ok {
-		t.Fatalf("expected *filteredUDPConn for non-TUN while TUN is active, got %T", socksWrapper.PacketConn)
-	}
-	socksLocal := socksWrapper.PacketConn.LocalAddr().(*gonet.UDPAddr)
-	if socksLocal.IP.To4() != nil {
-		t.Fatalf("non-TUN outbound UDP bound to %v, want dual-stack [::]", socksLocal)
+	_ = wrapper.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+	msgs := []ipv4.Message{{
+		Buffers: [][]byte{buf},
+		OOB:     make([]byte, 128),
+	}}
+	if _, err := bc.ReadBatch(msgs, 0); err == nil {
+		t.Fatal("ReadBatch delivered a packet from the ignored interface")
 	}
 
-	// Verify ReadFromUDPAddrPort returns netip.AddrPort cleanly after undo.
+	// Verify ReadFromUDPAddrPort and ReadBatch deliver normally after undo.
 	undo()
 	if _, err := sender.Write([]byte("after-undo")); err != nil {
 		t.Fatal(err)
@@ -353,6 +404,15 @@ func TestDefaultSystemDialerDarwinTunUDP(t *testing.T) {
 	n, ap, err := wrapper.PacketConn.(*filteredUDPConn).ReadFromUDPAddrPort(buf)
 	if err != nil || string(buf[:n]) != "after-undo" || !ap.IsValid() {
 		t.Fatalf("ReadFromUDPAddrPort after undo = (%q, %v, %v)", string(buf[:n]), ap, err)
+	}
+
+	if _, err := sender.Write([]byte("batch-after-undo")); err != nil {
+		t.Fatal(err)
+	}
+	_ = wrapper.SetReadDeadline(time.Now().Add(time.Second))
+	batchN, err := bc.ReadBatch(msgs, 0)
+	if err != nil || batchN != 1 || string(buf[:msgs[0].N]) != "batch-after-undo" {
+		t.Fatalf("ReadBatch after undo = (%d, %q, %v)", batchN, string(buf[:msgs[0].N]), err)
 	}
 }
 

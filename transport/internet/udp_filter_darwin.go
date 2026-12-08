@@ -3,7 +3,6 @@
 package internet
 
 import (
-	"context"
 	"encoding/binary"
 	gonet "net"
 	"net/netip"
@@ -11,7 +10,7 @@ import (
 	"sync/atomic"
 
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/session"
+	"golang.org/x/net/ipv4"
 	"golang.org/x/sys/unix"
 )
 
@@ -88,25 +87,6 @@ func isIgnoredUDPInputInterface(ifIndex int) bool {
 	return false
 }
 
-// outboundUDPNetwork selects the ListenPacket network for outbound UDP sockets
-// on Darwin. An IPv4 TUN UDP flow can only ever communicate with IPv4 peers;
-// binding it as "udp4" instead of dual-stack "udp" prevents XNU from assigning
-// an ephemeral port on a wildcard udp46 socket that is already held by a live
-// local udp4 0.0.0.0:port socket.
-func outboundUDPNetwork(ctx context.Context, srcAddr net.Addr, destAddr *net.UDPAddr) string {
-	if destAddr != nil && destAddr.IP.To4() != nil {
-		if udpSrc, ok := srcAddr.(*net.UDPAddr); ok && udpSrc.IP.Equal(gonet.IPv4zero) {
-			if inbound := session.InboundFromContext(ctx); inbound != nil &&
-				inbound.Name == "tun" &&
-				inbound.Source.Address != nil &&
-				inbound.Source.Address.Family().IsIPv4() {
-				return "udp4"
-			}
-		}
-	}
-	return srcAddr.Network()
-}
-
 func wrapOutboundUDPConn(conn net.PacketConn) net.PacketConn {
 	if !hasIgnoredUDPInputInterfaces() {
 		return conn
@@ -118,7 +98,10 @@ func wrapOutboundUDPConn(conn net.PacketConn) net.PacketConn {
 	if err := enablePktInfo(uc); err != nil {
 		return conn
 	}
-	return &filteredUDPConn{UDPConn: uc}
+	return &filteredUDPConn{
+		UDPConn: uc,
+		batch:   ipv4.NewPacketConn(uc),
+	}
 }
 
 func enablePktInfo(uc *gonet.UDPConn) error {
@@ -139,10 +122,11 @@ func enablePktInfo(uc *gonet.UDPConn) error {
 }
 
 // filteredUDPConn embeds *net.UDPConn (preserving syscall.Conn / OOBCapablePacketConn)
-// and drops datagrams arriving on interfaces registered with
-// IgnoreOutboundUDPFromInterface.
+// and implements ReadBatch (for quic-go's batchConn fast path), dropping datagrams
+// arriving on interfaces registered with IgnoreOutboundUDPFromInterface.
 type filteredUDPConn struct {
 	*gonet.UDPConn
+	batch *ipv4.PacketConn
 }
 
 const filteredUDPOOBSize = 128
@@ -245,6 +229,60 @@ func (c *filteredUDPConn) ReadMsgUDPAddrPort(b, oob []byte) (int, int, int, neti
 			flags |= unix.MSG_CTRUNC
 		}
 		return n, copied, flags, addr, nil
+	}
+}
+
+func (c *filteredUDPConn) ReadBatch(ms []ipv4.Message, flags int) (int, error) {
+	if len(ms) == 0 {
+		return 0, nil
+	}
+	if len(ms[0].OOB) >= filteredUDPOOBSize {
+		for {
+			n, err := c.batch.ReadBatch(ms[:1], flags)
+			if err != nil || n == 0 {
+				return n, err
+			}
+			if idx, ok := parsePktInfoIfIndex(ms[0].OOB[:ms[0].NN]); ok && isIgnoredUDPInputInterface(idx) {
+				if flags&unix.MSG_PEEK != 0 {
+					_, _ = c.batch.ReadBatch(ms[:1], flags&^unix.MSG_PEEK)
+				}
+				ms[0].N = 0
+				ms[0].NN = 0
+				ms[0].Flags = 0
+				ms[0].Addr = nil
+				continue
+			}
+			return n, nil
+		}
+	}
+	var localOOB [filteredUDPOOBSize]byte
+	origOOB := ms[0].OOB
+	for {
+		ms[0].OOB = localOOB[:]
+		n, err := c.batch.ReadBatch(ms[:1], flags)
+		ms[0].OOB = origOOB
+		if err != nil || n == 0 {
+			ms[0].NN = 0
+			return n, err
+		}
+		if idx, ok := parsePktInfoIfIndex(localOOB[:ms[0].NN]); ok && isIgnoredUDPInputInterface(idx) {
+			if flags&unix.MSG_PEEK != 0 {
+				ms[0].OOB = localOOB[:]
+				_, _ = c.batch.ReadBatch(ms[:1], flags&^unix.MSG_PEEK)
+				ms[0].OOB = origOOB
+			}
+			ms[0].N = 0
+			ms[0].NN = 0
+			ms[0].Flags = 0
+			ms[0].Addr = nil
+			continue
+		}
+		copied := copy(origOOB, localOOB[:ms[0].NN])
+		if len(origOOB) > 0 && copied < ms[0].NN {
+			ms[0].Flags |= unix.MSG_CTRUNC
+		}
+		ms[0].NN = copied
+		return n, nil
 	}
 }
 
