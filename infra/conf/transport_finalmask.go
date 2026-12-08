@@ -32,7 +32,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet/finalmask/proxyprotocol"
 	"github.com/xtls/xray-core/transport/internet/finalmask/realm"
 	"github.com/xtls/xray-core/transport/internet/finalmask/salamander"
-	"github.com/xtls/xray-core/transport/internet/finalmask/sudoku"
+	"github.com/xtls/xray-core/transport/internet/finalmask/tsudoku"
 	"github.com/xtls/xray-core/transport/internet/finalmask/udphop"
 	"github.com/xtls/xray-core/transport/internet/finalmask/xdns"
 	"github.com/xtls/xray-core/transport/internet/finalmask/xicmp"
@@ -84,7 +84,7 @@ var (
 		"header-custom":  func() interface{} { return new(HeaderCustomTCP) },
 		"proxy-protocol": func() interface{} { return new(ProxyProtocol) },
 		"fragment":       func() interface{} { return new(FragmentMask) },
-		"sudoku":         func() interface{} { return new(Sudoku) },
+		"tsudoku":        func() interface{} { return new(Tsudoku) },
 		"xmc":            func() interface{} { return new(XMC) },
 	}, "type", "settings")
 
@@ -94,7 +94,7 @@ var (
 		"mkcp-legacy":   func() interface{} { return new(MkcpLegacy) },
 		"noise":         func() interface{} { return new(NoiseMask) },
 		"salamander":    func() interface{} { return new(Salamander) },
-		"sudoku":        func() interface{} { return new(Sudoku) },
+		"tsudoku":       func() interface{} { return new(Tsudoku) },
 		"xdns":          func() interface{} { return new(XDNS) },
 		"xicmp":         func() interface{} { return new(Xicmp) },
 		"realm":         func() interface{} { return new(Realm) },
@@ -817,50 +817,6 @@ func (c *Salamander) Build() (proto.Message, error) {
 	}, nil
 }
 
-type Sudoku struct {
-	Password string `json:"password"`
-	ASCII    string `json:"ascii"`
-
-	CustomTable       string   `json:"customTable"`
-	LegacyCustomTable string   `json:"custom_table"`
-	CustomTables      []string `json:"customTables"`
-	LegacyCustomSets  []string `json:"custom_tables"`
-
-	PaddingMin       uint32 `json:"paddingMin"`
-	LegacyPaddingMin uint32 `json:"padding_min"`
-	PaddingMax       uint32 `json:"paddingMax"`
-	LegacyPaddingMax uint32 `json:"padding_max"`
-}
-
-func (c *Sudoku) Build() (proto.Message, error) {
-	customTable := c.CustomTable
-	if customTable == "" {
-		customTable = c.LegacyCustomTable
-	}
-	customTables := c.CustomTables
-	if len(customTables) == 0 {
-		customTables = c.LegacyCustomSets
-	}
-
-	paddingMin := c.PaddingMin
-	if paddingMin == 0 {
-		paddingMin = c.LegacyPaddingMin
-	}
-	paddingMax := c.PaddingMax
-	if paddingMax == 0 {
-		paddingMax = c.LegacyPaddingMax
-	}
-
-	return &sudoku.Config{
-		Password:     c.Password,
-		Ascii:        c.ASCII,
-		CustomTable:  customTable,
-		CustomTables: customTables,
-		PaddingMin:   paddingMin,
-		PaddingMax:   paddingMax,
-	}, nil
-}
-
 type XDNSDomain struct {
 	Names      []string `json:"names"`
 	LenLimit   int32    `json:"lenLimit"`
@@ -1489,4 +1445,18 @@ type FinalMask struct {
 	Tcp        []Mask            `json:"tcp"`
 	Udp        []Mask            `json:"udp"`
 	QuicParams *QuicParamsConfig `json:"quicParams"`
+}
+
+// Tsudoku is the finalmask settings of tsudoku. Its key is not set here: it is
+// taken from the protocol of the inbound or outbound, see bindTsudokuKey.
+type Tsudoku struct {
+	PaddingRate float64 `json:"paddingRate"`
+	LowEntropy  bool    `json:"lowEntropy"`
+}
+
+func (c *Tsudoku) Build() (proto.Message, error) {
+	if c.PaddingRate < 0 || c.PaddingRate > 1 {
+		return nil, errors.New(`tsudoku: "paddingRate" must be between 0 and 1`)
+	}
+	return &tsudoku.Config{PaddingRate: c.PaddingRate, LowEntropy: c.LowEntropy}, nil
 }

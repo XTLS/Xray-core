@@ -192,6 +192,9 @@ func (c *InboundDetourConfig) Build() (*core.InboundHandlerConfig, error) {
 	if err := validateXDrive(ts, receiverSettings.StreamSettings, receiverSettings.PortList); err != nil {
 		return nil, err
 	}
+	if err := bindTsudokuKey(ts, receiverSettings.StreamSettings, true); err != nil {
+		return nil, err
+	}
 
 	return &core.InboundHandlerConfig{
 		Tag:              c.Tag,
@@ -379,6 +382,9 @@ func (c *OutboundDetourConfig) Build() (*core.OutboundHandlerConfig, error) {
 		}
 	}
 	if err := validateXDrive(ts, senderSettings.StreamSettings, nil); err != nil {
+		return nil, err
+	}
+	if err := bindTsudokuKey(ts, senderSettings.StreamSettings, false); err != nil {
 		return nil, err
 	}
 	if err := validateOutboundTransportSecurity(rawConfig, senderSettings); err != nil {
