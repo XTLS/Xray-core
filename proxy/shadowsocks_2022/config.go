@@ -2,6 +2,7 @@ package shadowsocks_2022
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 
 	"google.golang.org/protobuf/proto"
@@ -12,6 +13,9 @@ import (
 // MemoryAccount is an account type converted from Account.
 type MemoryAccount struct {
 	Key []byte
+
+	Ctx    context.Context
+	Cancel context.CancelFunc
 }
 
 // AsAccount implements protocol.AsAccount.

@@ -1,6 +1,7 @@
 package vmess
 
 import (
+	"context"
 	"strings"
 
 	"google.golang.org/protobuf/proto"
@@ -19,6 +20,9 @@ type MemoryAccount struct {
 
 	AuthenticatedLengthExperiment bool
 	NoTerminationSignal           bool
+
+	Ctx    context.Context
+	Cancel context.CancelFunc
 }
 
 // Equals implements protocol.Account.
