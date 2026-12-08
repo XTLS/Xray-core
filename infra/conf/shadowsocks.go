@@ -180,11 +180,11 @@ func buildShadowsocks2022(v *ShadowsocksServerConfig) (proto.Message, error) {
 
 type ShadowsocksClientConfig struct {
 	Address  Address `json:"address"`
-	Port     uint16   `json:"port"`
-	Level    byte     `json:"level"`
-	Email    string   `json:"email"`
-	Cipher   string   `json:"method"`
-	Password string   `json:"password"`
+	Port     uint16  `json:"port"`
+	Level    byte    `json:"level"`
+	Email    string  `json:"email"`
+	Cipher   string  `json:"method"`
+	Password string  `json:"password"`
 
 	LegacyServers json.RawMessage `json:"servers"` // removed legacy nested format
 }
