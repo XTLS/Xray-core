@@ -42,7 +42,7 @@ func newParityServer(t *testing.T, pinned protocolVersion) (*serverConn, net.Con
 		_ = serverRaw.Close()
 	})
 
-	server, err := wrapConnServer(serverRaw, pinned, []loginProfile{{Username: "TestUser"}}, "password", x509.MarshalPKCS1PrivateKey(key), publicKey, nil, nil, DefaultDataChannel, DefaultPaddingChannel)
+	server, err := wrapConnServer(serverRaw, pinned, []loginProfile{{Username: "TestUser"}}, "password", x509.MarshalPKCS1PrivateKey(key), publicKey, nil, nil, nil, DefaultDataChannel, DefaultPaddingChannel)
 	if err != nil {
 		t.Fatal(err)
 	}

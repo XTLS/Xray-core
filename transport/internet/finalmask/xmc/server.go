@@ -82,6 +82,9 @@ type serverConn struct {
 	dataChannel     string
 	paddingChannel  string
 	yggdrasil       *yggdrasilVerifier
+	// yggdrasilAllow is the optional UUID allow list from the configuration: nil
+	// or empty keeps the API open, non-empty is a strict whitelist.
+	yggdrasilAllow  map[UUID]string
 	paddingSchedule []paddingTurn
 	packet          *tickStream
 	deadlines       *connectionDeadlines
@@ -520,6 +523,9 @@ func (c *serverConn) login() error {
 		profile, err = c.verifyYggdrasilLogin(string(username), uuid, serverID)
 		if err != nil {
 			reason = yggdrasilRejectReason(err)
+		} else if !c.yggdrasilAllows(profile) {
+			logYggdrasilNotAllowed(profile)
+			reason = disconnectNotWhitelisted
 		}
 	} else {
 		// verify password
@@ -849,7 +855,7 @@ func (c *serverConn) SetWriteDeadline(t time.Time) error {
 	return c.deadlines.setWriteDeadline(t)
 }
 
-func wrapConnServer(c net.Conn, protocol protocolVersion, profiles []loginProfile, password string, rsaPrivateKeyDER []byte, rsaPublicKey []byte, paddingSchedule []paddingTurn, yggdrasil *yggdrasilVerifier, dataChannel, paddingChannel string) (*serverConn, error) {
+func wrapConnServer(c net.Conn, protocol protocolVersion, profiles []loginProfile, password string, rsaPrivateKeyDER []byte, rsaPublicKey []byte, paddingSchedule []paddingTurn, yggdrasil *yggdrasilVerifier, yggdrasilAllow map[UUID]string, dataChannel, paddingChannel string) (*serverConn, error) {
 	if len(profiles) == 0 && yggdrasil == nil {
 		return nil, fmt.Errorf("empty profiles")
 	}
@@ -877,6 +883,7 @@ func wrapConnServer(c net.Conn, protocol protocolVersion, profiles []loginProfil
 		dataChannel:     dataChannel,
 		paddingChannel:  paddingChannel,
 		yggdrasil:       yggdrasil,
+		yggdrasilAllow:  yggdrasilAllow,
 		paddingSchedule: paddingSchedule,
 		deadlines:       newConnectionDeadlines(c),
 		done:            make(chan struct{}),

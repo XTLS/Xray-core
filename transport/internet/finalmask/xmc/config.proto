@@ -16,6 +16,14 @@ message Profile {
     string textures_signature = 4;
 }
 
+message YggdrasilAllow {
+    // Player UUID, with or without hyphens. It is normalized and is the only
+    // field compared.
+    bytes uuid = 1;
+    // Player name, for logs and readability only. It is never matched.
+    string name = 2;
+}
+
 message Yggdrasil {
     // API root of a third-party Yggdrasil API server, for example
     // https://skin.example.com/api/yggdrasil. The client logs in to this API
@@ -30,6 +38,14 @@ message Yggdrasil {
     string password = 3;
     // Optional player name. Required when the account owns several players.
     string player = 4;
+    // UUID allow list, like vanilla's whitelist.json. Absent or empty keeps the
+    // API open to every player it verifies; a non-empty list is a strict allow
+    // list, and a verified player whose UUID is not in it is rejected with
+    // multiplayer.disconnect.not_whitelisted, exactly like the vanilla
+    // whitelist. Checked after hasJoined and before Login Finished, so a
+    // player who is not listed still cannot probe whether the server is
+    // whitelisted. Server side only.
+    repeated YggdrasilAllow allow = 5;
 }
 
 message Config {

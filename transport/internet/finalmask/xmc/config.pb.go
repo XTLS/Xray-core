@@ -92,6 +92,61 @@ func (x *Profile) GetTexturesSignature() string {
 	return ""
 }
 
+type YggdrasilAllow struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Player UUID, with or without hyphens. It is normalized and is the only
+	// field compared.
+	Uuid []byte `protobuf:"bytes,1,opt,name=uuid,proto3" json:"uuid,omitempty"`
+	// Player name, for logs and readability only. It is never matched.
+	Name          string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *YggdrasilAllow) Reset() {
+	*x = YggdrasilAllow{}
+	mi := &file_transport_internet_finalmask_xmc_config_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *YggdrasilAllow) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*YggdrasilAllow) ProtoMessage() {}
+
+func (x *YggdrasilAllow) ProtoReflect() protoreflect.Message {
+	mi := &file_transport_internet_finalmask_xmc_config_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use YggdrasilAllow.ProtoReflect.Descriptor instead.
+func (*YggdrasilAllow) Descriptor() ([]byte, []int) {
+	return file_transport_internet_finalmask_xmc_config_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *YggdrasilAllow) GetUuid() []byte {
+	if x != nil {
+		return x.Uuid
+	}
+	return nil
+}
+
+func (x *YggdrasilAllow) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
 type Yggdrasil struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// API root of a third-party Yggdrasil API server, for example
@@ -106,14 +161,22 @@ type Yggdrasil struct {
 	Username string `protobuf:"bytes,2,opt,name=username,proto3" json:"username,omitempty"`
 	Password string `protobuf:"bytes,3,opt,name=password,proto3" json:"password,omitempty"`
 	// Optional player name. Required when the account owns several players.
-	Player        string `protobuf:"bytes,4,opt,name=player,proto3" json:"player,omitempty"`
+	Player string `protobuf:"bytes,4,opt,name=player,proto3" json:"player,omitempty"`
+	// UUID allow list, like vanilla's whitelist.json. Absent or empty keeps the
+	// API open to every player it verifies; a non-empty list is a strict allow
+	// list, and a verified player whose UUID is not in it is rejected with
+	// multiplayer.disconnect.not_whitelisted, exactly like the vanilla
+	// whitelist. Checked after hasJoined and before Login Finished, so a
+	// player who is not listed still cannot probe whether the server is
+	// whitelisted. Server side only.
+	Allow         []*YggdrasilAllow `protobuf:"bytes,5,rep,name=allow,proto3" json:"allow,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Yggdrasil) Reset() {
 	*x = Yggdrasil{}
-	mi := &file_transport_internet_finalmask_xmc_config_proto_msgTypes[1]
+	mi := &file_transport_internet_finalmask_xmc_config_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -125,7 +188,7 @@ func (x *Yggdrasil) String() string {
 func (*Yggdrasil) ProtoMessage() {}
 
 func (x *Yggdrasil) ProtoReflect() protoreflect.Message {
-	mi := &file_transport_internet_finalmask_xmc_config_proto_msgTypes[1]
+	mi := &file_transport_internet_finalmask_xmc_config_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -138,7 +201,7 @@ func (x *Yggdrasil) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Yggdrasil.ProtoReflect.Descriptor instead.
 func (*Yggdrasil) Descriptor() ([]byte, []int) {
-	return file_transport_internet_finalmask_xmc_config_proto_rawDescGZIP(), []int{1}
+	return file_transport_internet_finalmask_xmc_config_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *Yggdrasil) GetApi() string {
@@ -167,6 +230,13 @@ func (x *Yggdrasil) GetPlayer() string {
 		return x.Player
 	}
 	return ""
+}
+
+func (x *Yggdrasil) GetAllow() []*YggdrasilAllow {
+	if x != nil {
+		return x.Allow
+	}
+	return nil
 }
 
 type Config struct {
@@ -213,7 +283,7 @@ type Config struct {
 
 func (x *Config) Reset() {
 	*x = Config{}
-	mi := &file_transport_internet_finalmask_xmc_config_proto_msgTypes[2]
+	mi := &file_transport_internet_finalmask_xmc_config_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -225,7 +295,7 @@ func (x *Config) String() string {
 func (*Config) ProtoMessage() {}
 
 func (x *Config) ProtoReflect() protoreflect.Message {
-	mi := &file_transport_internet_finalmask_xmc_config_proto_msgTypes[2]
+	mi := &file_transport_internet_finalmask_xmc_config_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -238,7 +308,7 @@ func (x *Config) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Config.ProtoReflect.Descriptor instead.
 func (*Config) Descriptor() ([]byte, []int) {
-	return file_transport_internet_finalmask_xmc_config_proto_rawDescGZIP(), []int{2}
+	return file_transport_internet_finalmask_xmc_config_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Config) GetPassword() string {
@@ -340,7 +410,7 @@ type Padding struct {
 
 func (x *Padding) Reset() {
 	*x = Padding{}
-	mi := &file_transport_internet_finalmask_xmc_config_proto_msgTypes[3]
+	mi := &file_transport_internet_finalmask_xmc_config_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -352,7 +422,7 @@ func (x *Padding) String() string {
 func (*Padding) ProtoMessage() {}
 
 func (x *Padding) ProtoReflect() protoreflect.Message {
-	mi := &file_transport_internet_finalmask_xmc_config_proto_msgTypes[3]
+	mi := &file_transport_internet_finalmask_xmc_config_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -365,7 +435,7 @@ func (x *Padding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Padding.ProtoReflect.Descriptor instead.
 func (*Padding) Descriptor() ([]byte, []int) {
-	return file_transport_internet_finalmask_xmc_config_proto_rawDescGZIP(), []int{3}
+	return file_transport_internet_finalmask_xmc_config_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Padding) GetLengthMin() int64 {
@@ -412,12 +482,16 @@ const file_transport_internet_finalmask_xmc_config_proto_rawDesc = "" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x12\n" +
 	"\x04uuid\x18\x02 \x01(\fR\x04uuid\x12%\n" +
 	"\x0etextures_value\x18\x03 \x01(\tR\rtexturesValue\x12-\n" +
-	"\x12textures_signature\x18\x04 \x01(\tR\x11texturesSignature\"m\n" +
+	"\x12textures_signature\x18\x04 \x01(\tR\x11texturesSignature\"8\n" +
+	"\x0eYggdrasilAllow\x12\x12\n" +
+	"\x04uuid\x18\x01 \x01(\fR\x04uuid\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"\xba\x01\n" +
 	"\tYggdrasil\x12\x10\n" +
 	"\x03api\x18\x01 \x01(\tR\x03api\x12\x1a\n" +
 	"\busername\x18\x02 \x01(\tR\busername\x12\x1a\n" +
 	"\bpassword\x18\x03 \x01(\tR\bpassword\x12\x16\n" +
-	"\x06player\x18\x04 \x01(\tR\x06player\"\x92\x04\n" +
+	"\x06player\x18\x04 \x01(\tR\x06player\x12K\n" +
+	"\x05allow\x18\x05 \x03(\v25.xray.transport.internet.finalmask.xmc.YggdrasilAllowR\x05allow\"\x92\x04\n" +
 	"\x06Config\x12\x1a\n" +
 	"\bpassword\x18\x01 \x01(\tR\bpassword\x12&\n" +
 	"\x0frsa_private_key\x18\b \x01(\fR\rrsaPrivateKey\x12$\n" +
@@ -454,22 +528,24 @@ func file_transport_internet_finalmask_xmc_config_proto_rawDescGZIP() []byte {
 	return file_transport_internet_finalmask_xmc_config_proto_rawDescData
 }
 
-var file_transport_internet_finalmask_xmc_config_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_transport_internet_finalmask_xmc_config_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_transport_internet_finalmask_xmc_config_proto_goTypes = []any{
-	(*Profile)(nil),   // 0: xray.transport.internet.finalmask.xmc.Profile
-	(*Yggdrasil)(nil), // 1: xray.transport.internet.finalmask.xmc.Yggdrasil
-	(*Config)(nil),    // 2: xray.transport.internet.finalmask.xmc.Config
-	(*Padding)(nil),   // 3: xray.transport.internet.finalmask.xmc.Padding
+	(*Profile)(nil),        // 0: xray.transport.internet.finalmask.xmc.Profile
+	(*YggdrasilAllow)(nil), // 1: xray.transport.internet.finalmask.xmc.YggdrasilAllow
+	(*Yggdrasil)(nil),      // 2: xray.transport.internet.finalmask.xmc.Yggdrasil
+	(*Config)(nil),         // 3: xray.transport.internet.finalmask.xmc.Config
+	(*Padding)(nil),        // 4: xray.transport.internet.finalmask.xmc.Padding
 }
 var file_transport_internet_finalmask_xmc_config_proto_depIdxs = []int32{
-	0, // 0: xray.transport.internet.finalmask.xmc.Config.profiles:type_name -> xray.transport.internet.finalmask.xmc.Profile
-	3, // 1: xray.transport.internet.finalmask.xmc.Config.paddings:type_name -> xray.transport.internet.finalmask.xmc.Padding
-	1, // 2: xray.transport.internet.finalmask.xmc.Config.yggdrasil:type_name -> xray.transport.internet.finalmask.xmc.Yggdrasil
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	1, // 0: xray.transport.internet.finalmask.xmc.Yggdrasil.allow:type_name -> xray.transport.internet.finalmask.xmc.YggdrasilAllow
+	0, // 1: xray.transport.internet.finalmask.xmc.Config.profiles:type_name -> xray.transport.internet.finalmask.xmc.Profile
+	4, // 2: xray.transport.internet.finalmask.xmc.Config.paddings:type_name -> xray.transport.internet.finalmask.xmc.Padding
+	2, // 3: xray.transport.internet.finalmask.xmc.Config.yggdrasil:type_name -> xray.transport.internet.finalmask.xmc.Yggdrasil
+	4, // [4:4] is the sub-list for method output_type
+	4, // [4:4] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_transport_internet_finalmask_xmc_config_proto_init() }
@@ -483,7 +559,7 @@ func file_transport_internet_finalmask_xmc_config_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_transport_internet_finalmask_xmc_config_proto_rawDesc), len(file_transport_internet_finalmask_xmc_config_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
