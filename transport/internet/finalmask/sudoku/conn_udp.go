@@ -1,108 +1,61 @@
 package sudoku
 
 import (
-	"context"
 	"net"
 	"sync"
-	"time"
 
-	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/buf"
 )
 
+// udpConn masks datagrams, each decoding on its own. Datagrams that do not
+// decode are dropped.
 type udpConn struct {
-	conn   net.PacketConn
-	tables []*table
-	pMin   int
-	pMax   int
+	net.PacketConn
+	dec *datagrams
 
-	readBuf []byte
-
-	readMu  sync.Mutex
-	writeMu sync.Mutex
+	wmu sync.Mutex
+	enc *datagramEncoder
+	out []byte
 }
 
-func NewUDPConn(raw net.PacketConn, config *Config) (net.PacketConn, error) {
-	tables, err := getTables(config)
-	if err != nil {
-		return nil, err
-	}
-
-	pMin, pMax := normalizedPadding(config)
+func newUDPConn(conn net.PacketConn, cfg *Config, tx dir) *udpConn {
+	l := cfg.layout()
 	return &udpConn{
-		conn:    raw,
-		tables:  tables,
-		pMin:    pMin,
-		pMax:    pMax,
-		readBuf: make([]byte, 65535),
-	}, nil
+		PacketConn: conn,
+		dec:        newDatagrams(cfg.derive(datagramLabel, tx^1, nil), l),
+		enc:        newDatagrams(cfg.derive(datagramLabel, tx, nil), l).newEncoder(cfg.PaddingRate),
+	}
 }
 
-func (c *udpConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
-	c.readMu.Lock()
-	defer c.readMu.Unlock()
-
+func (c *udpConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	raw, copied := p, len(p) < buf.Size
+	if copied { // a masked datagram may not fit p: read it whole elsewhere
+		b := buf.New()
+		defer b.Release()
+		raw = b.Extend(buf.Size)
+	}
 	for {
-		n, addr, err = c.conn.ReadFrom(c.readBuf)
+		n, addr, err := c.PacketConn.ReadFrom(raw)
 		if err != nil {
-			return n, addr, err
+			return 0, addr, err
 		}
-
-		decoded := make([]byte, 0, n/4+1)
-		hints := make([]byte, 0, 4)
-		tableIndex := 0
-		hints, decoded, err = decodeBytes(c.tables, &tableIndex, c.readBuf[:n], hints, decoded)
+		m, err := c.dec.Decode(raw, raw[:n]) // in place
 		if err != nil {
-			errors.LogErrorInner(context.Background(), err, "drop packet from ", addr, " with size ", n)
 			continue
 		}
-		if len(hints) != 0 {
-			errors.LogError(context.Background(), "drop packet from ", addr, " with size ", n)
-			continue
+		if copied {
+			m = copy(p, raw[:m])
 		}
-		if len(p) < len(decoded) {
-			errors.LogError(context.Background(), "drop packet from ", addr, " with size ", n)
-			continue
-		}
-		copy(p, decoded)
-		return len(decoded), addr, nil
+		return m, addr, nil
 	}
 }
 
-func (c *udpConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-
-	// UDP decoding restarts at table 0 for every datagram, so encoding must do the same.
-	encoded, err := newCodec(c.tables, c.pMin, c.pMax).encode(p)
-	if err != nil {
-		errors.LogErrorInner(context.Background(), err, "drop packet to ", addr, " with size ", len(p))
-		return 0, nil
-	}
-
-	_, err = c.conn.WriteTo(encoded, addr)
-	if err != nil {
+func (c *udpConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	c.out = c.enc.Append(c.out[:0], p)
+	if _, err := c.PacketConn.WriteTo(c.out, addr); err != nil {
 		return 0, err
 	}
-
 	return len(p), nil
-}
-
-func (c *udpConn) Close() error {
-	return c.conn.Close()
-}
-
-func (c *udpConn) LocalAddr() net.Addr {
-	return c.conn.LocalAddr()
-}
-
-func (c *udpConn) SetDeadline(t time.Time) error {
-	return c.conn.SetDeadline(t)
-}
-
-func (c *udpConn) SetReadDeadline(t time.Time) error {
-	return c.conn.SetReadDeadline(t)
-}
-
-func (c *udpConn) SetWriteDeadline(t time.Time) error {
-	return c.conn.SetWriteDeadline(t)
 }

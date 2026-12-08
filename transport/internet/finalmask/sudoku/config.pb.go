@@ -22,13 +22,13 @@ const (
 )
 
 type Config struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Password      string                 `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"`
-	Ascii         string                 `protobuf:"bytes,2,opt,name=ascii,proto3" json:"ascii,omitempty"`
-	CustomTable   string                 `protobuf:"bytes,3,opt,name=custom_table,json=customTable,proto3" json:"custom_table,omitempty"`
-	PaddingMin    uint32                 `protobuf:"varint,4,opt,name=padding_min,json=paddingMin,proto3" json:"padding_min,omitempty"`
-	PaddingMax    uint32                 `protobuf:"varint,5,opt,name=padding_max,json=paddingMax,proto3" json:"padding_max,omitempty"`
-	CustomTables  []string               `protobuf:"bytes,7,rep,name=custom_tables,json=customTables,proto3" json:"custom_tables,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Pads per data symbol, 0 to 1.
+	PaddingRate float64 `protobuf:"fixed64,1,opt,name=padding_rate,json=paddingRate,proto3" json:"padding_rate,omitempty"`
+	// The low-entropy layout instead of printable ASCII and dense symbols.
+	LowEntropy bool `protobuf:"varint,2,opt,name=low_entropy,json=lowEntropy,proto3" json:"low_entropy,omitempty"`
+	// Not configured: taken from the protocol the mask wraps (see infra/conf).
+	Key           []byte `protobuf:"bytes,3,opt,name=key,proto3" json:"key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -63,44 +63,23 @@ func (*Config) Descriptor() ([]byte, []int) {
 	return file_transport_internet_finalmask_sudoku_config_proto_rawDescGZIP(), []int{0}
 }
 
-func (x *Config) GetPassword() string {
+func (x *Config) GetPaddingRate() float64 {
 	if x != nil {
-		return x.Password
-	}
-	return ""
-}
-
-func (x *Config) GetAscii() string {
-	if x != nil {
-		return x.Ascii
-	}
-	return ""
-}
-
-func (x *Config) GetCustomTable() string {
-	if x != nil {
-		return x.CustomTable
-	}
-	return ""
-}
-
-func (x *Config) GetPaddingMin() uint32 {
-	if x != nil {
-		return x.PaddingMin
+		return x.PaddingRate
 	}
 	return 0
 }
 
-func (x *Config) GetPaddingMax() uint32 {
+func (x *Config) GetLowEntropy() bool {
 	if x != nil {
-		return x.PaddingMax
+		return x.LowEntropy
 	}
-	return 0
+	return false
 }
 
-func (x *Config) GetCustomTables() []string {
+func (x *Config) GetKey() []byte {
 	if x != nil {
-		return x.CustomTables
+		return x.Key
 	}
 	return nil
 }
@@ -109,17 +88,13 @@ var File_transport_internet_finalmask_sudoku_config_proto protoreflect.FileDescr
 
 const file_transport_internet_finalmask_sudoku_config_proto_rawDesc = "" +
 	"\n" +
-	"0transport/internet/finalmask/sudoku/config.proto\x12(xray.transport.internet.finalmask.sudoku\"\xc4\x01\n" +
-	"\x06Config\x12\x1a\n" +
-	"\bpassword\x18\x01 \x01(\tR\bpassword\x12\x14\n" +
-	"\x05ascii\x18\x02 \x01(\tR\x05ascii\x12!\n" +
-	"\fcustom_table\x18\x03 \x01(\tR\vcustomTable\x12\x1f\n" +
-	"\vpadding_min\x18\x04 \x01(\rR\n" +
-	"paddingMin\x12\x1f\n" +
-	"\vpadding_max\x18\x05 \x01(\rR\n" +
-	"paddingMax\x12#\n" +
-	"\rcustom_tables\x18\a \x03(\tR\fcustomTablesB\x9a\x01\n" +
-	",com.xray.transport.internet.finalmask.sudokuP\x01Z=github.com/xtls/xray-core/transport/internet/finalmask/sudoku\xaa\x02(Xray.Transport.Internet.Finalmask.Sudokub\x06proto3"
+	"0transport/internet/finalmask/sudoku/config.proto\x12(xray.transport.internet.finalmask.sudoku\"^\n" +
+	"\x06Config\x12!\n" +
+	"\fpadding_rate\x18\x01 \x01(\x01R\vpaddingRate\x12\x1f\n" +
+	"\vlow_entropy\x18\x02 \x01(\bR\n" +
+	"lowEntropy\x12\x10\n" +
+	"\x03key\x18\x03 \x01(\fR\x03keyB\x9a\x01\n" +
+	",com.xray.transport.internet.finalmask.sudokuP\x01Z=github.com/xtls/Xray-core/transport/internet/finalmask/sudoku\xaa\x02(Xray.Transport.Internet.Finalmask.Sudokub\x06proto3"
 
 var (
 	file_transport_internet_finalmask_sudoku_config_proto_rawDescOnce sync.Once
