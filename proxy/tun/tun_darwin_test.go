@@ -5,11 +5,13 @@ package tun
 import (
 	"context"
 	"net"
+	"os"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/sys/unix"
 )
 
@@ -269,5 +271,30 @@ func TestSetinterfaceSocketFamilies(t *testing.T) {
 			continue
 		}
 		closer.Close()
+	}
+}
+
+func TestDarwinTunCloseUndoesUDPFilter(t *testing.T) {
+	a, _ := newTestSocketpair(t)
+	dupFd, err := unix.FcntlInt(uintptr(a), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	undoCalled := 0
+	realUndo := internet.IgnoreOutboundUDPFromInterface(12345)
+	tun := &DarwinTun{
+		tunFile: os.NewFile(uintptr(dupFd), "utun-test"),
+		tunFd:   dupFd,
+		ownsFd:  false,
+		undoUDPFilter: func() {
+			undoCalled++
+			realUndo()
+		},
+	}
+	if err := tun.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if undoCalled != 1 {
+		t.Fatalf("undoUDPFilter called %d times, want 1", undoCalled)
 	}
 }

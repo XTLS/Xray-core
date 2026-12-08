@@ -93,7 +93,7 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
 				return nil
 			}
 		}
-		packetConn, err := lc.ListenPacket(ctx, srcAddr.Network(), srcAddr.String())
+		packetConn, err := lc.ListenPacket(ctx, outboundUDPNetwork(ctx, srcAddr, destAddr), srcAddr.String())
 		var bindErr *BindError
 		if err != nil && runtime.GOOS == "windows" && go_errors.As(err, &bindErr) {
 			// Keep dual-stack UDP when possible. If the interface cannot bind both
@@ -108,7 +108,7 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
 			return nil, err
 		}
 		return &net.PacketConnWrapper{
-			PacketConn: packetConn,
+			PacketConn: wrapOutboundUDPConn(packetConn),
 			Dest:       destAddr,
 		}, nil
 	}
