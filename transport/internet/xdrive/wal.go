@@ -3,6 +3,8 @@ package xdrive
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"strconv"
@@ -16,10 +18,38 @@ import (
 const (
 	maxCoalescedTicks = 8
 
-	segSuffix = ".seg"
-	endSuffix = ".end"
-	errSuffix = ".err"
+	segSuffix      = ".seg"
+	endSuffix      = ".end"
+	errSuffix      = ".err"
+	commitSuffix   = ".commit"
+	walCommitMagic = "XDWALC01"
+	walCommitBytes = 8 + 8 + sha256.Size
 )
+
+func requiresWALCommit(storage Storage) bool {
+	_, ok := storage.(*templateStorage)
+	return ok
+}
+
+func encodeWALCommit(data []byte) []byte {
+	commit := make([]byte, walCommitBytes)
+	copy(commit, walCommitMagic)
+	binary.BigEndian.PutUint64(commit[8:16], uint64(len(data)))
+	sum := sha256.Sum256(data)
+	copy(commit[16:], sum[:])
+	return commit
+}
+
+func validWALCommit(commit, data []byte) bool {
+	if len(commit) != walCommitBytes || string(commit[:8]) != walCommitMagic || len(data) == 0 || len(data) > maxSegmentBytes {
+		return false
+	}
+	if binary.BigEndian.Uint64(commit[8:16]) != uint64(len(data)) {
+		return false
+	}
+	sum := sha256.Sum256(data)
+	return bytes.Equal(commit[16:], sum[:])
+}
 
 func objectName(prefix string, seq int64, suffix string) string {
 	return fmt.Sprintf("%s/%09d%s", prefix, seq, suffix)
@@ -111,7 +141,7 @@ func (w *walWriter) writeUntil(p []byte, deadline, closing <-chan struct{}) (int
 		accepted += n
 		p = p[n:]
 		if len(w.buf) == w.segmentBytes {
-			if err := w.flushLocked(deadline, closing); err != nil {
+			if err := w.flushLocked(deadline, closing, false); err != nil {
 				return accepted, err
 			}
 		}
@@ -133,7 +163,7 @@ func (w *walWriter) flushLoop() {
 		case <-ticker.C:
 			w.mu.Lock()
 			if !w.closed && w.err == nil && len(w.buf) > 0 && w.readyToFlush() {
-				w.flushLocked(nil, w.stop)
+				w.flushLocked(nil, w.stop, false)
 			}
 			done := w.closed || w.err != nil
 			w.mu.Unlock()
@@ -159,12 +189,8 @@ func (w *walWriter) readyToFlush() bool {
 // flushLocked takes an upload permit before it cuts a segment, waiting without
 // w.mu, so a store that falls behind holds Write back instead of piling up
 // goroutines and chunks. Either stop channel, when closed, ends the wait with
-// errWriteStopped
-func (w *walWriter) flushLocked(deadline, closing <-chan struct{}) error {
-	return w.flushLockedMode(deadline, closing, false)
-}
-
-func (w *walWriter) flushLockedMode(deadline, closing <-chan struct{}, draining bool) error {
+// errWriteStopped.
+func (w *walWriter) flushLocked(deadline, closing <-chan struct{}, draining bool) error {
 	if err := w.ctx.Err(); err != nil {
 		return err
 	}
@@ -261,7 +287,7 @@ func (w *walWriter) Close() error {
 		<-w.flushDone
 
 		w.mu.Lock()
-		flushErr := w.flushLockedMode(nil, nil, true)
+		w.flushLocked(nil, nil, true)
 		w.mu.Unlock()
 		w.wg.Wait()
 
@@ -273,8 +299,6 @@ func (w *walWriter) Close() error {
 			w.closeErr = err
 		case w.ctx.Err() != nil:
 			w.closeErr = w.ctx.Err()
-		case flushErr != nil:
-			w.closeErr = flushErr
 		default:
 			w.closeErr = w.storage.Put(w.ctx, objectName(w.prefix, seq, endSuffix), nil)
 		}
@@ -290,7 +314,6 @@ type walReader struct {
 	seq int64
 
 	ch        chan []byte
-	discard   bool
 	discards  chan string
 	wake      chan struct{}
 	holeSince time.Time
@@ -308,7 +331,6 @@ func newWALReader(ctx context.Context, storage Storage, prefix string, p params,
 		prefix:  prefix,
 		params:  p,
 		ch:      make(chan []byte, p.concurrency),
-		discard: discard,
 		wake:    make(chan struct{}, 1),
 		done:    make(chan struct{}),
 	}
@@ -364,10 +386,7 @@ func (r *walReader) run() {
 		case time.Since(active) < r.eagerWindow:
 			delay = r.minPollInterval
 		default:
-			delay *= 2
-			if delay > r.maxPollInterval {
-				delay = r.maxPollInterval
-			}
+			delay = min(2*delay, r.maxPollInterval)
 		}
 
 		timer := time.NewTimer(delay)
@@ -421,12 +440,11 @@ func (r *walReader) poll() (advanced, eof bool, err error) {
 	}
 
 	for {
-		if _, ok := pending[r.seq]; !ok {
-			if err := r.pendingError(observedThrough >= r.seq); err != nil {
-				return advanced, false, err
-			}
+		entry, ok := pending[r.seq]
+		if !ok {
+			return advanced, false, r.pendingError(observedThrough >= r.seq)
 		}
-		if entry, ok := pending[r.seq]; ok && strings.HasSuffix(entry.Name, errSuffix) {
+		if strings.HasSuffix(entry.Name, errSuffix) {
 			r.queueDiscard(r.prefix + "/" + entry.Name)
 			return advanced, false, errors.New("the peer could not store segment ", r.seq)
 		}
@@ -523,17 +541,18 @@ func (r *walReader) fetch(batch []Entry) ([][]byte, error) {
 			return nil, errors.New("segment exceeds the maximum size")
 		}
 	}
-	commits := make([][]byte, len(batch))
-	commitFailures := make([]error, len(batch))
-	if requiresWALCommit(r.storage) {
-		for i, entry := range batch {
-			wg.Add(1)
-			go func(i int, name string) {
-				defer wg.Done()
-				seq, _ := parseEntry(name)
-				ctx := context.WithValue(r.ctx, maxBodyKey{}, int64(walCommitBytes))
+	needCommit := requiresWALCommit(r.storage)
+	var commits [][]byte
+	var commitFailures []error
+	if needCommit {
+		commits = make([][]byte, len(batch))
+		commitFailures = make([]error, len(batch))
+		ctx := context.WithValue(r.ctx, maxBodyKey{}, int64(walCommitBytes))
+		for i := range batch {
+			wg.Go(func() {
+				seq := r.seq + int64(i) // nextBatch starts at r.seq and has no gaps.
 				commits[i], commitFailures[i] = r.storage.Get(ctx, objectName(r.prefix, seq, commitSuffix))
-			}(i, entry.Name)
+			})
 		}
 		wg.Wait()
 		for _, err := range commitFailures {
@@ -546,7 +565,7 @@ func (r *walReader) fetch(batch []Entry) ([][]byte, error) {
 		if err != nil || len(chunks[i]) == 0 {
 			return chunks[:i], errNotFound
 		}
-		if requiresWALCommit(r.storage) && (commitFailures[i] != nil || !validWALCommit(commits[i], chunks[i])) {
+		if needCommit && (commitFailures[i] != nil || !validWALCommit(commits[i], chunks[i])) {
 			return chunks[:i], errNotFound
 		}
 	}
@@ -554,10 +573,7 @@ func (r *walReader) fetch(batch []Entry) ([][]byte, error) {
 }
 
 func (r *walReader) queueDiscard(name string) {
-	if !r.discard {
-		// Downlink segments stay until the server collects the idle session after sessionTTL.
-		return
-	}
+	// A nil channel leaves downlink segments for the server's idle-session collector.
 	select {
 	case r.discards <- name:
 	default:
@@ -565,9 +581,6 @@ func (r *walReader) queueDiscard(name string) {
 }
 
 func (r *walReader) discardLoop() {
-	if !r.discard {
-		return
-	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
@@ -594,10 +607,8 @@ func (r *walReader) discardLoop() {
 
 func (r *walReader) setErr(err error) {
 	r.errMu.Lock()
-	defer r.errMu.Unlock()
-	if r.err == nil {
-		r.err = err
-	}
+	r.err = err
+	r.errMu.Unlock()
 }
 
 func (r *walReader) Err() error {

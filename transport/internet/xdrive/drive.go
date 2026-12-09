@@ -44,7 +44,6 @@ const (
 )
 
 type (
-	maxBodyKey    struct{}
 	headKey       struct{}
 	mediaHeadKey  struct{} // <-chan struct{}, closed on promotion
 	mediaSeqKey   struct{} // int64, for request retry diagnostics
@@ -353,7 +352,6 @@ func (s *driveStorage) cooling() bool {
 }
 
 var (
-	errSessionInUse = errors.New("session is live or already being collected")
 	errDriveSize    = errors.New("Drive response exceeds size limit")
 	errDriveScope   = errors.New("Drive file does not belong to the announced session")
 	errDriveRange   = errors.New("Drive range not yet available")

@@ -15,11 +15,13 @@ import (
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
-var errNotFound = errors.New("object not found")
+var (
+	errNotFound     = errors.New("object not found")
+	errSessionInUse = errors.New("session is live or already being collected")
+)
 
 type Entry struct {
 	Name                                     string
-	Inline                                   []byte
 	created                                  time.Time // optional backend-supplied creation time on the local clock
 	driveID, driveDescription, driveParentID string    // from the same scoped announcement listing
 }
@@ -97,4 +99,47 @@ func shareKey(streamSettings *internet.MemoryStreamConfig, config *Config) strin
 	}
 	sum := sha256.Sum256(common.Must2(json.Marshal(profile)))
 	return hex.EncodeToString(sum[:])
+}
+
+// Under sharedMu, the empty ID counts roots; session IDs count connections or mark exclusive cleanup (-1).
+type storageOwner struct {
+	backend
+	key      string
+	sessions map[string]int
+}
+
+func (o *storageOwner) hold(id string, delta int) bool {
+	sharedMu.Lock()
+	defer sharedMu.Unlock()
+	if n := o.sessions[id]; n < 0 || n > 0 && delta < 0 {
+		return false
+	}
+	o.sessions[id] += delta
+	return true
+}
+
+func (o *storageOwner) release(id string) error {
+	sharedMu.Lock()
+	if o.sessions[id]--; o.sessions[id] <= 0 {
+		delete(o.sessions, id) // Drop the last holder, including an exclusive cleanup (-1).
+	}
+	if len(o.sessions) == 0 {
+		delete(shared, o.key)
+		sharedMu.Unlock()
+		return o.backend.Close()
+	}
+	sharedMu.Unlock()
+	return nil
+}
+
+// Dial and the listener retain a root until session admission finishes.
+func (o *storageOwner) session(id string) (backend, func(), error) {
+	if !o.hold(id, 1) {
+		return nil, nil, errSessionInUse
+	}
+	child := o.backend.session()
+	return child, sync.OnceFunc(func() {
+		child.Close()
+		o.release(id)
+	}), nil
 }

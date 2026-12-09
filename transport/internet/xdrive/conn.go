@@ -158,7 +158,7 @@ func (c *Conn) closeOrdered() error {
 	err := c.writer.Close()
 	if _, slots := c.writer.(*slotWriter); slots {
 		c.publishWG.Wait()
-		c.reader.wait() // Drain through END, including the final watermark.
+		c.reader.wait() // Drain through the peer END.
 		err = context.Cause(c.ctx)
 	} else {
 		defer c.reader.wait() // WAL polling stops on cancellation.

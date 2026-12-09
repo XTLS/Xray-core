@@ -287,8 +287,8 @@ func (l *Listener) acceptPending(logCtx context.Context) (bool, error) {
 				errors.LogWarningInner(logCtx, err, "failed to read the announcement of session ", id)
 				a.warned = true
 			}
-			l.announcements[listed.Name] = a
 			if conn == nil {
+				l.announcements[listed.Name] = a
 				continue // Retry this announcement on the next successful poll.
 			}
 			accepted, handled = true, true
@@ -361,7 +361,7 @@ func (l *Listener) drop(logCtx context.Context, entries []announcementCleanup) {
 			}
 			name := sessionsDir + "/" + entry.name
 			var err error
-			if file := entry.accepted; file != nil && drive != nil && drive.space == "appDataFolder" {
+			if file := entry.accepted; file != nil {
 				if file.deleted.Load() {
 					continue
 				}

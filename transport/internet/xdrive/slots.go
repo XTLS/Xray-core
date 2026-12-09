@@ -209,11 +209,7 @@ func lazyRing(session string, depth int, ids []string) ring {
 
 // Request a watermark before slot reuse or a full media window stalls the writer.
 func needCredit(used, depth, queued, window int64) bool {
-	return used >= max(1, depth*5/8) || queued > 0 && (queued*2 >= window || window-queued < slotMaxUploadFrame)
-}
-
-func coversCredit(have, want slotCredit) bool {
-	return have.Seq >= want.Seq && want.Mask>>(have.Seq-want.Seq)&^have.Mask == 0
+	return used >= max(1, depth*5/8) || queued*2 >= window
 }
 
 func (w *slotWriter) writeFrame(ctx context.Context, f slotFrame) error {
@@ -328,14 +324,14 @@ func sendUntil[T any](ctx context.Context, dst chan<- T, value T, deadline, clos
 	return cmp.Or[error](context.Cause(ctx), errWriteStopped)
 }
 
-func (w *slotWriter) writeUntil(p []byte, deadline, _ <-chan struct{}) (int, error) {
-	if err := sendUntil(w.ctx, w.writeToken, struct{}{}, deadline, w.closing); err != nil {
+func (w *slotWriter) writeUntil(p []byte, deadline, closing <-chan struct{}) (int, error) {
+	if err := sendUntil(w.ctx, w.writeToken, struct{}{}, deadline, closing); err != nil {
 		return 0, err
 	}
 	defer func() { <-w.writeToken }()
 	n := 0
 	for chunk := range slices.Chunk(p, min(w.segmentBytes, slotMaxFrame)) {
-		if err := sendUntil(w.ctx, w.input, bytes.Clone(chunk), deadline, w.closing); err != nil {
+		if err := sendUntil(w.ctx, w.input, bytes.Clone(chunk), deadline, closing); err != nil {
 			return n, err
 		}
 		n += len(chunk)
@@ -723,9 +719,12 @@ func (w *slotWriter) gather(buf []byte, submitted time.Time) ([]byte, []byte) {
 	if w.mediaSent > w.mediaAcked {
 		w.applyCredit(w.frameCredit.Load())
 	}
+	limit := w.frame
+	if len(buf) >= limit {
+		return buf[:limit:limit], buf[limit:]
+	}
 	now := time.Now()
 	high := now.Before(w.load.through) || w.mediaSent-w.mediaAcked > w.selectiveBytes()
-	limit := w.frame
 	bulkGap := time.Duration(math.Ceil(float64(time.Second) / bulkRate(w.appliedRate)))
 	bulkDue := submitted.Add(bulkGap)
 	due := now.Add(2 * time.Millisecond)
@@ -779,9 +778,6 @@ func (w *slotWriter) run() {
 		if len(w.held) != 0 && !w.hasTail(&tail) && !w.waitCredit() {
 			break
 		}
-	}
-	if len(w.held) != 0 && w.ctx.Err() == nil {
-		w.waitCredit()
 	}
 	for _, done := range w.stored {
 		if done != nil {
@@ -881,6 +877,9 @@ func (r *slotReader) advanceFrontier(seq int64) {
 }
 
 func waitSlotPoll(ctx context.Context, delay time.Duration, wake, reached <-chan struct{}) {
+	if delay == 0 {
+		return
+	}
 	select {
 	case <-ctx.Done():
 	case <-time.After(delay):
@@ -1133,7 +1132,7 @@ func (r *slotReader) ackLoop(live context.Context, writerDone <-chan struct{}) {
 			return
 		}
 		current := *r.credit.Load()
-		if current.Seq < 0 || coversCredit(sent, current) {
+		if current.Seq < 0 || !current.advances(sent.Seq, sent.Mask) {
 			continue
 		}
 		demand := r.requestThrough.Load() - 1

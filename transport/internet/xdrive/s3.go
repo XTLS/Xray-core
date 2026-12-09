@@ -36,7 +36,6 @@ type s3Shared struct {
 	region               string
 	accessKey, secretKey string
 	token                string
-	backoff              time.Duration
 }
 
 func s3Region(region string) string {
@@ -134,9 +133,6 @@ func newS3Storage(streamSettings *internet.MemoryStreamConfig, c *Config) (*s3St
 		}
 		base.Host = host
 	}
-	if streamSettings == nil {
-		streamSettings = &internet.MemoryStreamConfig{}
-	}
 	h1Hosts := new(sync.Map)
 	newClient := func(ctx context.Context) *http.Client {
 		client := newServiceClient(ctx, h1Hosts, streamSettings, driveTimeout, driveMaxInflight)
@@ -153,7 +149,6 @@ func newS3Storage(streamSettings *internet.MemoryStreamConfig, c *Config) (*s3St
 			region:    s3Region(c.S3.Region),
 			accessKey: c.Secrets[0],
 			secretKey: c.Secrets[1],
-			backoff:   200 * time.Millisecond,
 		},
 		client:   newClient(context.Background()),
 		inflight: make(chan struct{}, driveMaxInflight),
@@ -266,18 +261,14 @@ func (s *s3Storage) objectKey(name string) (string, error) {
 // Retries use fresh signatures and hold a concurrency slot until the response body is read.
 func (s *s3Storage) do(ctx context.Context, method, key string, query url.Values, body []byte) (int, []byte, error) {
 	payloadHash := s3Hash(body)
-	backoff := s.backoff
+	backoff := driveInitialBackoff
 	var lastErr error
 	var retryAfter time.Duration
 	for attempt := 0; attempt < driveMaxAttempts; attempt++ {
 		if attempt > 0 {
 			delay := max(jitter(backoff), retryAfter)
-			timer := time.NewTimer(min(delay, driveMaxBackoff))
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return 0, nil, ctx.Err()
-			case <-timer.C:
+			if err := sleepContext(ctx, min(delay, driveMaxBackoff)); err != nil {
+				return 0, nil, err
 			}
 			backoff = min(backoff*2, driveMaxBackoff)
 		}
@@ -331,9 +322,6 @@ func (s *s3Storage) attempt(ctx context.Context, method, key string, query url.V
 	s.sign(req, hash, time.Now())
 	resp, err := s.client.Do(req)
 	if err != nil {
-		if resp != nil && resp.Body != nil {
-			resp.Body.Close()
-		}
 		if urlErr, ok := err.(*url.Error); ok {
 			err = urlErr.Err
 		}
