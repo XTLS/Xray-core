@@ -54,7 +54,7 @@ var (
 	errSlotPeerEnd  = errors.New("ordered peer END")
 )
 
-// Seq covers a contiguous prefix. Mask confirms individual verified successors.
+// Seq covers a contiguous prefix (-1 before frame zero). Mask confirms verified successors.
 type slotCredit struct {
 	Mask uint32 `json:"m"`
 	Seq  int64  `json:"s"`
@@ -68,14 +68,25 @@ type slotCreditPoll struct {
 }
 
 func (a slotCredit) valid(last int64) bool {
+	if a.Seq == -1 {
+		return a.Rate == 0 && a.bounded(last) != 0
+	}
 	return a.Seq >= 0 && a.Seq <= last && a.Rate >= 0 && a.Rate <= slotMaxFrame*maxConcurrency
 }
 
 func (a slotCredit) bounded(last int64) uint32 {
-	if a.Seq < 0 || last <= a.Seq {
+	if a.Seq < -1 || last <= a.Seq {
 		return 0
 	}
-	return a.Mask & ((uint32(1) << min(last-a.Seq, 32)) - 1) &^ 1
+	return a.Mask & ((uint32(1) << min(uint64(last)-uint64(a.Seq), 32)) - 1) &^ 1
+}
+
+func (a slotCredit) selectivelyConfirms(seq int64) bool {
+	if seq <= a.Seq {
+		return false
+	}
+	delta := uint64(seq) - uint64(a.Seq)
+	return delta > 1 && delta <= 32 && a.Mask&(uint32(1)<<(delta-1)) != 0
 }
 
 type slotFrame struct {
@@ -230,14 +241,18 @@ func (w *slotWriter) writeFrame(ctx context.Context, f slotFrame) error {
 				return false, nil // Exact readback must bind a peer-selected slot to this session first.
 			}
 			ack := slotCredit{Seq: w.acked.Load()}
-			if latest := w.frameCredit.Load(); latest != nil && latest.Seq > ack.Seq {
+			if latest := w.frameCredit.Load(); latest != nil && latest.Seq >= ack.Seq {
 				ack = *latest
 			}
-			var err error
-			if ack.Seq < f.seq {
+			if ack.Seq < f.seq && !ack.selectivelyConfirms(f.seq) {
+				var err error
 				ack, err = w.readCredit(ctx)
+				if err != nil {
+					return false, err
+				}
+				w.offerFrameCredit(ack)
 			}
-			return err == nil && ack.Seq >= f.seq && ack.Seq-f.seq < depth, err // The fence excludes the next lap.
+			return ack.selectivelyConfirms(f.seq) || ack.Seq >= f.seq && ack.Seq-f.seq < depth, nil // The cumulative fence excludes the next lap.
 		}
 	}
 	f.ack = slotCredit{Seq: -1}
@@ -375,7 +390,7 @@ func (w *slotWriter) offerFrameCredit(ack slotCredit) {
 			if previous.Seq > ack.Seq {
 				return
 			}
-			ack.Mask |= (previous.Mask >> (ack.Seq - previous.Seq)) &^ 1
+			ack.Mask |= (previous.Mask >> (uint64(ack.Seq) - uint64(previous.Seq))) &^ 1
 			if previous.Seq == ack.Seq && previous.Mask == ack.Mask {
 				return
 			}
@@ -416,7 +431,7 @@ func (w *slotWriter) setRate(rate int64) {
 // Only the writer applies credit and updates its send window.
 func (w *slotWriter) applyCredit(ack *slotCredit) bool {
 	old := w.acked.Load()
-	if ack == nil || ack.Seq < 0 || ack.Seq < old || ack.Seq >= w.next || (len(w.held) != 0 && ack.Seq >= w.heldSeq.Load()) {
+	if ack == nil || ack.Seq < old || ack.Seq >= w.next || (len(w.held) != 0 && ack.Seq >= w.heldSeq.Load()) {
 		return false
 	}
 	// Only cumulative progress can apply a new nonzero delivery rate.
@@ -424,7 +439,7 @@ func (w *slotWriter) applyCredit(ack *slotCredit) bool {
 		w.setRate(ack.Rate)
 	}
 	prev := w.selective
-	w.selective = ((prev >> (ack.Seq - old)) &^ 1) | ack.bounded(w.next-1)
+	w.selective = ((prev >> (uint64(ack.Seq) - uint64(old))) &^ 1) | ack.bounded(w.next-1)
 	if ack.Seq == old && prev == w.selective {
 		return false
 	}
@@ -1166,7 +1181,7 @@ func (r *slotReader) ackLoop(live context.Context, writerDone <-chan struct{}) {
 			return
 		}
 		current := *r.credit.Load()
-		if current.Seq < 0 || !current.advances(sent.Seq, sent.Mask) {
+		if !current.advances(sent.Seq, sent.Mask) {
 			continue
 		}
 		demand := r.requestThrough.Load() - 1
