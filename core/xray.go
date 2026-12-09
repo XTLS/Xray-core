@@ -86,6 +86,7 @@ type Instance struct {
 	pendingOptionalResolutions []resolution
 	running                    bool
 	resolveLock                sync.Mutex
+	resources                  instanceResources
 
 	ctx context.Context
 }
@@ -167,14 +168,7 @@ func OptionalFeatures(ctx context.Context, callback interface{}) error {
 // The instance is not started at this point.
 // To ensure Xray instance works properly, the config must contain one Dispatcher, one InboundHandlerManager and one OutboundHandlerManager. Other features are optional.
 func New(config *Config) (*Instance, error) {
-	server := &Instance{ctx: context.Background()}
-
-	done, err := initInstanceWithConfig(config, server)
-	if done {
-		return nil, err
-	}
-
-	return server, nil
+	return NewWithContext(context.Background(), config)
 }
 
 func NewWithContext(ctx context.Context, config *Config) (*Instance, error) {
@@ -182,6 +176,7 @@ func NewWithContext(ctx context.Context, config *Config) (*Instance, error) {
 
 	done, err := initInstanceWithConfig(config, server)
 	if done {
+		_ = server.resources.close()
 		return nil, err
 	}
 
@@ -270,8 +265,11 @@ func (s *Instance) Close() error {
 			errs = append(errs, err)
 		}
 	}
+	if err := s.resources.close(); err != nil {
+		errs = append(errs, err)
+	}
 	if len(errs) > 0 {
-		return errors.New("failed to close all features").Base(errors.New(serial.Concat(errs...)))
+		return errors.New("failed to close Xray instance").Base(errors.New(serial.Concat(errs...)))
 	}
 
 	return nil

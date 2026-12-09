@@ -54,6 +54,7 @@ func getStatCounter(v *core.Instance, tag string) (stats.Counter, stats.Counter)
 
 // Handler implements outbound.Handler.
 type Handler struct {
+	instance        *core.Instance
 	tag             string
 	senderSettings  *proxyman.SenderConfig
 	streamSettings  *internet.MemoryStreamConfig
@@ -68,6 +69,7 @@ func NewHandler(ctx context.Context, config *core.OutboundHandlerConfig) (outbou
 	v := core.MustFromContext(ctx)
 	uplinkCounter, downlinkCounter := getStatCounter(v, config.Tag)
 	h := &Handler{
+		instance:        v,
 		tag:             config.Tag,
 		uplinkCounter:   uplinkCounter,
 		downlinkCounter: downlinkCounter,
@@ -199,6 +201,9 @@ func (h *Handler) Dial(ctx context.Context, dest net.Destination) (stat.Connecti
 		h.SetOutboundGateway(ctx, ob)
 	}
 
+	// Transport resources belong to this handler's instance, including dials
+	// from background work that has no instance in its request context.
+	ctx = core.ContextWithInstanceResources(ctx, h.instance)
 	conn, err := internet.Dial(ctx, dest, h.streamSettings)
 	conn = h.getStatCouterConnection(conn)
 	return conn, err
