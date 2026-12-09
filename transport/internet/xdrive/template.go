@@ -41,9 +41,8 @@ type opTemplate struct {
 	// NextPagePath extracts a JSON token for the next list URL's query-escaped {pageToken}.
 	NextPagePath string `json:"nextPagePath"`
 
-	// HrefPath makes the operation two-step, as in the Yandex Disk REST API: the first request
-	// answers with a JSON body, the URL found at HrefPath is then called with HrefMethod (GET by
-	// default), carrying the payload. The URL is used as given, with neither auth nor headers.
+	// HrefPath extracts a URL from the first JSON response for a second request.
+	// Use HrefMethod (GET by default) and send the payload without template auth or headers.
 	HrefPath   string `json:"hrefPath"`
 	HrefMethod string `json:"hrefMethod"`
 
@@ -71,13 +70,12 @@ type storageTemplate struct {
 
 type templateStorage struct {
 	*templateShared
-	// a session has a client and inflight of its own, see session
+	// Each session has its own client and concurrency limit.
 	client   *http.Client
 	inflight chan struct{}
 	release  func()
 }
 
-// templateShared is what the sessions of a storage have in common
 type templateShared struct {
 	conns       *connPool
 	tmpl        *storageTemplate
@@ -160,8 +158,7 @@ func newTemplateStorage(streamSettings *internet.MemoryStreamConfig, config *Con
 	}, nil
 }
 
-// session returns a storage for one session, over the connections of XMUX
-// until Close, with the token of s
+// session shares the XMUX pool and token cache.
 func (s *templateStorage) session() backend {
 	transport := &sessionTransport{pool: s.conns}
 	return &templateStorage{

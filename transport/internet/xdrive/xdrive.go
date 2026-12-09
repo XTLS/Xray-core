@@ -48,16 +48,14 @@ func announceName(session string, at time.Time) string {
 	return fmt.Sprintf("%s/%d-%s", sessionsDir, at.UnixNano(), session)
 }
 
-// A valid timestamp does not imply a safe session name: validate it before use.
 func announceParts(entry string) (string, bool) {
 	stamp, session, ok := strings.Cut(entry, "-")
 	_, err := strconv.ParseInt(stamp, 10, 64)
 	return session, ok && session != "" && err == nil
 }
 
-// A session id reaches object names, so it must not traverse, must not
-// collide with another name once a separator is flattened, and must not name
-// a reserved file.
+// Session IDs become object names. Reject traversal, flattened separators,
+// and reserved file names.
 func safeSessionID(session string) bool {
 	return safeNameChars(session) && !reservedName(session)
 }

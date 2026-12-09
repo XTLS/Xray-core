@@ -159,7 +159,7 @@ func decodeSlot(description string) (slotFrame, bool) {
 	return f, f.seq >= 0 && uint(f.size) <= maxSegmentBytes && n <= slotInlineLimit && (inline || stream || terminal)
 }
 
-// A direction publishes its slot IDs and reader-owned watermark; name stays local.
+// Slot and watermark IDs travel in the announcement. The name is local.
 type slotTable struct {
 	Slots     []string `json:"s"`
 	Watermark string   `json:"w"`
@@ -207,7 +207,7 @@ func lazyRing(session string, depth int, ids []string) ring {
 	return ring{Lazy: true, Up: table(uplinkPrefix(session), ids), Down: table(downlinkPrefix(session), ids[depth+1:])}
 }
 
-// Request a watermark before slot reuse or a full media window stalls the writer.
+// Request W1 near ring wrap or when half the media window is outstanding.
 func needCredit(used, depth, queued, window int64) bool {
 	return used >= max(1, depth*5/8) || queued*2 >= window
 }
@@ -406,8 +406,7 @@ func (w *slotWriter) readCredit(ctx context.Context) (slotCredit, error) {
 	return a, err
 }
 
-// Allow four seconds of ordered delivery plus one upload. A zero rate
-// initializes the window; subsequent empty samples are ignored by applyCredit.
+// Size the window for four seconds of delivery plus one maximum upload.
 func (w *slotWriter) setRate(rate int64) {
 	seed := int64(min(w.segmentBytes, slotInitialFrameMax))
 	w.frame = int(min(slotMaxUploadFrame, max(slotTagBlock, cmp.Or(rate, seed))))
@@ -421,7 +420,7 @@ func (w *slotWriter) applyCredit(ack *slotCredit) bool {
 	if ack == nil || ack.Seq < 0 || ack.Seq < old || ack.Seq >= w.next || (len(w.held) != 0 && ack.Seq >= w.heldSeq.Load()) {
 		return false
 	}
-	// A faster stream of receipts must not apply the same speed sample repeatedly.
+	// Only cumulative progress can apply a new nonzero delivery rate.
 	if ack.Seq > old && ack.Rate > 0 && ack.Rate != w.appliedRate && !w.store.cooling() {
 		w.setRate(ack.Rate)
 	}
@@ -496,7 +495,6 @@ func (w *slotWriter) canHold(offset int64) bool {
 	return holes <= available && int64(len(w.held)+holes+1)*charge <= w.limit
 }
 
-// A mask can free a later slot while the first missing frame is still reading.
 func (w *slotWriter) releaseHeld(seq int64) {
 	keep := w.held[:0]
 	for _, h := range w.held {
@@ -521,7 +519,6 @@ func (w *slotWriter) waitCredit() bool {
 	return ok
 }
 
-// Preserve the normal gatherer and pacing. Do not invent traffic to fill a gap.
 func (w *slotWriter) hasTail(tail *[]byte) bool {
 	if len(*tail) != 0 {
 		return true
@@ -698,7 +695,6 @@ func (l *inputLoad) add(now time.Time, n int) {
 	}
 }
 
-// Interpolate between measured delivery rates in bytes per second.
 func bulkRate(bytesPerSecond int64) float64 {
 	const low, high = 340_000, 820_000
 	return 6 - 2*float64(min(high, max(low, bytesPerSecond))-low)/(high-low)
@@ -1059,9 +1055,8 @@ func (r *slotReader) fetch(ctx context.Context, seq int64, j *readSlot) error {
 	return ctx.Err()
 }
 
-// Two cascaded first-order filters. Each verified frame is a single byte
-// impulse, even if it is buffered behind a gap. Reading the estimate
-// neither counts those bytes again nor extends the lifetime of a sample.
+// Two first-order filters in series. Count each verified frame once, including
+// out-of-order frames. Sampling the estimate adds no bytes and does not reset its age.
 type deliveryRate struct {
 	mu          sync.Mutex
 	first, last time.Time
@@ -1136,8 +1131,7 @@ func (r *slotReader) ackLoop(live context.Context, writerDone <-chan struct{}) {
 			continue
 		}
 		demand := r.requestThrough.Load() - 1
-		// Publish the latest verified state on demand, even during reverse
-		// traffic. A full ring also needs a way forward if the flag was missed.
+		// Publish W1 on demand or after a full ring of progress to recover a missed request.
 		if demand <= sent.Seq && current.Seq-sent.Seq < int64(len(r.table.Slots)) {
 			continue
 		}

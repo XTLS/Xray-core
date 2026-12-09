@@ -68,9 +68,8 @@ func paramsFromConfig(c *Config) params {
 	return p
 }
 
-// paramsForStorage applies the Drive slot-path defaults only where the storage
-// uses Drive slots and only to fields the config leaves at 0; WAL backends
-// keep the defaults above. Only WAL uses the configured flush interval.
+// Drive slots use their own default ring depth and idle poll interval.
+// Only WAL uses the configured flush interval.
 func paramsForStorage(c *Config, storage backend) params {
 	p := paramsFromConfig(c)
 	if _, ok := storage.(*driveStorage); ok {

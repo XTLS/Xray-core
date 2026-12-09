@@ -109,8 +109,6 @@ func newWALWriter(ctx context.Context, storage Storage, prefix string, p params)
 	return w
 }
 
-// writeUntil is Write that gives up with errWriteStopped, having returned the
-// bytes it took into buf, once either channel is closed
 func (w *walWriter) writeUntil(p []byte, deadline, closing <-chan struct{}) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -186,10 +184,8 @@ func (w *walWriter) readyToFlush() bool {
 	return true
 }
 
-// flushLocked takes an upload permit before it cuts a segment, waiting without
-// w.mu, so a store that falls behind holds Write back instead of piling up
-// goroutines and chunks. Either stop channel, when closed, ends the wait with
-// errWriteStopped.
+// Wait for an upload permit outside w.mu so a slow store backs up writes
+// without accumulating segments or blocking other state changes.
 func (w *walWriter) flushLocked(deadline, closing <-chan struct{}, draining bool) error {
 	if err := w.ctx.Err(); err != nil {
 		return err

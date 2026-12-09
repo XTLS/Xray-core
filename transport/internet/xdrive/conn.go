@@ -13,8 +13,7 @@ import (
 
 var placeholderAddr = &net.TCPAddr{IP: net.IP{127, 0, 0, 1}, Port: 0}
 
-// Conn is a session in segments, walWriter and walReader, or in slots,
-// slotWriter and slotReader
+// Conn carries one XDrive session over WAL segments or Drive slots.
 type Conn struct {
 	ctx     context.Context
 	fail    context.CancelCauseFunc // first transport error wins; nil means ordinary cancellation
@@ -37,8 +36,7 @@ type Conn struct {
 
 type connWriter interface {
 	io.Closer
-	// writeUntil returns errWriteStopped, with the bytes it took, once either
-	// channel is closed
+	// writeUntil reports the accepted byte count if a deadline or close interrupts it.
 	writeUntil(p []byte, deadline, closing <-chan struct{}) (int, error)
 }
 
@@ -196,9 +194,8 @@ func (c *Conn) SetWriteDeadline(t time.Time) error {
 	return nil
 }
 
-// pipeDeadline is a deadline whose wait channel closes when it passes. Setting
-// a new time re-arms it, so a call already waiting on the channel sees the
-// change.
+// pipeDeadline closes a channel when the deadline expires.
+// Rearming an unexpired deadline keeps existing waiters on that channel.
 type pipeDeadline struct {
 	mu      sync.Mutex
 	timer   *time.Timer
