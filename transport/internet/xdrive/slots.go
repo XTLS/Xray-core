@@ -1005,7 +1005,7 @@ func (r *slotReader) fetch(ctx context.Context, seq int64, j *readSlot) error {
 		p := hint.Load()
 		return p != nil && p.seq == seq && p.mode == slotStream && seq == r.head() && !r.store.cooling()
 	}
-	search := context.WithValue(ctx, spanRescueKey{}, gap)
+	search := context.WithValue(ctx, spanRescueKey{}, spanRescue{j.ahead.Done(), gap})
 	priority := context.WithValue(search, headKey{}, true)
 	probeAt, offset := time.Now().Add(slotStallTimeout), int64(0)
 	var gapSince time.Time
@@ -1052,7 +1052,7 @@ func (r *slotReader) fetch(ctx context.Context, seq int64, j *readSlot) error {
 			}
 		}
 		if triedHint && target == seq {
-			readCtx = context.WithValue(readCtx, spanRescueKey{}, (func() bool)(nil))
+			readCtx = context.WithValue(readCtx, spanRescueKey{}, spanRescue{})
 		}
 		file, err := r.store.readFile(readCtx, id, "description,properties(xdrivePrev)")
 		f, ok := decodeSlot(file.Description)

@@ -102,23 +102,30 @@ func (t *serviceTransport) roundTrip(r *http.Request, release func()) (*http.Res
 }
 
 func (t *serviceTransport) watch(ctx context.Context, cancel context.CancelCauseFunc) func(bool) {
-	rescue, _ := ctx.Value(spanRescueKey{}).(func() bool)
+	rescue, _ := ctx.Value(spanRescueKey{}).(spanRescue)
 	gap := t.stall
-	if rescue != nil {
+	if rescue.eligible != nil {
 		gap = min(gap, 5*time.Second)
 	}
 	last := time.Now()
 	var mu sync.Mutex
 	go func(next time.Time) {
-		for sleepContext(ctx, time.Until(next)) == nil {
+		promoted := rescue.promoted
+		for waitFor(ctx, time.After(time.Until(next)), promoted) == nil {
+			if isClosedChan(promoted) {
+				promoted = nil
+			}
 			mu.Lock()
-			idle := time.Since(last)
+			now := time.Now()
+			idle := now.Sub(last)
 			switch {
 			case idle < gap:
 				next = last.Add(gap)
-			case idle >= t.stall || rescue != nil && rescue():
+			case idle >= t.stall || rescue.eligible != nil && rescue.eligible():
 				cancel(errStalled)
-			default:
+				mu.Unlock()
+				return
+			case !now.Before(next): // An early promotion check cannot postpone the timer.
 				next = last.Add(min(t.stall, idle+gap))
 			}
 			mu.Unlock()

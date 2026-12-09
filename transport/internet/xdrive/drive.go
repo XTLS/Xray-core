@@ -46,6 +46,8 @@ const (
 // Bound publication so the listener knows how long to retain the announcement.
 const driveAnnouncementTimeout = driveTimeout + driveReconnectGrace
 
+const driveMediaVisibilityAttempts = 4 // First stale response and subsequent media client calls.
+
 const driveAdmissionProperty = "xdriveAccepted"
 
 var errAnnouncementClaimed = errors.New("Drive announcement already claimed")
@@ -55,15 +57,21 @@ type (
 	mediaHeadKey  struct{} // <-chan struct{}, closed on promotion
 	mediaSeqKey   struct{} // int64, for request retry diagnostics
 	mediaReadKey  struct{}
-	spanRescueKey struct{} // func() bool for the ordered span, cleared on resume
+	spanRescueKey struct{}
 )
 
+type spanRescue struct {
+	promoted <-chan struct{} // Recheck an idle request when its slot reaches the head.
+	eligible func() bool
+}
+
 type mediaRead struct {
-	lane, stalled *connLane // This span's last GET and the lane to skip on its next attempt.
-	size          int
-	byteRange     string
-	progress      func(int) // Timing only: receipt of a tagged block does not release ring credit.
-	consume       func(*http.Response) error
+	lane, stalled   *connLane // This span's last GET and the lane to skip on its next attempt.
+	size            int
+	byteRange       string
+	visibilityReads int       // Starts at the first stale response and ends on payload progress.
+	progress        func(int) // Timing only: receipt of a tagged block does not release ring credit.
+	consume         func(*http.Response) error
 }
 
 type driveLane int
@@ -190,7 +198,7 @@ type driveToken struct {
 }
 
 func (s *driveStorage) refreshToken(ctx context.Context, token *driveToken) error {
-	ctx = context.WithValue(ctx, spanRescueKey{}, (func() bool)(nil)) // A stalled media span cannot shorten an OAuth POST.
+	ctx = context.WithValue(ctx, spanRescueKey{}, spanRescue{}) // A stalled media span cannot shorten an OAuth POST.
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(s.tokenForm))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
@@ -426,6 +434,9 @@ func (s *driveStorage) request(ctx context.Context, lane driveLane, method, targ
 			req.Header.Set("Content-Type", contentType)
 		}
 		req.GetBody = nil // Reads have no body; never let the transport rewind an upload.
+		if stream != nil && stream.visibilityReads != 0 {
+			stream.visibilityReads++
+		}
 		resp, err := s.clients[lane].Do(req)
 		if err != nil {
 			return read && errors.Cause(err) != errSessionClosed, err
@@ -480,9 +491,12 @@ func (s *driveStorage) request(ctx context.Context, lane driveLane, method, targ
 			} else if ctx.Value(spanRescueKey{}) != nil {
 				return nil, err // Let slot discovery use a successor's descriptor before another GET.
 			}
-			ctx = context.WithValue(ctx, spanRescueKey{}, (func() bool)(nil))
+			ctx = context.WithValue(ctx, spanRescueKey{}, spanRescue{})
 		}
 		if err == nil || !retry || attempt == driveMaxAttempts || ctx.Err() != nil {
+			return data, err
+		}
+		if stream != nil && stream.visibilityReads >= driveMediaVisibilityAttempts {
 			return data, err
 		}
 		errors.LogDebug(ctx, "xdrive request retry seq ", ctx.Value(mediaSeqKey{}), " method ", method, " attempt ", attempt+1, " err ", err)
@@ -616,16 +630,17 @@ func (s *driveStorage) readFile(ctx context.Context, id, fields string) (driveFi
 func (s *driveStorage) readFrameStream(ctx context.Context, id string, f slotFrame, out chan<- []byte, verifiedFrame *atomic.Int64) error {
 	ctx = context.WithValue(ctx, mediaSeqKey{}, f.seq)
 	head := ctx.Value(mediaHeadKey{}).(<-chan struct{})
-	ctx = context.WithValue(ctx, spanRescueKey{}, func() bool {
+	ctx = context.WithValue(ctx, spanRescueKey{}, spanRescue{head, func() bool {
 		return verifiedFrame.Load() > f.seq && isClosedChan(head) && !s.cooling()
-	})
+	}})
 	blocks := slotBlocks(f.size)
 	wire := func(i int) int { return i*slotBodyHeader + min(i*slotTagBlock, f.size) }
 	pos := 0 // Payload offset of the next undelivered chunk.
 	read := new(mediaRead)
 	var started, headers time.Time
 	var readErr error // Only an interrupted body read can resume again after the first retry.
-	var first int     // Requested block containing pos, or the last block if only EOF is missing.
+	var staleMedia bool
+	var first int // Requested block containing pos, or the last block if only EOF is missing.
 	read.consume = func(resp *http.Response) error {
 		headers = time.Now()
 		from := first
@@ -636,12 +651,17 @@ func (s *driveStorage) readFrameStream(ctx context.Context, id string, f slotFra
 		}
 		length := wire(blocks) - wire(from)
 		if resp.ContentLength >= 0 && resp.ContentLength != int64(length) {
+			staleMedia = true
 			return errors.New("unexpected Drive media length")
 		}
 		var tag [slotBodyHeader]byte
 		for block, at := from, from*slotTagBlock; block < blocks; block++ {
-			if _, readErr = io.ReadFull(resp.Body, tag[:]); readErr != nil || int64(binary.BigEndian.Uint64(tag[:])) != f.seq {
-				return cmp.Or[error](readErr, errDriveRange)
+			if _, readErr = io.ReadFull(resp.Body, tag[:]); readErr != nil {
+				return readErr
+			}
+			if seq := int64(binary.BigEndian.Uint64(tag[:])); seq != f.seq {
+				staleMedia = block == 0 && seq >= 0 && seq < f.seq
+				return errDriveRange
 			}
 			for end := min(at+slotTagBlock, f.size); at < end; {
 				size := slotReadChunk
@@ -668,7 +688,7 @@ func (s *driveStorage) readFrameStream(ctx context.Context, id string, f slotFra
 	}
 	for attempt, previousStart := 1, -1; attempt == 1 || sleepContext(ctx, driveInitialBackoff) == nil; attempt++ {
 		before := pos
-		started, headers, readErr = time.Now(), time.Time{}, nil
+		started, headers, readErr, staleMedia = time.Now(), time.Time{}, nil, false
 		first = min(pos/slotTagBlock, blocks-1)
 		read.byteRange, read.size = "", wire(blocks)-wire(first)
 		if first != 0 {
@@ -677,12 +697,20 @@ func (s *driveStorage) readFrameStream(ctx context.Context, id string, f slotFra
 		_, err := s.getMedia(context.WithValue(ctx, mediaReadKey{}, read), id, 0)
 		firstRetry := attempt == 1 && (!headers.IsZero() || err == errNotFound || err == errDriveRange)
 		progressRetry := attempt < driveMaxAttempts && readErr != nil && pos > previousStart
-		if err == nil || ctx.Err() != nil || !firstRetry && !progressRetry {
+		if pos > 0 {
+			read.visibilityReads = 0
+		}
+		visibilityRetry := !f.hinted && pos == 0 && staleMedia
+		if visibilityRetry {
+			read.visibilityReads = max(1, read.visibilityReads)
+			visibilityRetry = read.visibilityReads < driveMediaVisibilityAttempts
+		}
+		if err == nil || ctx.Err() != nil || !firstRetry && !progressRetry && !visibilityRetry {
 			return err
 		}
 		previousStart = before // Two consecutive attempts must not both end at this offset.
 		errors.LogDebug(ctx, "xdrive span retry seq ", f.seq, " blocks ", first, "-", blocks, " emitted ", pos, " elapsed ", time.Since(started), " err ", err)
-		ctx = context.WithValue(ctx, spanRescueKey{}, (func() bool)(nil)) // Never shorten the resume.
+		ctx = context.WithValue(ctx, spanRescueKey{}, spanRescue{}) // Never shorten the resume.
 	}
 	return ctx.Err()
 }
