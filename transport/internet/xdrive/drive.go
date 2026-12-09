@@ -47,6 +47,7 @@ const (
 const driveAnnouncementTimeout = driveTimeout + driveReconnectGrace
 
 const driveMediaVisibilityAttempts = 2 // First stale response and one retry.
+const driveSpanRescueInterval = 5 * time.Second
 
 const driveAdmissionProperty = "xdriveAccepted"
 
@@ -59,6 +60,8 @@ type (
 	mediaReadKey  struct{}
 	spanRescueKey struct{}
 )
+
+type alternateMetadataKey struct{} // One head GET on the ordinary HTTP connection.
 
 type spanRescue struct {
 	promoted <-chan struct{} // Recheck an idle request when its slot reaches the head.
@@ -412,6 +415,12 @@ func (s *driveStorage) requestAttempts(ctx context.Context, lane driveLane, meth
 	if lane == metadataLane && ctx.Value(headKey{}) != nil && method != http.MethodDelete {
 		lane = priorityLane
 	}
+	client := s.clients[lane]
+	alternateMetadata := read && lane == priorityLane && ctx.Value(alternateMetadataKey{}) != nil
+	if alternateMetadata {
+		// Keep the priority permit, but use the other metadata connection once.
+		client, attempts = s.clients[metadataLane], 1
+	}
 	head, _ := ctx.Value(mediaHeadKey{}).(<-chan struct{})
 	permits := s.permits[lane]
 	unauthorized := 0
@@ -453,7 +462,7 @@ func (s *driveStorage) requestAttempts(ctx context.Context, lane driveLane, meth
 		if stream != nil && stream.visibilityReads != 0 {
 			stream.visibilityReads++
 		}
-		resp, err := s.clients[lane].Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			return read && errors.Cause(err) != errSessionClosed, err
 		}
@@ -487,6 +496,9 @@ func (s *driveStorage) requestAttempts(ctx context.Context, lane driveLane, meth
 			return true, fmt.Errorf("Drive %s: quota rate limit (HTTP 403)", method)
 		case status == http.StatusUnauthorized:
 			s.oauth.CompareAndSwap(token, nil)
+			if alternateMetadata {
+				return false, errors.New("Drive metadata retry returned HTTP 401") // The next priority poll refreshes the token.
+			}
 			unauthorized++
 			return unauthorized == 1, authError("401")
 		}

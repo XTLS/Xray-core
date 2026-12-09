@@ -1012,6 +1012,7 @@ func (r *slotReader) fetch(ctx context.Context, seq int64, j *readSlot) error {
 	probeAt, offset := time.Now().Add(slotStallTimeout), int64(0)
 	var gapSince time.Time
 	retriedMetadata := false
+	alternateMetadata := false
 	delay, wake := r.maxPollInterval, j.ahead.Done()
 	misses := 0
 	var delayed *slotPollWait
@@ -1042,13 +1043,24 @@ func (r *slotReader) fetch(ctx context.Context, seq int64, j *readSlot) error {
 			speculative = true
 		}
 		id := r.table.Slots[target%depth]
+		var cancelRead context.CancelFunc
 		if retriedMetadata && target == seq {
 			readCtx = context.WithValue(readCtx, spanRescueKey{}, spanRescue{})
+			if alternateMetadata {
+				alternateMetadata = false
+				readCtx = context.WithValue(readCtx, alternateMetadataKey{}, true)
+				readCtx, cancelRead = context.WithTimeout(readCtx, driveSpanRescueInterval)
+			}
 		}
 		// A hint can wake metadata discovery. Only the slot's own description authorizes its body.
 		file, err := r.store.readFile(readCtx, id, "description,properties(xdrivePrev)")
-		if target == seq && errors.Cause(err) == errStalled {
+		if cancelRead != nil {
+			cancelRead()
+		}
+		if !retriedMetadata && target == seq && errors.Cause(err) == errStalled {
 			retriedMetadata = true
+			// A promoted read already changes connections on the next poll.
+			alternateMetadata = head == seq && gap()
 		}
 		f, ok := decodeSlot(file.Description)
 		if err == nil && ok && f.seq >= target && f.seq%depth == target%depth {

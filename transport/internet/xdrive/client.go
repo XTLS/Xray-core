@@ -105,7 +105,7 @@ func (t *serviceTransport) watch(ctx context.Context, cancel context.CancelCause
 	rescue, _ := ctx.Value(spanRescueKey{}).(spanRescue)
 	gap := t.stall
 	if rescue.eligible != nil {
-		gap = min(gap, 5*time.Second)
+		gap = min(gap, driveSpanRescueInterval)
 	}
 	last := time.Now()
 	var mu sync.Mutex
