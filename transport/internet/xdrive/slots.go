@@ -2,1070 +2,1218 @@ package xdrive
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
-	"hash/crc32"
 	"io"
+	"math"
+	"math/bits"
+	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/xtls/xray-core/common/errors"
-)
+	"golang.org/x/sync/semaphore"
 
-// A session on a slotStore is carried in a ring of slots for each direction,
-// objects that both peers know by id: segment n is written to slot n % depth
-// and read from it, with nothing to list and no index to wait for. The reader
-// of a direction keeps how far it has read in a watermark, and the writer
-// reuses a slot only once that says what was in it before was taken
+	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/signal"
+)
 
 const (
-	slotMagic     = "XDRVSL01"
-	slotHeaderLen = len(slotMagic) + 8 + 1 + 4 + 4
-	// slotInlineLimit is how large a segment is at most to go in the description
-	// of its slot, which takes one request less than a body
-	slotInlineLimit = 18 << 10
-	// inlineRampSegments segments of one size in a row double it, from
-	// slotInlineLimit up to segmentBytes
-	inlineRampSegments = 8
+	slotMagic         = "XDRVSL07"
+	slotDescriptorLen = 8 + 1 + 4 // sequence, mode, payload length
+	slotACKOffset     = len(slotMagic) + slotDescriptorLen
+	slotHeaderLen     = slotACKOffset + 20
+	slotInlineLimit   = 16 << 10
+	slotInline        = 1
+	slotEnd           = 3
+	slotErr           = 4
+	slotStream        = 5
+	slotStallTimeout  = time.Minute
 
-	slotInline = 1
-	slotMedia  = 2
-	slotEnd    = 3
-	slotErr    = 4
-
-	// maxSlotIDLen bounds any slot or watermark id accepted from a peer.
-	maxSlotIDLen = 128
+	slotBodyHeader      = 8 // Per-block sequence tag rejects older laps.
+	slotTagBlock        = 256 << 10
+	slotReadChunk       = 32 << 10          // Payload delivery granularity.
+	slotMaxFrame        = 4 << 20           // Below Drive's 5 MB multipart upload limit.
+	slotInitialFrameMax = 1 << 20           // Initial frame ceiling before the peer reports delivery.
+	slotMaxMediaBody    = 6 * (1 << 20) / 5 // 1.2 MiB including the per-block sequence tags.
+	slotMaxUploadFrame  = slotMaxMediaBody - (slotMaxMediaBody+slotTagBlock-1)/slotTagBlock*slotBodyHeader
+	slotReadAhead       = 24
+	slotPollAhead       = 4 // Empty positions polled beyond the observed frontier.
+	slotPollInterval    = 40 * time.Millisecond
 )
+
+func slotBlocks(size int) int { return (size + slotTagBlock - 1) / slotTagBlock }
 
 var (
-	// the head is asked for between slotHuntFloor and slotHuntCeiling, a segment
-	// behind it at about the pace that segments come
-	slotHuntFloor   = 10 * time.Millisecond
-	slotHuntCeiling = 25 * time.Millisecond
-	slotTailMin     = 150 * time.Millisecond
-	slotTailMax     = 800 * time.Millisecond
-	slotFetchAhead  = 12
-
-	slotAckRetry     = 30 * time.Millisecond
-	slotWatermarkTTL = 100 * time.Millisecond
-	slotStallTimeout = 60 * time.Second
-	slotCloseGrace   = 10 * time.Second
-	slotGoneTimeout  = 60 * time.Second
-	slotBodyHedge    = 2 * time.Second
-
-	slotReadAhead      int64 = 3
-	slotReadAheadPoll        = 40 * time.Millisecond
-	slotReadAheadBurst       = 500 * time.Millisecond
+	errWriteStopped = errors.New("write stopped")
+	errSlotPeerEnd  = errors.New("ordered peer END")
 )
 
-var slotWriteInflight = 12
+// Seq covers a contiguous prefix. Mask confirms individual verified successors.
+type slotCredit struct {
+	Mask uint32 `json:"m"`
+	Seq  int64  `json:"s"`
+	Rate int64  `json:"r"` // Filtered verified payload bytes per second.
 
-// slotStore is a storage of objects that are written and read again by id,
-// each with a description and a body
-type slotStore interface {
-	makeSlot(ctx context.Context, name string) (string, error)
-	// setSlot sets the description of a slot and, unless body is nil, its body
-	setSlot(ctx context.Context, id, description string, body []byte) error
-	readDescription(ctx context.Context, id string) (string, error)
-	readBody(ctx context.Context, id string) ([]byte, error)
 }
 
-// throttleStore is the optional part of a slotStore that reports how often
-// Drive throttled or timed out its requests; only driveStorage implements it
-type throttleStore interface {
-	throttled() int64
+type slotCreditPoll struct {
+	seen   int64
+	mask   uint32
+	cancel context.CancelFunc
 }
 
-// slotFrame is what the description of a slot says: which segment it holds,
-// and either the segment itself or the size and checksum of the body that does
-type slotFrame struct {
-	seq  int64
-	mode byte
-	size int
-	crc  uint32
-	data []byte
+func (a slotCredit) valid(last int64) bool {
+	return a.Seq >= 0 && a.Seq <= last && a.Rate >= 0 && a.Rate <= slotMaxFrame*maxConcurrency
 }
 
-func newSlotFrame(seq int64, mode byte, data []byte) slotFrame {
-	f := slotFrame{seq: seq, mode: mode, size: len(data), crc: crc32.ChecksumIEEE(data)}
-	if mode == slotInline {
-		f.data = data
+func (a slotCredit) bounded(last int64) uint32 {
+	if a.Seq < 0 || last <= a.Seq {
+		return 0
 	}
-	return f
+	return a.Mask & ((uint32(1) << min(last-a.Seq, 32)) - 1) &^ 1
 }
 
-func (f slotFrame) encode() string {
-	b := make([]byte, slotHeaderLen, slotHeaderLen+len(f.data))
-	copy(b, slotMagic)
-	binary.BigEndian.PutUint64(b[8:], uint64(f.seq))
-	b[16] = f.mode
-	binary.BigEndian.PutUint32(b[17:], uint32(f.size))
-	binary.BigEndian.PutUint32(b[21:], f.crc)
-	return base64.StdEncoding.EncodeToString(append(b, f.data...))
+type slotFrame struct {
+	requestW1 bool
+	seq       int64
+	mode      byte
+	size      int
+	ack       slotCredit
+	data      []byte
+	previous  string // Metadata of the preceding data frame, captured before parallel publication.
+	hinted    bool   // Local only: buffer the body until it verifies.
+}
+
+func (f slotFrame) appendDescriptor(dst []byte) []byte {
+	dst = binary.BigEndian.AppendUint64(dst, uint64(f.seq))
+	return binary.BigEndian.AppendUint32(append(dst, f.mode), uint32(f.size))
+}
+
+// A reused slot may retain an older property. Bind the hint to the exact
+// sequence and carry the W1 request even if the reader skips metadata.
+const hintRequestW1 byte = 1 << 7
+
+func (f slotFrame) hint() string {
+	if f.requestW1 {
+		f.mode |= hintRequestW1
+	}
+	var b [slotDescriptorLen]byte
+	return base64.StdEncoding.EncodeToString(f.appendDescriptor(b[:0]))
+}
+
+func decodeDescriptor(b []byte) slotFrame {
+	return slotFrame{seq: int64(binary.BigEndian.Uint64(b)), mode: b[8], size: int(binary.BigEndian.Uint32(b[9:]))}
+}
+
+func previousHint(value string, seq int64) *slotFrame {
+	if seq <= 0 || len(value) != base64.StdEncoding.EncodedLen(slotDescriptorLen) {
+		return nil
+	}
+	b, err := base64.StdEncoding.DecodeString(value)
+	if err != nil || len(b) != slotDescriptorLen {
+		return nil
+	}
+	f := decodeDescriptor(b)
+	f.requestW1 = f.mode&hintRequestW1 != 0
+	f.mode &^= hintRequestW1
+	if f.seq != seq-1 || f.size <= 0 || f.size > slotMaxFrame || (f.mode != slotInline && f.mode != slotStream) || (f.mode == slotInline && f.size > slotInlineLimit) {
+		return nil
+	}
+	f.hinted = true
+	f.ack.Seq = -1
+	return &f
+}
+
+func (f slotFrame) wireBytes() []byte {
+	b := append(make([]byte, 0, slotHeaderLen+len(f.data)), slotMagic...)
+	b = f.appendDescriptor(b)
+	b = binary.BigEndian.AppendUint64(b, uint64(f.ack.Seq))
+	b = binary.BigEndian.AppendUint64(b, uint64(f.ack.Rate))
+	// Bit zero never credits the head in this wire version.
+	mask := f.ack.Mask &^ 1
+	if f.requestW1 {
+		mask |= 1
+	}
+	return append(binary.BigEndian.AppendUint32(b, mask), f.data...)
 }
 
 func decodeSlot(description string) (slotFrame, bool) {
 	b, err := base64.StdEncoding.DecodeString(description)
-	if err != nil || len(b) < slotHeaderLen || string(b[:len(slotMagic)]) != slotMagic {
+	if err != nil || len(b) < slotHeaderLen || !bytes.HasPrefix(b, []byte(slotMagic)) {
 		return slotFrame{}, false
 	}
-	f := slotFrame{
-		seq:  int64(binary.BigEndian.Uint64(b[8:])),
-		mode: b[16],
-		size: int(binary.BigEndian.Uint32(b[17:])),
-		crc:  binary.BigEndian.Uint32(b[21:]),
-	}
-	if f.mode == slotInline {
-		f.data = b[slotHeaderLen:]
-		if !f.holds(f.data) {
-			return slotFrame{}, false
-		}
-	}
-	return f, true
+	f := decodeDescriptor(b[len(slotMagic):slotACKOffset])
+	f.data = b[slotHeaderLen:]
+	f.ack = slotCredit{Mask: binary.BigEndian.Uint32(b[slotACKOffset+16:]), Seq: int64(binary.BigEndian.Uint64(b[slotACKOffset:])), Rate: int64(binary.BigEndian.Uint64(b[slotACKOffset+8:]))}
+	f.requestW1 = f.ack.Mask&1 != 0
+	f.ack.Mask &^= 1
+	n := len(f.data)
+	inline := f.mode == slotInline && n > 0 && n == f.size
+	stream := f.mode == slotStream && n == 0 && f.size > 0
+	terminal := (f.mode == slotEnd || f.mode == slotErr) && n == 0 && f.size == 0
+	return f, f.seq >= 0 && uint(f.size) <= maxSegmentBytes && n <= slotInlineLimit && (inline || stream || terminal)
 }
 
-// holds reports whether body is the one that f is about, which a body read
-// right after its description need not be yet
-func (f slotFrame) holds(body []byte) bool {
-	return len(body) == f.size && crc32.ChecksumIEEE(body) == f.crc
-}
-
-// slotTable is the ring of one direction: the ids of its slots and of the
-// watermark of its reader
+// A direction publishes its slot IDs and reader-owned watermark; name stays local.
 type slotTable struct {
 	Slots     []string `json:"s"`
 	Watermark string   `json:"w"`
+	name      string
 }
 
-// ring is what a client announces a session with, the tables are named from
-// its side
+// Up and Down are relative to the client. Lazy slots are created on first write.
 type ring struct {
 	Up    slotTable `json:"u"`
 	Down  slotTable `json:"d"`
 	First []byte    `json:"first,omitempty"`
+	Lazy  bool      `json:"lazy,omitempty"`
 }
 
-func decodeRing(b []byte) (ring, bool) {
+var slotIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// The session owns unchecked exclusively until admission succeeds.
+func decodeRing(b []byte, session string, unchecked *sync.Map) *ring {
 	var r ring
-	if json.Unmarshal(b, &r) != nil || len(r.Up.Slots) == 0 || len(r.Down.Slots) == 0 ||
-		r.Up.Watermark == "" || r.Down.Watermark == "" {
-		return ring{}, false
+	if json.Unmarshal(b, &r) != nil || !r.Lazy || len(r.First) > slotInlineLimit {
+		return nil
 	}
-	if len(r.Up.Slots) > maxConcurrency || len(r.Down.Slots) > maxConcurrency {
-		return ring{}, false
+	bind := func(id, name string) bool {
+		_, duplicate := unchecked.LoadOrStore(id, flatten(name))
+		return !duplicate && slotIDPattern.MatchString(id)
 	}
-	for _, t := range []slotTable{r.Up, r.Down} {
-		if len(t.Watermark) > maxSlotIDLen {
-			return ring{}, false
+	r.Up.name, r.Down.name = uplinkPrefix(session), downlinkPrefix(session)
+	for _, t := range []*slotTable{&r.Up, &r.Down} {
+		if len(t.Slots) == 0 || len(t.Slots) > maxConcurrency || !bind(t.Watermark, t.name+"/w") {
+			return nil
 		}
-		for _, id := range t.Slots {
-			if len(id) == 0 || len(id) > maxSlotIDLen {
-				return ring{}, false
+		for i, id := range t.Slots {
+			if !bind(id, t.name+"/s"+strconv.Itoa(i)) {
+				return nil
 			}
 		}
 	}
-	return r, true
+	return &r
 }
 
-// makeRing makes the slots and watermarks of a session, all at once
-func makeRing(ctx context.Context, store slotStore, session string, p params) (ring, error) {
-	depth := max(p.concurrency, 2)
-	r := ring{
-		Up:   slotTable{Slots: make([]string, depth)},
-		Down: slotTable{Slots: make([]string, depth)},
+func lazyRing(session string, depth int, ids []string) ring {
+	table := func(name string, batch []string) slotTable {
+		return slotTable{Slots: batch[:depth:depth], Watermark: batch[depth], name: name}
 	}
-	var (
-		wg      sync.WaitGroup
-		errOnce sync.Once
-		err     error
-	)
-	create := func(id *string, name string) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			var e error
-			if *id, e = store.makeSlot(ctx, name); e != nil {
-				errOnce.Do(func() { err = e })
+	return ring{Lazy: true, Up: table(uplinkPrefix(session), ids), Down: table(downlinkPrefix(session), ids[depth+1:])}
+}
+
+// Request a watermark before slot reuse or a full media window stalls the writer.
+func needCredit(used, depth, queued, window int64) bool {
+	return used >= max(1, depth*5/8) || queued > 0 && (queued*2 >= window || window-queued < slotMaxUploadFrame)
+}
+
+func coversCredit(have, want slotCredit) bool {
+	return have.Seq >= want.Seq && want.Mask>>(have.Seq-want.Seq)&^have.Mask == 0
+}
+
+func (w *slotWriter) writeFrame(ctx context.Context, f slotFrame) error {
+	depth := int64(len(w.table.Slots))
+	id := w.table.Slots[f.seq%depth]
+	var body []byte
+	if f.mode == slotStream {
+		body, f.data = f.data, nil
+	}
+	name := ""
+	if f.seq < depth {
+		name = w.table.name + "/s" + strconv.FormatInt(f.seq, 10)
+	}
+	var checkACK func(context.Context) (bool, error)
+	if f.seq > 0 && f.size > 0 { // The announcement can deliver zero without its slot.
+		advance(&w.started, f.seq)
+		checkACK = func(ctx context.Context) (bool, error) {
+			if _, pending := w.store.unchecked.Load(id); pending {
+				return false, nil // Exact readback must bind a peer-selected slot to this session first.
 			}
-		}()
-	}
-	for _, t := range []struct {
-		table  *slotTable
-		prefix string
-	}{{&r.Up, uplinkPrefix(session)}, {&r.Down, downlinkPrefix(session)}} {
-		for i := range t.table.Slots {
-			create(&t.table.Slots[i], t.prefix+"/s"+strconv.Itoa(i))
+			ack := slotCredit{Seq: w.acked.Load()}
+			if latest := w.frameCredit.Load(); latest != nil && latest.Seq > ack.Seq {
+				ack = *latest
+			}
+			var err error
+			if ack.Seq < f.seq {
+				ack, err = w.readCredit(ctx)
+			}
+			return err == nil && ack.Seq >= f.seq && ack.Seq-f.seq < depth, err // The fence excludes the next lap.
 		}
-		create(&t.table.Watermark, t.prefix+"/w")
 	}
-	wg.Wait()
-	return r, err
+	f.ack = slotCredit{Seq: -1}
+	if latest := w.localCredit.Load(); latest != nil {
+		f.ack = *latest
+	}
+
+	wire := f.wireBytes()
+	file := driveFile{Description: base64.StdEncoding.EncodeToString(wire)}
+	if f.previous != "" {
+		file.Properties = map[string]string{"xdrivePrev": f.previous}
+	}
+	return w.store.writeFile(ctx, id, name, file, body, wire[8:16], checkACK) // Media blocks reuse the description's sequence tag.
 }
 
-func readWatermark(ctx context.Context, store slotStore, id string) (int64, error) {
-	d, err := store.readDescription(context.WithValue(ctx, laneKey{}, true), id)
-	if err != nil || d == "" {
-		return -1, err
-	}
-	return strconv.ParseInt(d, 10, 64)
+type slotDirection struct {
+	*Conn
+	store *driveStorage
+	table slotTable
+	params
 }
 
 type slotWriter struct {
-	ctx   context.Context
-	store slotStore
-	table slotTable
-	params
-	// slots has a token for each segment on its way, at most one for each slot
-	slots chan struct{}
-	wg    sync.WaitGroup
+	// Only the writer reserves or releases a hole. Later writes still own their original slots.
+	held    []heldFrame
+	heldSeq atomic.Int64
+	load    inputLoad
 
-	mu       sync.Mutex
-	buf      []byte
-	seq      int64
-	size     int
-	full     int
-	lastSize int
-	held     int
-	closed   bool
-	err      error
-	first    chan []byte
+	lastService time.Time
 
-	// ackMu is held while the watermark is read, which other uploads wait for
-	ackMu    sync.Mutex
-	acked    int64
-	ackedAt  time.Time
-	progress time.Time
+	spacing time.Duration
+
+	selective uint32
+	mediaLen  []int64
+	slotDirection
+	flight                        *semaphore.Weighted
+	limit                         int64
+	input, first                  chan []byte
+	writeToken, done              chan struct{}
+	stored                        []chan struct{} // Per-slot completion, independent of cumulative receiver credit.
+	through                       []int64         // Sequence history retains both generations across a selective reuse.
+	previous                      string
+	frame                         int
+	next                          int64
+	acked, started                atomic.Int64               // Last credited sequence; highest ordinary sequence past its slot fence.
+	localCredit                   atomic.Pointer[slotCredit] // Published by the local reader in delivery order.
+	frameCredit                   atomic.Pointer[slotCredit] // Latest peer credit discovered by a slot lookup.
+	creditReady                   chan struct{}
+	creditPoll                    atomic.Pointer[slotCreditPoll]
+	mediaSent, mediaAcked, window int64
+	appliedRate                   int64 // Last nonzero verified delivery rate used by this direction.
 }
 
-func newSlotWriter(ctx context.Context, store slotStore, table slotTable, p params) *slotWriter {
+func newSlotWriter(dir slotDirection) *slotWriter {
+	limit := int64(len(dir.store.pools[mediaLane].lanes)) * slotMaxFrame
 	w := &slotWriter{
-		ctx:      ctx,
-		store:    store,
-		table:    table,
-		params:   p,
-		slots:    make(chan struct{}, min(len(table.Slots), slotWriteInflight)),
-		size:     min(slotInlineLimit, p.segmentBytes),
-		acked:    -1,
-		progress: time.Now(),
+		slotDirection: dir, flight: semaphore.NewWeighted(limit), limit: limit,
+
+		mediaLen: make([]int64, len(dir.table.Slots)+32), through: make([]int64, len(dir.table.Slots)+32),
+		input: make(chan []byte), first: make(chan []byte, 1),
+		writeToken: make(chan struct{}, 1), done: make(chan struct{}),
+		creditReady: make(chan struct{}, 1),
+		stored:      make([]chan struct{}, len(dir.table.Slots)),
 	}
-	go w.flushLoop()
+	w.acked.Store(-1)
+	w.setRate(0)
+	w.markProgress()
+	go w.run()
 	return w
 }
 
-func (w *slotWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	if w.err != nil {
-		return 0, w.err
-	}
-	if w.closed {
-		return 0, io.ErrClosedPipe
-	}
-
-	w.buf = append(w.buf, p...)
-	for len(w.buf) >= w.size {
-		if err := w.flushLocked(); err != nil {
-			return 0, err
+func sendUntil[T any](ctx context.Context, dst chan<- T, value T, deadline, closing <-chan struct{}) error {
+	if ctx.Err() == nil && !isClosedChan(deadline) && !isClosedChan(closing) {
+		select {
+		case dst <- value:
+			return nil
+		case <-ctx.Done():
+		case <-deadline:
+		case <-closing:
 		}
 	}
-	return len(p), nil
+	return cmp.Or[error](context.Cause(ctx), errWriteStopped)
 }
 
-func (w *slotWriter) flushLoop() {
-	ticker := time.NewTicker(w.flushInterval)
-	defer ticker.Stop()
+func (w *slotWriter) writeUntil(p []byte, deadline, _ <-chan struct{}) (int, error) {
+	if err := sendUntil(w.ctx, w.writeToken, struct{}{}, deadline, w.closing); err != nil {
+		return 0, err
+	}
+	defer func() { <-w.writeToken }()
+	n := 0
+	for chunk := range slices.Chunk(p, min(w.segmentBytes, slotMaxFrame)) {
+		if err := sendUntil(w.ctx, w.input, bytes.Clone(chunk), deadline, w.closing); err != nil {
+			return n, err
+		}
+		n += len(chunk)
+	}
+	return n, nil
+}
 
+func (c *Conn) markProgress() { c.progress.Store(new(time.Now())) }
+
+func (w *slotWriter) selectiveBytes() int64 {
+	var saved int64
+	base := w.acked.Load()
+	for mask := w.selective; mask != 0; mask &= mask - 1 {
+		seq := base + int64(bits.TrailingZeros32(mask)) + 1
+		saved += w.mediaLen[seq%int64(len(w.mediaLen))]
+	}
+	return saved
+}
+
+// A later write may have started while an earlier frame is still reserved.
+func (w *slotWriter) creditLimit() int64 {
+	last := w.started.Load()
+	if n := w.heldSeq.Load(); n != 0 {
+		return min(last, n-1)
+	}
+	return last
+}
+
+func (a slotCredit) advances(seq int64, mask uint32) bool {
+	return a.Seq > seq || a.Seq == seq && a.Mask&^mask != 0
+}
+
+func (w *slotWriter) offerFrameCredit(ack slotCredit) {
+	last := w.creditLimit()
+	ack.Mask = ack.bounded(last)
+	if !ack.valid(last) || !ack.advances(w.acked.Load(), 0) {
+		return
+	}
 	for {
-		select {
-		case <-w.ctx.Done():
-			return
-		case <-ticker.C:
-			w.mu.Lock()
-			if !w.closed && w.err == nil && len(w.buf) > 0 && w.readyToFlush() {
-				w.flushLocked()
+		previous := w.frameCredit.Load()
+		if previous != nil {
+			if previous.Seq > ack.Seq {
+				return
 			}
-			done := w.closed || w.err != nil
-			w.mu.Unlock()
-			if done {
+			ack.Mask |= (previous.Mask >> (ack.Seq - previous.Seq)) &^ 1
+			if previous.Seq == ack.Seq && previous.Mask == ack.Mask {
 				return
 			}
 		}
+		if w.frameCredit.CompareAndSwap(previous, &ack) {
+			break
+		}
+	}
+	select {
+	case w.creditReady <- struct{}{}:
+	default:
+	}
+	if poll := w.creditPoll.Load(); poll != nil && ack.advances(poll.seen, poll.mask) {
+		poll.cancel()
 	}
 }
 
-func (w *slotWriter) readyToFlush() bool {
-	grew := len(w.buf) > w.lastSize
-	w.lastSize = len(w.buf)
+func (w *slotWriter) readCredit(ctx context.Context) (slotCredit, error) {
+	errors.LogDebug(ctx, "xdrive watermark GET")
+	f, err := w.store.readFile(ctx, w.table.Watermark, "description")
+	a := slotCredit{Seq: -1, Rate: -1}
+	last := w.creditLimit()
+	if err == nil && f.Description != "" && (json.Unmarshal([]byte(f.Description), &a) != nil || !a.valid(last)) {
+		err = errCredit
+	}
+	a.Mask = a.bounded(last)
+	return a, err
+}
 
-	if len(w.slots) > 0 && w.held < maxCoalescedTicks && len(w.buf) < w.size/2 {
-		w.held++
+// Allow four seconds of ordered delivery plus one upload. A zero rate
+// initializes the window; subsequent empty samples are ignored by applyCredit.
+func (w *slotWriter) setRate(rate int64) {
+	seed := int64(min(w.segmentBytes, slotInitialFrameMax))
+	w.frame = int(min(slotMaxFrame, max(slotTagBlock, cmp.Or(rate, seed))))
+	w.window = min(24<<20, max(4<<20, 4*rate+slotMaxUploadFrame))
+	w.appliedRate = rate
+}
+
+// Only the writer applies credit and updates its send window.
+func (w *slotWriter) applyCredit(ack *slotCredit) bool {
+	old := w.acked.Load()
+	if ack == nil || ack.Seq < 0 || ack.Seq < old || ack.Seq >= w.next || (len(w.held) != 0 && ack.Seq >= w.heldSeq.Load()) {
 		return false
 	}
-	if grew && w.held < maxCoalescedTicks {
-		w.held++
+	// A faster stream of receipts must not apply the same speed sample repeatedly.
+	if ack.Seq > old && ack.Rate > 0 && ack.Rate != w.appliedRate && !w.store.cooling() {
+		w.setRate(ack.Rate)
+	}
+	prev := w.selective
+	w.selective = ((prev >> (ack.Seq - old)) &^ 1) | ack.bounded(w.next-1)
+	if ack.Seq == old && prev == w.selective {
 		return false
 	}
-	w.held = 0
+	if len(w.held) > 0 {
+		w.releaseHeld(ack.Seq)
+	}
+	if ack.Seq == old {
+		return true
+	}
+	w.mediaAcked = w.through[ack.Seq%int64(len(w.through))]
+	w.acked.Store(ack.Seq)
+	w.markProgress()
+	errors.LogDebug(w.ctx, "xdrive credit seq ", w.next, " ack ", ack.Seq, " frame ", w.frame)
 	return true
 }
 
-// flushLocked sends a segment off buf once a slot is free, which it waits for
-// without w.mu, so that a reader that falls behind holds Write back. w.mu is
-// held
-func (w *slotWriter) flushLocked() error {
-	w.mu.Unlock()
-	select {
-	case w.slots <- struct{}{}:
-	case <-w.ctx.Done():
-		w.mu.Lock()
-		return w.ctx.Err()
+// Register before checking for a racing in-band receipt so it can cancel the GET.
+func (w *slotWriter) beginPoll(acked int64, cancel context.CancelFunc) bool {
+	w.creditPoll.Store(&slotCreditPoll{seen: acked, mask: w.selective, cancel: cancel})
+	if latest := w.frameCredit.Load(); latest != nil && latest.advances(acked, w.selective) {
+		w.creditPoll.Store(nil)
+		cancel()
+		return false
 	}
-	w.mu.Lock()
-	if w.err != nil || len(w.buf) == 0 {
-		<-w.slots
-		return w.err
-	}
-
-	if w.size < w.segmentBytes && len(w.buf) >= w.size && len(w.slots)*4 > cap(w.slots)*3 {
-		w.size = w.segmentBytes
-		w.full = 0
-	}
-
-	n := min(len(w.buf), w.size)
-	if len(w.buf) > 4*slotInlineLimit {
-		// a burst goes at the full size at once
-		n = min(len(w.buf), w.segmentBytes)
-	}
-	if n > slotInlineLimit && len(w.buf) <= 2*cap(w.slots)*slotInlineLimit {
-		n = slotInlineLimit
-	}
-	if n == w.size && w.size < w.segmentBytes {
-		if w.full++; w.full == inlineRampSegments {
-			w.full = 0
-			w.size = min(2*w.size, w.segmentBytes)
-		}
-	}
-
-	chunk := bytes.Clone(w.buf[:n])
-	w.buf = append(w.buf[:0], w.buf[n:]...)
-	seq := w.seq
-	w.seq++
-	if seq == 0 && w.first != nil {
-		select {
-		case w.first <- chunk:
-		default:
-		}
-	}
-	w.lastSize = len(w.buf)
-	w.held = 0
-
-	w.wg.Add(1)
-	go w.upload(seq, chunk)
-	return nil
+	return true
 }
 
-func (w *slotWriter) slotID(seq int64) string {
-	return w.table.Slots[seq%int64(len(w.table.Slots))]
-}
-
-func (w *slotWriter) upload(seq int64, chunk []byte) {
-	defer w.wg.Done()
-	defer func() { <-w.slots }()
-
-	mode := byte(slotMedia)
-	if len(chunk) <= slotInlineLimit {
-		mode = slotInline
+// Estimate how long to wait between retries for the same blocked frame.
+func (w *slotWriter) servicePause(changed bool) time.Duration {
+	now := time.Now()
+	if !changed {
+		return 200 * time.Millisecond
 	}
-	began := time.Now()
-	if err := w.await(seq); err != nil {
-		w.fail(errors.New("failed to store segment ", seq).Base(err))
-		return
-	}
-	awaited := time.Since(began)
-	putAt := time.Now()
-	if err := w.write(seq, mode, chunk); err != nil {
-		w.fail(errors.New("failed to store segment ", seq).Base(err))
-		// the slot is free, the reader learns there what happened
-		w.write(seq, slotErr, nil)
-		return
-	}
-	errors.LogDebug(w.ctx, "xdrive write ", slotTag(w.table.Watermark), " seq=", seq, " bytes=", len(chunk),
-		" mode=", mode, " await=", awaited, " put=", time.Since(putAt))
-}
-
-func (w *slotWriter) write(seq int64, mode byte, data []byte) error {
-	f := newSlotFrame(seq, mode, data)
-	var body []byte
-	if mode == slotMedia {
-		body = data
-	}
-	return w.store.setSlot(w.ctx, w.slotID(seq), f.encode(), body)
-}
-
-// drained reports whether the reader took what the slot of seq held a lap
-// before. The watermark is read again only after slotWatermarkTTL, as one
-// that is old costs a wait but never what is in a slot
-func (w *slotWriter) drained(seq int64) (bool, error) {
-	w.ackMu.Lock()
-	defer w.ackMu.Unlock()
-
-	before := seq - int64(len(w.table.Slots))
-	if w.acked >= before {
-		return true, nil
-	}
-	if time.Since(w.ackedAt) < slotWatermarkTTL {
-		return false, nil
-	}
-	acked, err := readWatermark(w.ctx, w.store, w.table.Watermark)
-	if err != nil {
-		return false, err
-	}
-	w.ackedAt = time.Now()
-	if acked > w.acked {
-		w.acked, w.progress = acked, w.ackedAt
-	}
-	return w.acked >= before, nil
-}
-
-// await waits for drained, for slotStallTimeout at most, or slotCloseGrace
-// without progress once the writer is closed
-func (w *slotWriter) await(seq int64) error {
-	start := time.Now()
-	wait := slotAckRetry
-	for {
-		ok, err := w.drained(seq)
-		if ok {
-			return nil
-		}
-		w.mu.Lock()
-		closed := w.closed
-		w.mu.Unlock()
-		w.ackMu.Lock()
-		still := time.Since(w.progress)
-		w.ackMu.Unlock()
-		if min(time.Since(start), still) > slotStallTimeout || closed && still > slotCloseGrace {
-			return errors.New("the reader took nothing from slot ", w.slotID(seq), " for ", still).Base(err)
-		}
-
-		if err != nil {
-			wait = min(2*wait, 2*time.Second)
+	if !w.lastService.IsZero() {
+		gap := now.Sub(w.lastService)
+		if gap > 0 && gap < 1500*time.Millisecond {
+			if w.spacing == 0 {
+				w.spacing = gap
+			} else {
+				w.spacing = (w.spacing*3 + gap) / 4
+			}
 		} else {
-			wait = slotAckRetry
+			w.spacing = 0
 		}
-		select {
-		case <-w.ctx.Done():
-			return w.ctx.Err()
-		case <-time.After(wait):
+	}
+	w.lastService = now
+	return max(100*time.Millisecond, min(425*time.Millisecond, w.spacing-300*time.Millisecond))
+}
+
+const maxHeldFrames = 4
+
+type heldFrame struct {
+	seq  int64
+	gate chan struct{}
+}
+
+// Only reserve a run of holes if a verified slot follows it. Keep enough
+// flight capacity for that write, even on a single media connection.
+func (w *slotWriter) canHold(offset int64) bool {
+	ahead := w.selective >> (offset - 1)
+	available := maxHeldFrames - len(w.held)
+	if ahead == 0 || available <= 0 {
+		return false
+	}
+	holes := bits.TrailingZeros32(ahead)
+	charge := max(int64(slotMaxUploadFrame), w.limit/32)
+	return holes <= available && int64(len(w.held)+holes+1)*charge <= w.limit
+}
+
+// A mask can free a later slot while the first missing frame is still reading.
+func (w *slotWriter) releaseHeld(seq int64) {
+	keep := w.held[:0]
+	for _, h := range w.held {
+		offset := h.seq - int64(len(w.stored)) - seq
+		if offset <= 0 || (offset <= 32 && w.selective&(uint32(1)<<(offset-1)) != 0) {
+			close(h.gate)
+		} else {
+			keep = append(keep, h)
 		}
+	}
+	clear(w.held[len(keep):])
+	w.held = keep
+	if len(keep) == 0 {
+		w.heldSeq.Store(0)
+	} else {
+		w.heldSeq.Store(keep[0].seq)
 	}
 }
 
-func (w *slotWriter) fail(err error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.err == nil {
-		w.err = err
+func (w *slotWriter) waitCredit(size, entryWindow int64) bool {
+	_, ok := w.admit(size, entryWindow, nil)
+	return ok
+}
+
+// Preserve the normal gatherer and pacing. Do not invent traffic to fill a gap.
+func (w *slotWriter) hasTail(tail *[]byte) bool {
+	if len(*tail) != 0 {
+		return true
+	}
+	select {
+	case p := <-w.input:
+		*tail = p
+		w.load.add(time.Now(), len(p))
+		return true
+	default:
+		return false
+	}
+}
+
+// Return the outstanding media bytes at admission, before charging this frame.
+func (w *slotWriter) admit(size, entryWindow int64, tail *[]byte) (int64, bool) {
+	draining := size == 0 && len(w.held) != 0
+	start := time.Now()
+	depth, media := int64(len(w.stored)), size > slotInlineLimit
+	// Retries are local to this frame, never inherited by its successor.
+	var retryAt time.Time
+	for w.ctx.Err() == nil {
+		w.applyCredit(w.frameCredit.Load())
+		queued := w.mediaSent - w.mediaAcked - w.selectiveBytes()
+		acked := w.acked.Load()
+		// A target reduction applies to the next frame. The slot fence still applies.
+		limit := max(w.window, entryWindow, size)
+		if draining && len(w.held) == 0 {
+			return queued, true
+		}
+		// Position i in this lap can only replace the same position in the previous lap.
+		offset := w.next - acked - depth
+		if !draining && (!media || queued+size <= limit) {
+			eligible := offset <= 0
+			if !eligible && size > 0 && depth >= 32 && offset <= 32 {
+				eligible = w.selective&(uint32(1)<<(offset-1)) != 0
+				if !eligible && tail != nil && w.canHold(offset) && w.hasTail(tail) {
+					if len(w.held) == 0 {
+						w.heldSeq.Store(w.next)
+					}
+					w.held = append(w.held, heldFrame{w.next, make(chan struct{})})
+					eligible = true
+				}
+			}
+			if eligible {
+				return queued, true
+			}
+		}
+		// A blocked frame can read W1 immediately. Only retries wait.
+		if delay := time.Until(retryAt); delay > 0 {
+			_ = waitFor(w.ctx, time.After(delay), w.creditReady)
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.WithValue(w.ctx, headKey{}, true), 15*time.Second)
+		if !w.beginPoll(acked, cancel) {
+			continue
+		}
+		ack, err := w.readCredit(ctx)
+		interrupted := err != nil && ctx.Err() == context.Canceled && w.ctx.Err() == nil
+		w.creditPoll.Store(nil)
+		cancel()
+		if isAuthError(err) || err == errCredit || err == errDriveScope {
+			w.fail(err)
+			return 0, false
+		}
+		if interrupted && w.applyCredit(w.frameCredit.Load()) {
+			retryAt = time.Time{}
+			continue
+		}
+		changed := err == nil && w.applyCredit(&ack)
+		retryAt = time.Now().Add(w.servicePause(changed))
+		if changed || w.applyCredit(w.frameCredit.Load()) {
+			continue
+		}
+		if time.Since(start) > slotStallTimeout && time.Since(*w.progress.Load()) > slotStallTimeout {
+			w.fail(errors.New("timed out waiting for receiver watermark").Base(err))
+		}
+	}
+	return 0, false
+}
+
+func (w *slotWriter) publish(f slotFrame, credit time.Duration) {
+	started := time.Now()
+	if err := w.writeFrame(w.ctx, f); err != nil {
+		if _, refused := err.(refusedPayload); refused && w.ctx.Err() == nil { // A lost reply cannot authorize an overwrite.
+			ctx, cancel := context.WithTimeout(w.ctx, 2*time.Second)
+			_ = w.writeFrame(ctx, slotFrame{seq: f.seq, mode: slotErr})
+			cancel()
+		}
+		w.fail(err)
+		return
+	}
+	if f.mode == slotStream {
+		errors.LogDebug(w.ctx, "xdrive upload seq ", f.seq, " bytes ", f.size, " credit ", credit, " put ", time.Since(started))
+	}
+	w.markProgress()
+}
+
+func (w *slotWriter) submit(data []byte, entryWindow int64, tail *[]byte) {
+	size := int64(len(data))
+	start := time.Now()
+	// A minimum charge bounds the worker count as well as the total unfinished bytes.
+	charge := max(size, w.limit/int64(min(len(w.stored), 32)))
+	queued, ok := w.admit(size, entryWindow, tail)
+	if !ok {
+		return
+	}
+
+	if w.flight.Acquire(w.ctx, charge) != nil {
+		return
+	}
+	credit := time.Since(start)
+	f := slotFrame{seq: w.next, mode: slotInline, data: data, size: len(data), previous: w.previous}
+	switch {
+	case size > slotInlineLimit:
+		f.mode = slotStream
+		w.mediaSent += size
+		queued += size
+	case w.next == 0:
+		w.first <- data
+	}
+	f.requestW1 = needCredit(w.next-w.acked.Load(), int64(len(w.stored)), queued, w.window)
+	w.previous, w.next = f.hint(), f.seq+1
+	var gate <-chan struct{}
+	if n := len(w.held); n > 0 && w.held[n-1].seq == f.seq {
+		gate = w.held[n-1].gate
+	}
+	pos := f.seq % int64(len(w.through))
+	w.mediaLen[pos] = 0
+	if f.mode == slotStream {
+		w.mediaLen[pos] = size
+	}
+	slot := f.seq % int64(len(w.stored))
+	prior, stored := w.stored[slot], make(chan struct{})
+	w.stored[slot], w.through[pos] = stored, w.mediaSent
+	go func() {
+		defer close(stored)
+		defer w.flight.Release(charge)
+		if gate != nil {
+			select {
+			case <-gate:
+			case <-w.ctx.Done():
+				return
+			}
+		}
+		if prior != nil {
+			<-prior // Only this position waits for its previous mutation; other slots can publish.
+		}
+		if w.ctx.Err() == nil {
+			w.publish(f, credit)
+		}
+	}()
+}
+
+const (
+	shortFrames  = 4
+	loadInterval = (time.Second + 8) / 9 // Load estimate only, never a write delay.
+)
+
+// Drain one inline payload per short interval. Idle time cannot bank a larger burst.
+type inputLoad struct {
+	drain, through time.Time
+}
+
+func (l *inputLoad) add(now time.Time, n int) {
+	if l.drain.Before(now) {
+		l.drain = now
+	}
+	l.drain = l.drain.Add(time.Duration(n) * loadInterval / slotInlineLimit)
+	if l.drain.Sub(now) > shortFrames*loadInterval {
+		l.drain = now.Add(shortFrames * loadInterval)
+		l.through = now.Add(600 * time.Millisecond)
+	}
+}
+
+// Interpolate between measured delivery rates in bytes per second.
+func bulkRate(bytesPerSecond int64) float64 {
+	const low, high = 340_000, 820_000
+	return 6 - 2*float64(min(high, max(low, bytesPerSecond))-low)/(high-low)
+}
+
+func (w *slotWriter) gather(buf []byte, submitted time.Time) ([]byte, []byte) {
+	if len(buf) == 0 {
+		select {
+		case buf = <-w.input:
+			w.load.add(time.Now(), len(buf))
+		case <-w.ctx.Done():
+			return nil, nil
+		case <-w.closing:
+			return nil, nil
+		}
+	}
+	// Keep one description fast, but avoid splitting a burst while media is unconfirmed.
+	if w.mediaSent > w.mediaAcked {
+		w.applyCredit(w.frameCredit.Load())
+	}
+	now := time.Now()
+	high := now.Before(w.load.through) || w.mediaSent-w.mediaAcked > w.selectiveBytes()
+	limit := min(w.frame, slotMaxUploadFrame)
+	bulkGap := time.Duration(math.Ceil(float64(time.Second) / bulkRate(w.appliedRate)))
+	bulkDue := submitted.Add(bulkGap)
+	due := now.Add(2 * time.Millisecond)
+	// A single description can use the short deadline during the bulk hold.
+	if high && bulkDue.After(now) && (len(buf) > slotInlineLimit || bulkDue.Before(due)) {
+		due = bulkDue
+	}
+	timer := time.NewTimer(time.Until(due))
+	defer timer.Stop()
+loop:
+	for len(buf) < limit && time.Now().Before(due) {
+		select {
+		case p := <-w.input:
+			at := time.Now()
+			w.load.add(at, len(p))
+			buf = append(buf, p...)
+			high = high || at.Before(w.load.through)
+			if high && len(buf) > slotInlineLimit && bulkDue.After(due) {
+				due = bulkDue
+				timer.Reset(time.Until(due))
+			}
+		case <-timer.C:
+			break loop
+		case <-w.closing:
+			break loop
+		case <-w.ctx.Done():
+			return nil, nil
+		}
+	}
+	n := min(len(buf), limit)
+	if !high && len(buf) <= shortFrames*slotInlineLimit {
+		n = min(n, slotInlineLimit)
+	}
+	return buf[:n:n], buf[n:]
+}
+
+func (w *slotWriter) run() {
+	defer close(w.done)
+	var submitted time.Time
+	var tail []byte
+	for w.ctx.Err() == nil {
+		entryWindow := w.window
+		var buf []byte
+		buf, tail = w.gather(tail, submitted)
+		if len(buf) == 0 || w.ctx.Err() != nil {
+			break
+		}
+		w.submit(buf, entryWindow, &tail)
+		submitted = time.Now()
+		// Never wait on new application input with a reserved frame outstanding.
+		if len(w.held) != 0 && !w.hasTail(&tail) && !w.waitCredit(0, w.window) {
+			break
+		}
+	}
+	if len(w.held) != 0 && w.ctx.Err() == nil {
+		w.waitCredit(0, w.window)
+	}
+	for _, done := range w.stored {
+		if done != nil {
+			<-done
+		}
+	}
+	if w.waitCredit(0, w.window) {
+		w.publish(slotFrame{seq: w.next, mode: slotEnd, previous: w.previous}, 0)
 	}
 }
 
 func (w *slotWriter) Close() error {
-	w.mu.Lock()
-	if w.closed {
-		w.mu.Unlock()
-		return nil
-	}
-	w.closed = true
-	for len(w.buf) > 0 && w.err == nil {
-		if err := w.flushLocked(); err != nil {
-			w.mu.Unlock()
-			return err
-		}
-	}
-	seq := w.seq
-	w.mu.Unlock()
-
-	w.ackMu.Lock()
-	w.progress = time.Now()
-	w.ackMu.Unlock()
-
-	w.wg.Wait()
-
-	w.mu.Lock()
-	err := w.err
-	w.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	if err := w.await(seq); err != nil {
-		return err
-	}
-	return w.write(seq, slotEnd, nil)
+	<-w.done // Conn.Close owns the watchdog for the entire shutdown.
+	return context.Cause(w.ctx)
 }
 
+// Workers discover descriptions independently; only run delivers bytes and advances the head.
 type slotReader struct {
-	ctx   context.Context
-	store slotStore
-	table slotTable
-	params
-
-	ch   chan []byte
-	wake chan struct{}
-	acks chan struct{}
-	grow chan struct{}
-
-	mu      sync.Mutex
-	head    int64
-	started bool
-	// hitAt is when a segment last came and gap the time between them, activeAt
-	// when a segment came, was seen coming or Wake. Nothing for the eager window
-	// is idle, and active is closed when that ends
-	hitAt        time.Time
-	gap          time.Duration
-	activeAt     time.Time
-	active       chan struct{}
-	frontier     int64
-	err          error
-	stop         context.CancelFunc
-	reads        atomic.Int64
-	tailMin      time.Duration
-	tailMax      time.Duration
-	stallTimeout time.Duration
-	bodyRate     float64
+	delivery       deliveryRate
+	requestThrough atomic.Int64 // highest requested frame plus one
+	slotDirection
+	writer                                      *slotWriter
+	budget                                      *semaphore.Weighted
+	hints                                       []atomic.Pointer[slotFrame]
+	ch                                          chan []byte
+	wake, ack                                   *signal.Notifier
+	credit                                      *atomic.Pointer[slotCredit]
+	delayedPolls                                [slotReadAhead]atomic.Pointer[slotPollWait]
+	frontier, verified, activeAt, inlineThrough atomic.Int64
+	wg                                          sync.WaitGroup
 }
 
-func newSlotReader(ctx context.Context, store slotStore, table slotTable, p params, first []byte) *slotReader {
-	head := int64(0)
-	if len(first) > 0 {
-		head = 1
-	}
-	runCtx, stop := context.WithCancel(ctx)
+type readSlot struct {
+	ahead   context.Context // Promotion releases speculative bytes and selects head HTTP capacity.
+	promote context.CancelFunc
+	stream  chan (<-chan []byte) // A direct stream opens immediately; a hinted stream opens only after EOF.
+	end     bool
+	err     error
+}
+
+type slotPollWait struct {
+	seq     int64
+	reached chan struct{}
+}
+
+func newSlotReader(dir slotDirection, first []byte, writer *slotWriter) *slotReader {
 	r := &slotReader{
-		ctx:          runCtx,
-		stop:         stop,
-		store:        store,
-		table:        table,
-		params:       p,
-		head:         head,
-		started:      len(first) > 0,
-		ch:           make(chan []byte, max(p.concurrency, 1)),
-		wake:         make(chan struct{}, 1),
-		acks:         make(chan struct{}, 1),
-		grow:         make(chan struct{}, 1),
-		hitAt:        time.Now(),
-		activeAt:     time.Now(),
-		active:       make(chan struct{}),
-		tailMin:      slotTailMin,
-		tailMax:      slotTailMax,
-		stallTimeout: slotStallTimeout,
+		budget:        semaphore.NewWeighted(int64(len(dir.store.pools[mediaLane].lanes)) * slotMaxFrame),
+		slotDirection: dir, hints: make([]atomic.Pointer[slotFrame], len(dir.table.Slots)),
+		ch: make(chan []byte, 2), wake: signal.NewNotifier(), ack: signal.NewNotifier(),
+		writer: writer, credit: &writer.localCredit,
 	}
-	if len(first) > 0 {
+	credit := &slotCredit{Seq: -1}
+	r.activeAt.Store(time.Now().UnixNano())
+	if len(first) != 0 {
+		r.delivery.observe(time.Now(), len(first))
 		r.ch <- first
-		select {
-		case r.acks <- struct{}{}:
-		default:
-		}
+		credit.Seq = 0
+		r.ack.Signal()
 	}
-	go r.run()
-	go r.ackLoop()
+	r.frontier.Store(credit.Seq) // Establish frame zero before eagerly probing successors.
+	r.credit.Store(credit)
+	r.wg.Go(func() { r.run(writer.done) })
 	return r
 }
 
-func (r *slotReader) chunks() <-chan []byte {
-	return r.ch
-}
+func (r *slotReader) chunks() <-chan []byte { return r.ch }
+func (r *slotReader) head() int64           { return r.credit.Load().Seq + 1 }
+func (r *slotReader) wait()                 { r.wg.Wait() }
+func (r *slotReader) Err() error            { return cmp.Or(context.Cause(r.ctx), io.EOF) }
 
-// Wake has the head asked for now, as an answer is likely to come
 func (r *slotReader) Wake() {
-	r.mu.Lock()
-	r.touch()
-	r.mu.Unlock()
-	select {
-	case r.wake <- struct{}{}:
-	default:
+	r.activeAt.Store(time.Now().UnixNano())
+	r.wake.Signal()
+}
+
+func advance(counter *atomic.Int64, n int64) {
+	for old := counter.Load(); old < n && !counter.CompareAndSwap(old, n); old = counter.Load() {
 	}
 }
 
-func (r *slotReader) slotID(seq int64) string {
-	return r.table.Slots[seq%int64(len(r.table.Slots))]
-}
-
-type slotFetch struct {
-	ready chan struct{}
-	// promoted is closed when the segment becomes the head
-	promoted chan struct{}
-	near     chan struct{}
-	body     []byte
-	end      bool
-	err      error
-	born     time.Time
-	readyAt  time.Time
-}
-
-func (f *slotFetch) enter() {
-	select {
-	case <-f.near:
-	default:
-		close(f.near)
-	}
-}
-
-func (r *slotReader) run() {
-	defer close(r.ch)
-	ctx, cancel := context.WithCancel(r.ctx)
-	defer cancel()
-
-	fetches := make(map[int64]*slotFetch)
-	for {
-		r.mu.Lock()
-		head, started, frontier := r.head, r.started, r.frontier
-		r.mu.Unlock()
-
-		window := 1
-		if started {
-			window = min(max(int(frontier-head)+slotFetchAhead, slotFetchAhead), len(r.table.Slots))
-		}
-		for i := range window {
-			seq := head + int64(i)
-			if fetches[seq] == nil {
-				fetches[seq] = &slotFetch{ready: make(chan struct{}), promoted: make(chan struct{}), near: make(chan struct{}), born: time.Now()}
-				if int64(i) <= slotReadAhead {
-					fetches[seq].enter()
-				}
-				go r.fetch(ctx, seq, i, fetches[seq])
-			}
-		}
-
-		f := fetches[head]
-		select {
-		case <-f.ready:
-		case <-r.grow:
+// Wake only delayed lookups that the observed frontier actually reached.
+func (r *slotReader) advanceFrontier(seq int64) {
+	for old := r.frontier.Load(); old < seq; old = r.frontier.Load() {
+		if !r.frontier.CompareAndSwap(old, seq) {
 			continue
-		case <-ctx.Done():
-			return
 		}
-		delete(fetches, head)
-		if f.err != nil {
-			r.setErr(f.err)
-			return
-		}
-		if f.end {
-			return
-		}
-
-		// the slot is free once the bytes are here, not once they are read
-		r.mu.Lock()
-		r.head++
-		r.started = true
-		r.mu.Unlock()
-		errors.LogDebug(r.ctx, "xdrive read ", slotTag(r.table.Watermark), " seq=", head, " fetch=",
-			f.readyAt.Sub(f.born), " blocked=", time.Since(f.readyAt), " bytes=", len(f.body),
-			" reads=", r.reads.Load())
-		if next := fetches[head+1]; next != nil {
-			close(next.promoted)
-			if nf := fetches[head+1+slotReadAhead]; nf != nil {
-				nf.enter()
+		first := max(old+1, seq-slotReadAhead+1)
+		for offset := range seq - first + 1 {
+			entry := &r.delayedPolls[(first+offset)%slotReadAhead]
+			if poll := entry.Load(); poll != nil && poll.seq <= seq && entry.CompareAndSwap(poll, nil) {
+				close(poll.reached)
 			}
 		}
-		select {
-		case r.acks <- struct{}{}:
-		default:
-		}
-
-		select {
-		case r.ch <- f.body:
-		case <-ctx.Done():
-			return
-		}
-	}
-}
-
-func (r *slotReader) isHead(seq int64) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.head == seq
-}
-
-func (r *slotReader) bursting() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return time.Since(r.hitAt) <= slotReadAheadBurst
-}
-
-func (r *slotReader) reach(seq int64) {
-	r.mu.Lock()
-	grown := seq > r.frontier
-	if grown {
-		r.frontier = seq
-	}
-	r.mu.Unlock()
-	if grown {
-		select {
-		case r.grow <- struct{}{}:
-		default:
-		}
-	}
-}
-
-// fetch asks for the slot of seq until it holds seq: the head often, a segment
-// behind it soon after it was asked for, then at the pace that segments come
-func (r *slotReader) fetch(ctx context.Context, seq int64, offset int, f *slotFetch) {
-	defer func() {
-		f.readyAt = time.Now()
-		close(f.ready)
-	}()
-	if offset > 0 && !r.hold(ctx, r.tailMin, f.promoted, f.near) {
 		return
 	}
-
-	id := r.slotID(seq)
-	backoff := slotHuntFloor
-	var goneSince, warnedAt, visibleSince time.Time
-	for {
-		var description string
-		var err error
-		r.mu.Lock()
-		hot := time.Since(r.activeAt) <= r.eagerWindow
-		r.mu.Unlock()
-		if hot && r.isHead(seq) {
-			description, err = r.readHead(ctx, id, seq)
-		} else {
-			r.reads.Add(1)
-			description, err = r.store.readDescription(ctx, id)
-		}
-		frame, ok := decodeSlot(description)
-		if err == errNotFound || (err == nil && description == "") {
-			// An absent or empty slot is idle, not a failure.
-			visibleSince = time.Time{}
-		}
-		switch {
-		case err == nil && ok && frame.seq == seq:
-			// what follows it is asked for while its body comes
-			r.mu.Lock()
-			r.touch()
-			r.mu.Unlock()
-			r.reach(seq)
-			switch frame.mode {
-			case slotEnd:
-				f.end = true
-				return
-			case slotErr:
-				f.err = errors.New("the peer could not store segment ", seq)
-				return
-			case slotInline:
-				f.body = frame.data
-				r.hit()
-				return
-			case slotMedia:
-				body, bodyErr := r.readBodyHedged(ctx, id, frame.size)
-				if bodyErr == nil && frame.holds(body) {
-					f.body = body
-					r.hit()
-					return
-				}
-				if ctx.Err() == nil && time.Since(warnedAt) > 10*time.Second {
-					warnedAt = time.Now()
-					if bodyErr != nil {
-						errors.LogWarningInner(ctx, bodyErr, "failed to read body of slot ", id)
-					} else {
-						errors.LogWarning(ctx, "body of slot ", id, " does not match segment ", seq)
-					}
-				}
-				if visibleSince.IsZero() {
-					visibleSince = time.Now()
-				}
-				if time.Since(visibleSince) > r.stallTimeout {
-					f.err = errors.New("segment ", seq, " has no usable body after ", r.stallTimeout).Base(bodyErr)
-					return
-				}
-			}
-		case err == nil && !ok && description != "":
-			// A present but undecodable description for this slot is not idle;
-			// fail once it has persisted beyond the stall timeout.
-			if visibleSince.IsZero() {
-				visibleSince = time.Now()
-			}
-			if time.Since(visibleSince) > r.stallTimeout {
-				f.err = errors.New("slot ", id, " of segment ", seq, " holds an invalid frame")
-				return
-			}
-		case err == errNotFound:
-			if goneSince.IsZero() {
-				goneSince = time.Now()
-			} else if time.Since(goneSince) > slotGoneTimeout && r.isHead(seq) {
-				f.err = errors.New("slot ", id, " of segment ", seq, " is gone").Base(err)
-				return
-			}
-		case err != nil:
-			if isAuthError(err) {
-				f.err = err
-				return
-			}
-			goneSince = time.Time{}
-			if ctx.Err() == nil && time.Since(warnedAt) > 10*time.Second {
-				warnedAt = time.Now()
-				errors.LogWarningInner(ctx, err, "failed to read slot ", id)
-			}
-		}
-
-		r.mu.Lock()
-		head, idle, active := r.head == seq, time.Since(r.activeAt) > r.eagerWindow, r.active
-		r.mu.Unlock()
-		wait, a, b := backoff, (<-chan struct{})(r.wake), (<-chan struct{})(nil)
-		switch {
-		case head:
-			ceiling := slotHuntCeiling
-			if idle {
-				ceiling = max(ceiling, r.maxPollInterval)
-			}
-			backoff = min(2*backoff, ceiling)
-		case idle:
-			// only the head is asked for until something comes
-			wait, a, b, backoff = 0, f.promoted, active, slotHuntFloor
-		default:
-			wait, a, b, backoff = min(max(r.pace(), r.tailMin), r.tailMax), f.promoted, f.near, slotHuntFloor
-			select {
-			case <-f.near:
-				b = nil
-				if r.bursting() {
-					wait = slotReadAheadPoll
-				}
-			default:
-			}
-		}
-		if !r.hold(ctx, wait, a, b) {
-			return
-		}
-	}
 }
 
-func (r *slotReader) readHead(ctx context.Context, id string, seq int64) (string, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	ctx = context.WithValue(ctx, laneKey{}, true)
-
-	type result struct {
-		description string
-		err         error
-	}
-	results := make(chan result, 4)
-	outstanding := 0
-	launch := func() {
-		outstanding++
-		go func() {
-			r.reads.Add(1)
-			description, err := r.store.readDescription(ctx, id)
-			results <- result{description, err}
-		}()
-	}
-	launch()
-	ticker := time.NewTicker(slotHuntCeiling)
-	defer ticker.Stop()
-	var last result
-	seen := false
-	for {
-		select {
-		case res := <-results:
-			outstanding--
-			if res.err != nil {
-				return res.description, res.err
-			}
-			if frame, ok := decodeSlot(res.description); ok && frame.seq == seq {
-				return res.description, nil
-			}
-			last, seen = res, true
-		case <-ticker.C:
-			r.mu.Lock()
-			idle := time.Since(r.activeAt) > r.eagerWindow
-			r.mu.Unlock()
-			switch {
-			case idle && seen:
-				return last.description, nil
-			case !idle && outstanding < 3:
-				launch()
-			}
-		case <-r.wake:
-			if outstanding < 3 {
-				launch()
-			}
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
-}
-
-func (r *slotReader) readBodyHedged(ctx context.Context, id string, size int) ([]byte, error) {
-	if slotBodyHedge <= 0 {
-		return r.store.readBody(ctx, id)
-	}
-	delay := slotBodyHedge
-	r.mu.Lock()
-	rate := r.bodyRate
-	r.mu.Unlock()
-	if rate > 0 && size > 0 {
-		if scaled := time.Duration(float64(2*size) / rate * float64(time.Second)); scaled > delay {
-			delay = scaled
-		}
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	start := time.Now()
-
-	type result struct {
-		body []byte
-		err  error
-	}
-	results := make(chan result, 2)
-	launch := func() {
-		go func() {
-			body, err := r.store.readBody(ctx, id)
-			results <- result{body, err}
-		}()
-	}
-	launch()
-	outstanding := 1
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	var last result
-	for {
-		select {
-		case res := <-results:
-			outstanding--
-			if res.err == nil {
-				if elapsed := time.Since(start); elapsed > 0 && len(res.body) > 0 {
-					instant := float64(len(res.body)) / elapsed.Seconds()
-					r.mu.Lock()
-					if r.bodyRate == 0 {
-						r.bodyRate = instant
-					} else {
-						r.bodyRate = (r.bodyRate + instant) / 2
-					}
-					r.mu.Unlock()
-				}
-				return res.body, nil
-			}
-			last = res
-			if outstanding == 0 {
-				return nil, last.err
-			}
-		case <-timer.C:
-			if outstanding == 1 {
-				launch()
-				outstanding++
-			}
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-}
-
-// pace is about how long segments take to come one after the other
-func (r *slotReader) pace() time.Duration {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return min(max(r.gap, 300*time.Millisecond), 3*time.Second)
-}
-
-func (r *slotReader) hit() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if gap := time.Since(r.hitAt); r.gap == 0 {
-		r.gap = gap
-	} else {
-		r.gap = (r.gap + gap) / 2
-	}
-	r.hitAt = time.Now()
-	r.touch()
-}
-
-// touch notes that something came or is likely to. r.mu is held
-func (r *slotReader) touch() {
-	if time.Since(r.activeAt) > r.eagerWindow {
-		close(r.active)
-		r.active = make(chan struct{})
-	}
-	r.activeAt = time.Now()
-}
-
-// hold waits d, unless d is 0, or until a or b is closed or has a value
-func (r *slotReader) hold(ctx context.Context, d time.Duration, a, b <-chan struct{}) bool {
-	var timeout <-chan time.Time
-	if d > 0 {
-		timer := time.NewTimer(d)
-		defer timer.Stop()
-		timeout = timer.C
-	}
+func waitSlotPoll(ctx context.Context, delay time.Duration, wake, reached <-chan struct{}) {
 	select {
 	case <-ctx.Done():
-		return false
-	case <-a:
-	case <-b:
-	case <-timeout:
+	case <-time.After(delay):
+	case <-wake:
+	case <-reached:
 	}
-	return true
 }
 
-// ackLoop writes the watermark when the head moves, the last head only if it
-// moved more than once meanwhile
-func (r *slotReader) ackLoop() {
-	acked := int64(-1)
-	wait := slotAckRetry
-	for {
-		select {
-		case <-r.ctx.Done():
-			return
-		case <-r.acks:
+func (r *slotReader) noteDemand(f slotFrame) {
+	if f.requestW1 && f.seq < 1<<63-1 {
+		advance(&r.requestThrough, f.seq+1)
+		r.ack.Signal()
+	}
+}
+
+func (r *slotReader) readFrame(ctx context.Context, j *readSlot, f slotFrame, start time.Time) error {
+	switch {
+	case f.mode == slotEnd:
+		j.end = true
+		return nil
+	case f.mode == slotErr:
+		return errors.New("peer could not store segment ", f.seq)
+	case f.size > slotMaxFrame:
+		return errDriveSize
+	}
+	found := time.Now()
+	body := make(chan []byte, f.size/slotReadChunk+2) // First 4 KiB and final partial chunk.
+	defer close(body)
+	if !f.hinted {
+		j.stream <- body
+	}
+	if f.mode == slotInline {
+		body <- f.data
+		r.delivery.observe(time.Now(), len(f.data))
+		r.confirmRead(f.seq)
+		return nil
+	}
+	charge := int64(f.size)
+	var stopRelease func() bool
+	if r.budget.Acquire(j.ahead, charge) == nil {
+		stopRelease = context.AfterFunc(j.ahead, func() { r.budget.Release(charge) }) // Promotion gives the head a separate allowance.
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	started := time.Now()
+	ctx = context.WithValue(ctx, mediaHeadKey{}, j.ahead.Done())
+	err := r.store.readFrameStream(ctx, r.table.Slots[f.seq%int64(len(r.table.Slots))], f, body, &r.verified)
+	// A failed hint owns no queued bytes. The retry needs the same budget.
+	if err != nil && f.hinted && stopRelease != nil && stopRelease() {
+		r.budget.Release(charge)
+	}
+	errors.LogDebug(ctx, "xdrive read seq ", f.seq, " bytes ", f.size, " find ", found.Sub(start), " budget ", started.Sub(found), " body ", time.Since(started), " err ", err)
+	if err == nil {
+		r.delivery.observe(time.Now(), f.size)
+		r.confirmRead(f.seq)
+		advance(&r.verified, f.seq)
+		if f.hinted {
+			r.noteDemand(f)
+			j.stream <- body
 		}
+	}
+	return err
+}
+
+func (r *slotReader) fetch(ctx context.Context, seq int64, j *readSlot) error {
+	depth, start := int64(len(r.hints)), time.Now()
+	hint := &r.hints[seq%depth]
+	gap := func() bool {
+		p := hint.Load()
+		return p != nil && p.seq == seq && p.mode == slotStream && seq == r.head() && !r.store.cooling()
+	}
+	search := context.WithValue(ctx, spanRescueKey{}, gap)
+	priority := context.WithValue(search, headKey{}, true)
+	probeAt, offset := time.Now().Add(slotStallTimeout), int64(0)
+	var gapSince time.Time
+	triedHint := false
+	delay, wake := r.maxPollInterval, j.ahead.Done()
+	misses := 0
+	var delayed *slotPollWait
+	var reached <-chan struct{}
+	for first := true; ctx.Err() == nil; waitSlotPoll(ctx, delay, wake, reached) {
+		head, frontier := r.head(), r.frontier.Load()
+		active := time.Since(time.Unix(0, r.activeAt.Load())) < r.eagerWindow
+		readCtx, target := search, seq // A progressing lookup survives head promotion.
+		wake, delay, reached = j.ahead.Done(), slotPollInterval, nil
+		speculative := false
+		if !active {
+			delay = r.maxPollInterval
+		}
+		if seq == head {
+			readCtx, wake = priority, r.wake.Wait()
+			if active {
+				delay = 25 * time.Millisecond
+			}
+		} else if seq == head+1 && frontier < head && time.Now().After(probeAt) && !r.store.cooling() {
+			// The first successor rotates through the entire idle ring without delaying the head.
+			target = seq + offset%(depth-1)
+			offset++
+			probeAt = time.Now().Add(slotStallTimeout / 12)
+		} else if !active || frontier < 0 || seq > max(frontier, head)+slotPollAhead && (!first || seq > r.inlineThrough.Load()) {
+			misses = 0
+			continue
+		} else if seq > frontier {
+			speculative = true
+		}
+		first = false // Only one speculative GET outside the ordinary polling window.
+		id := r.table.Slots[target%depth]
+		// A hint selects the first GET. Only the frame itself can prove receipt.
+		if target == seq && !triedHint {
+			if p := hint.Load(); p != nil && p.seq == seq && hint.CompareAndSwap(p, nil) {
+				triedHint = true
+				if _, pending := r.store.unchecked.Load(id); p.mode == slotStream && !pending && !r.store.cooling() {
+					if err := r.readFrame(ctx, j, *p, start); err == nil || err == errDriveScope || isAuthError(err) || ctx.Err() != nil {
+						return err
+					}
+				}
+			}
+		}
+		if triedHint && target == seq {
+			readCtx = context.WithValue(readCtx, spanRescueKey{}, (func() bool)(nil))
+		}
+		file, err := r.store.readFile(readCtx, id, "description,properties(xdrivePrev)")
+		f, ok := decodeSlot(file.Description)
+		if err == nil && ok && f.seq >= target && f.seq%depth == target%depth {
+			if p := previousHint(file.Properties["xdrivePrev"], f.seq); p != nil && p.seq >= r.head() {
+				r.hints[p.seq%depth].Store(p)
+				if p.seq == r.head() {
+					r.wake.Signal()
+				}
+			}
+			if f.mode == slotInline { // The entire frame is already verified, even before its media window opens.
+				advance(&r.verified, f.seq)
+				if f.size == slotInlineLimit {
+					advance(&r.inlineThrough, f.seq+slotReadAhead-1)
+				}
+			}
+			r.advanceFrontier(f.seq)
+			r.activeAt.Store(time.Now().UnixNano())
+		}
+		idle := err == errNotFound && seq < depth // First-lap files are created on first publication.
+		stale := ok && f.seq < seq && f.seq%depth == seq%depth
+		if speculative && r.frontier.Load() < seq && (idle || err == nil && (file.Description == "" || stale)) {
+			misses = min(misses+1, 3)
+			delay *= time.Duration(misses)
+			if misses > 1 {
+				if delayed == nil {
+					delayed = &slotPollWait{seq: seq, reached: make(chan struct{})}
+					entry := &r.delayedPolls[seq%slotReadAhead]
+					entry.Store(delayed)
+					defer entry.CompareAndSwap(delayed, nil)
+				}
+				reached = delayed.reached
+				if r.frontier.Load() >= seq { // The frontier may have advanced before registration.
+					delay = 0
+				}
+			}
+		} else {
+			misses = 0
+		}
+		switch {
+		case target != seq: // Probe results are evidence of a gap, never authority to read a body.
+			continue
+		case err == errDriveScope || isAuthError(err):
+			return err
+		case err == nil && ok && f.seq > seq:
+			return errors.New("Drive slot ", seq, " was overwritten by sequence ", f.seq)
+		case err == nil && ok && f.seq == seq:
+			r.noteDemand(f)
+			r.writer.offerFrameCredit(f.ack)
+			return r.readFrame(ctx, j, f, start)
+		}
+		if head != seq || (err == nil || idle) && (file.Description == "" || ok) && r.frontier.Load() <= seq {
+			gapSince = time.Time{}
+		} else if gapSince.IsZero() {
+			gapSince = time.Now()
+		} else if time.Since(gapSince) >= slotStallTimeout {
+			return errors.New("Drive slot ", seq, " did not become readable").Base(err)
+		}
+	}
+	return ctx.Err()
+}
+
+// Two cascaded first-order filters. Each verified frame is a single byte
+// impulse, even if it is buffered behind a gap. Reading the estimate
+// neither counts those bytes again nor extends the lifetime of a sample.
+type deliveryRate struct {
+	mu          sync.Mutex
+	first, last time.Time
+	fast, slow  float64 // bytes per second
+}
+
+func (d *deliveryRate) observe(now time.Time, size int) int64 {
+	const tau = 2 * time.Second
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	// Concurrent readers may acquire the lock in a different order.
+	if now.Before(d.last) {
+		now = d.last
+	}
+	if d.last.IsZero() || now.Sub(d.last) >= 5*tau {
+		if size > 0 {
+			d.first, d.last, d.fast, d.slow = now, now, float64(size)/tau.Seconds(), 0
+		}
+		return 0
+	}
+	x := float64(now.Sub(d.last)) / float64(tau)
+	decay := math.Exp(-x)
+	slow := decay * (d.slow + x*d.fast)
+	if size > 0 {
+		d.fast = decay*d.fast + float64(size)/tau.Seconds()
+		d.last, d.slow = now, slow
+	}
+	if now.Sub(d.first) < tau {
+		return 0
+	}
+	return int64(min(slow, slotMaxFrame*maxConcurrency))
+}
+
+func (r *slotReader) confirmRead(n int64) {
+	for {
+		prev := r.credit.Load()
+		delta := n - prev.Seq
+		if delta <= 1 || delta > 32 {
+			return
+		}
+		v := *prev
+		v.Mask |= 1 << (delta - 1)
+		if v.Mask == prev.Mask {
+			return
+		}
+		if r.credit.CompareAndSwap(prev, &v) {
+			r.ack.Signal()
+			return
+		}
+	}
+}
+
+// Ordered peer END arrives after the sender has obtained its last required credit.
+func (r *slotReader) ackLoop(live context.Context, writerDone <-chan struct{}) {
+	ctx, cancel := context.WithCancel(context.WithValue(r.ctx, headKey{}, true))
+	defer cancel()
+	stop := context.AfterFunc(live, func() {
+		if context.Cause(live) == errSlotPeerEnd {
+			cancel()
+		}
+	})
+	defer stop()
+	sent := slotCredit{Seq: -1}
+	name := r.table.name + "/w"
+	for open := true; open && ctx.Err() == nil; {
+		open = waitFor(live, r.ack.Wait(), nil) == nil
+		if ctx.Err() != nil || context.Cause(live) == errSlotPeerEnd {
+			return
+		}
+		current := *r.credit.Load()
+		if current.Seq < 0 || coversCredit(sent, current) {
+			continue
+		}
+		demand := r.requestThrough.Load() - 1
+		// Publish the latest verified state on demand, even during reverse
+		// traffic. A full ring also needs a way forward if the flag was missed.
+		if demand <= sent.Seq && current.Seq-sent.Seq < int64(len(r.table.Slots)) {
+			continue
+		}
+		description, _ := json.Marshal(current)
+		errors.LogDebug(ctx, "xdrive watermark write seq ", current.Seq)
+		err := r.store.writeFile(ctx, r.table.Watermark, name, driveFile{Description: string(description)}, nil, nil, nil)
+		if context.Cause(live) == errSlotPeerEnd {
+			return
+		}
+		if err != nil {
+			r.fail(errors.New("cannot publish Drive watermark").Base(err))
+			return
+		}
+		sent, name = current, ""
+		if isClosedChan(writerDone) {
+			r.markProgress()
+		}
+	}
+}
+
+func (r *slotReader) run(writerDone <-chan struct{}) {
+	ctx, finish := context.WithCancelCause(r.ctx)
+	defer finish(nil)
+	defer close(r.ch)
+	r.wg.Go(func() { r.ackLoop(ctx, writerDone) })
+	width := min(slotReadAhead, len(r.table.Slots))
+	var jobs []*readSlot
+	for ctx.Err() == nil {
+		if len(jobs) < width {
+			seq := r.head() + int64(len(jobs))
+			j := &readSlot{stream: make(chan (<-chan []byte), 1)}
+			j.ahead, j.promote = context.WithCancel(ctx)
+			jobs = append(jobs, j)
+			r.wg.Go(func() {
+				j.err = r.fetch(ctx, seq, j)
+				close(j.stream)
+			})
+			continue
+		}
+		j := jobs[0]
+		jobs = jobs[1:]
+		j.promote()
+		for body := range j.stream {
+			for b := range body {
+				// Close discards input but continues verification and credit; cancellation stops both.
+				if err := sendUntil(ctx, r.ch, b, nil, r.closing); err != nil && ctx.Err() != nil {
+					return
+				}
+				r.activeAt.Store(time.Now().UnixNano())
+			}
+		}
+		if j.err != nil {
+			r.fail(j.err) // A prior cancellation keeps its original cause.
+		}
+		if j.end {
+			finish(errSlotPeerEnd)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		rate := r.delivery.observe(time.Now(), 0)
 		for {
-			r.mu.Lock()
-			want := r.head - 1
-			r.mu.Unlock()
-			if want <= acked {
+			prev := r.credit.Load()
+			credit := *prev
+			credit.Mask = (credit.Mask >> 1) &^ 1
+			credit.Seq++
+			credit.Rate = rate
+			if r.credit.CompareAndSwap(prev, &credit) {
 				break
 			}
-			if err := r.store.setSlot(context.WithValue(r.ctx, laneKey{}, true), r.table.Watermark, strconv.FormatInt(want, 10), nil); err == nil {
-				acked, wait = want, slotAckRetry
-				continue
-			}
-			wait = min(2*wait, 5*time.Second)
-			select {
-			case <-r.ctx.Done():
-				return
-			case <-time.After(wait):
-			}
 		}
+		r.ack.Signal()
 	}
-}
-
-func (r *slotReader) setErr(err error) {
-	r.mu.Lock()
-	if r.err == nil {
-		r.err = err
-	}
-	r.mu.Unlock()
-	// A stored error means the connection is dead: stop the run loop so the
-	// chunk channel closes and Read returns the error instead of blocking.
-	if r.stop != nil {
-		r.stop()
-	}
-}
-
-func (r *slotReader) Err() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.err != nil {
-		return r.err
-	}
-	return io.EOF
-}
-
-func slotTag(id string) string {
-	if len(id) > 6 {
-		return id[len(id)-6:]
-	}
-	return id
 }
