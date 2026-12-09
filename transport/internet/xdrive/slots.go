@@ -803,15 +803,15 @@ type slotReader struct {
 	delivery       deliveryRate
 	requestThrough atomic.Int64 // highest requested frame plus one
 	slotDirection
-	writer                                      *slotWriter
-	budget                                      *semaphore.Weighted
-	hints                                       []atomic.Pointer[slotFrame]
-	ch                                          chan []byte
-	wake, ack                                   *signal.Notifier
-	credit                                      *atomic.Pointer[slotCredit]
-	delayedPolls                                [slotReadAhead]atomic.Pointer[slotPollWait]
-	frontier, verified, activeAt, inlineThrough atomic.Int64
-	wg                                          sync.WaitGroup
+	writer                       *slotWriter
+	budget                       *semaphore.Weighted
+	hints                        []atomic.Pointer[slotFrame]
+	ch                           chan []byte
+	wake, ack                    *signal.Notifier
+	credit                       *atomic.Pointer[slotCredit]
+	delayedPolls                 [slotReadAhead]atomic.Pointer[slotPollWait]
+	frontier, verified, activeAt atomic.Int64
+	wg                           sync.WaitGroup
 }
 
 type readSlot struct {
@@ -962,7 +962,7 @@ func (r *slotReader) fetch(ctx context.Context, seq int64, j *readSlot) error {
 	misses := 0
 	var delayed *slotPollWait
 	var reached <-chan struct{}
-	for first := true; ctx.Err() == nil; waitSlotPoll(ctx, delay, wake, reached) {
+	for ; ctx.Err() == nil; waitSlotPoll(ctx, delay, wake, reached) {
 		head, frontier := r.head(), r.frontier.Load()
 		active := time.Since(time.Unix(0, r.activeAt.Load())) < r.eagerWindow
 		readCtx, target := search, seq // A progressing lookup survives head promotion.
@@ -981,13 +981,12 @@ func (r *slotReader) fetch(ctx context.Context, seq int64, j *readSlot) error {
 			target = seq + offset%(depth-1)
 			offset++
 			probeAt = time.Now().Add(slotStallTimeout / 12)
-		} else if !active || frontier < 0 || seq > max(frontier, head)+slotPollAhead && (!first || seq > r.inlineThrough.Load()) {
+		} else if !active || frontier < 0 || seq > max(frontier, head)+slotPollAhead {
 			misses = 0
 			continue
 		} else if seq > frontier {
 			speculative = true
 		}
-		first = false // Only one speculative GET outside the ordinary polling window.
 		id := r.table.Slots[target%depth]
 		// A hint selects the first GET. Only the frame itself can prove receipt.
 		if target == seq && !triedHint {
@@ -1014,9 +1013,6 @@ func (r *slotReader) fetch(ctx context.Context, seq int64, j *readSlot) error {
 			}
 			if f.mode == slotInline { // The entire frame is already verified, even before its media window opens.
 				advance(&r.verified, f.seq)
-				if f.size == slotInlineLimit {
-					advance(&r.inlineThrough, f.seq+slotReadAhead-1)
-				}
 			}
 			r.advanceFrontier(f.seq)
 			r.activeAt.Store(time.Now().UnixNano())
