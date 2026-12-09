@@ -112,7 +112,7 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 	var tnet *Net
 	if !conf.NoKernelTun && kernelTunSupported {
 		errors.LogWarning(context.Background(), "Using kernel TUN")
-		tun, tnet, err = createKernelTun(localAddresses, dnses, int(conf.Mtu))
+		tun, tnet, err = createKernelTun(localAddresses, dnses, int(conf.Mtu), conf.InterfaceName)
 	} else {
 		errors.LogWarning(context.Background(), "Using built-in TCP/IP stack")
 		tun, tnet, err = CreateNetTUN(localAddresses, dnses, int(conf.Mtu), nil)
