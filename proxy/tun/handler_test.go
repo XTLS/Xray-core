@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"net"
-	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -106,10 +105,15 @@ func (d *testDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination
 	return link.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(d.writePayload)})
 }
 
-func TestHandlerFlowAdmissionIsInstanceScoped(t *testing.T) {
-	guarded := WithFlowAdmission(t.Context(), func(xnet.Network, netip.AddrPort, netip.AddrPort) bool {
-		return false
-	})
+func TestHandlerFlowAdmission(t *testing.T) {
+	var allowed bool
+	var gotSrc, gotDst xnet.Destination
+	admit := func(src, dst xnet.Destination) bool {
+		gotSrc, gotDst = src, dst
+		return allowed
+	}
+
+	guarded := WithFlowAdmission(t.Context(), admit)
 	for _, ctx := range []context.Context{guarded, t.Context(), WithFlowAdmission(guarded, nil)} {
 		instance, err := core.NewWithContext(ctx, &core.Config{})
 		if err != nil {
@@ -127,6 +131,24 @@ func TestHandlerFlowAdmissionIsInstanceScoped(t *testing.T) {
 		t.Cleanup(func() { h.Close() })
 		if (h.admit != nil) != (ctx == guarded) {
 			t.Fatal("handler did not retain its instance's admission callback")
+		}
+	}
+
+	dest := xnet.TCPDestination(xnet.LocalHostIP, 443)
+	for _, allow := range []bool{false, true} {
+		allowed = allow
+		conn := &closableConn{testConn: newTestConn([]byte("hi"))}
+		dispatcher := &testDispatcher{writePayload: []byte("ok")}
+		h := &Handler{ctx: t.Context(), config: &Config{}, dispatcher: dispatcher, admit: admit}
+		h.HandleConnection(conn, dest)
+		if wantSrc := xnet.DestinationFromAddr(conn.RemoteAddr()); gotSrc != wantSrc || gotDst != dest {
+			t.Fatalf("admit got (%v, %v), want (%v, %v)", gotSrc, gotDst, wantSrc, dest)
+		}
+		if dispatched := atomic.LoadInt32(&dispatcher.readBytes) > 0; dispatched != allow {
+			t.Fatalf("allow=%v: dispatched=%v", allow, dispatched)
+		}
+		if got := atomic.LoadInt32(&conn.closed); got != 1 {
+			t.Fatalf("allow=%v: connection closed %d times, want 1", allow, got)
 		}
 	}
 }
