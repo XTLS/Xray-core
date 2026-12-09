@@ -98,11 +98,17 @@ func decideHTTPVersion(tlsConfig *tls.Config, realityConfig *reality.Config) str
 	return "2"
 }
 
-var newHTTP2Transport func(*http2.Transport) http.RoundTripper
+type HTTP2Config struct {
+	DialContext     func(context.Context) (net.Conn, error)
+	IdleConnTimeout time.Duration
+	ReadIdleTimeout time.Duration
+}
+
+var newHTTP2Transport func(HTTP2Config) http.RoundTripper
 
 // UseAlternativeHTTP2Transport sets the factory for new XHTTP HTTP/2 clients.
-// Call it before starting Xray. Preserve DialTLSContext and httptrace.GotConn.
-func UseAlternativeHTTP2Transport(f func(*http2.Transport) http.RoundTripper) {
+// Call it before starting Xray. Preserve DialContext and httptrace.GotConn.
+func UseAlternativeHTTP2Transport(f func(HTTP2Config) http.RoundTripper) {
 	newHTTP2Transport = f
 }
 
@@ -262,16 +268,21 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
 		if keepAlivePeriod < 0 {
 			keepAlivePeriod = 0
 		}
-		h2 := &http2.Transport{
-			DialTLSContext: func(ctxInner context.Context, network string, addr string, cfg *gotls.Config) (net.Conn, error) {
-				return dialContext(ctxInner)
-			},
-			IdleConnTimeout: net.ConnIdleTimeout,
-			ReadIdleTimeout: keepAlivePeriod,
-		}
-		transport = h2
+
 		if newHTTP2Transport != nil {
-			transport = newHTTP2Transport(h2)
+			transport = newHTTP2Transport(HTTP2Config{
+				DialContext:     dialContext,
+				IdleConnTimeout: net.ConnIdleTimeout,
+				ReadIdleTimeout: keepAlivePeriod,
+			})
+		} else {
+			transport = &http2.Transport{
+				DialTLSContext: func(ctxInner context.Context, _ string, _ string, _ *gotls.Config) (net.Conn, error) {
+					return dialContext(ctxInner)
+				},
+				IdleConnTimeout: net.ConnIdleTimeout,
+				ReadIdleTimeout: keepAlivePeriod,
+			}
 		}
 	} else {
 		httpDialContext := func(ctxInner context.Context, network string, addr string) (net.Conn, error) {
