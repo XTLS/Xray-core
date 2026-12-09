@@ -280,7 +280,8 @@ type slotWriter struct {
 	slotDirection
 	flight                        *semaphore.Weighted
 	limit                         int64
-	input, first                  chan []byte
+	input                         chan []byte
+	first                         chan<- []byte
 	writeToken, done              chan struct{}
 	stored                        []chan struct{} // Per-slot completion, independent of cumulative receiver credit.
 	through                       []int64         // Sequence history retains both generations across a selective reuse.
@@ -296,13 +297,13 @@ type slotWriter struct {
 	appliedRate                   int64 // Last nonzero verified delivery rate used by this direction.
 }
 
-func newSlotWriter(dir slotDirection) *slotWriter {
+func newSlotWriter(dir slotDirection, first chan<- []byte) *slotWriter {
 	limit := int64(len(dir.store.pools[mediaLane].lanes)) * slotMaxFrame
 	w := &slotWriter{
 		slotDirection: dir, flight: semaphore.NewWeighted(limit), limit: limit,
 
 		mediaLen: make([]int64, len(dir.table.Slots)+32), through: make([]int64, len(dir.table.Slots)+32),
-		input: make(chan []byte), first: make(chan []byte, 1),
+		input: make(chan []byte), first: first,
 		writeToken: make(chan struct{}, 1), done: make(chan struct{}),
 		creditReady: make(chan struct{}, 1),
 		stored:      make([]chan struct{}, len(dir.table.Slots)),
@@ -413,7 +414,7 @@ func (w *slotWriter) readCredit(ctx context.Context) (slotCredit, error) {
 // initializes the window; subsequent empty samples are ignored by applyCredit.
 func (w *slotWriter) setRate(rate int64) {
 	seed := int64(min(w.segmentBytes, slotInitialFrameMax))
-	w.frame = int(min(slotMaxFrame, max(slotTagBlock, cmp.Or(rate, seed))))
+	w.frame = int(min(slotMaxUploadFrame, max(slotTagBlock, cmp.Or(rate, seed))))
 	w.window = min(24<<20, max(4<<20, 4*rate+slotMaxUploadFrame))
 	w.appliedRate = rate
 }
@@ -643,8 +644,9 @@ func (w *slotWriter) submit(data []byte, entryWindow int64, tail *[]byte) {
 		f.mode = slotStream
 		w.mediaSent += size
 		queued += size
-	case w.next == 0:
+	case w.next == 0 && w.first != nil:
 		w.first <- data
+		w.first = nil
 	}
 	f.requestW1 = needCredit(w.next-w.acked.Load(), int64(len(w.stored)), queued, w.window)
 	w.previous, w.next = f.hint(), f.seq+1
@@ -723,7 +725,7 @@ func (w *slotWriter) gather(buf []byte, submitted time.Time) ([]byte, []byte) {
 	}
 	now := time.Now()
 	high := now.Before(w.load.through) || w.mediaSent-w.mediaAcked > w.selectiveBytes()
-	limit := min(w.frame, slotMaxUploadFrame)
+	limit := w.frame
 	bulkGap := time.Duration(math.Ceil(float64(time.Second) / bulkRate(w.appliedRate)))
 	bulkDue := submitted.Add(bulkGap)
 	due := now.Add(2 * time.Millisecond)

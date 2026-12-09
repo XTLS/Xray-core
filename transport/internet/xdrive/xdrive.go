@@ -143,13 +143,14 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		}
 		r := lazyRing(session, depth, ids)
 		errors.LogInfo(ctx, "opened session ", session, " in ", depth, " slots")
-		conn := newSlotConn(context.Background(), slots, r.Up, r.Down, p, nil, release)
+		first := make(chan []byte, 1) // Slot zero can arrive after the announcement deadline.
+		conn := newSlotConn(context.Background(), slots, r.Up, r.Down, p, nil, first, release)
 		conn.publishWG.Go(func() {
 			announce, _ := json.Marshal(r)
 			file := driveFile{}
 			if len(announce) <= driveInlineLimit {
 				select {
-				case r.First = <-conn.writer.(*slotWriter).first:
+				case r.First = <-first:
 					if withFirst, _ := json.Marshal(r); len(withFirst) <= driveInlineLimit {
 						announce = withFirst
 					}
@@ -336,7 +337,7 @@ func (l *Listener) accept(logCtx context.Context, id string, listed Entry, expir
 		r, err = slots.readRing(admit, id, listed)
 		if r != nil && admit.Err() == nil && time.Now().Before(expires) {
 			errors.LogInfo(logCtx, "accepted session ", id, " in ", len(r.Down.Slots), " slots")
-			return newSlotConn(l.ctx, slots, r.Down, r.Up, l.params, r.First, release), nil
+			return newSlotConn(l.ctx, slots, r.Down, r.Up, l.params, r.First, nil, release), nil
 		}
 	} else if admit.Err() == nil && time.Now().Before(expires) {
 		errors.LogInfo(logCtx, "accepted session ", id)

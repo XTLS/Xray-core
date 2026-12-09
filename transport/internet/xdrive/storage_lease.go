@@ -1,10 +1,6 @@
 package xdrive
 
-import (
-	"context"
-	"strings"
-	"sync"
-)
+import "sync"
 
 // Under sharedMu, the empty ID counts roots; session IDs count connections or mark exclusive cleanup (-1).
 type storageOwner struct {
@@ -47,15 +43,4 @@ func (o *storageOwner) session(id string) (backend, func(), error) {
 		child.Close()
 		o.release(id)
 	}), nil
-}
-
-// Keep active sessions on this profile out of another listener's collection.
-func (o *storageOwner) Delete(ctx context.Context, name string) error {
-	if id, stream := strings.CutPrefix(name, streamsDir+"/"); stream {
-		if !o.hold(id, -1) {
-			return errSessionInUse
-		}
-		defer o.release(id)
-	}
-	return o.backend.Delete(ctx, name)
 }

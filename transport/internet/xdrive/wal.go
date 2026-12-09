@@ -1,6 +1,7 @@
 package xdrive
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -109,7 +110,7 @@ func (w *walWriter) writeUntil(p []byte, deadline, closing <-chan struct{}) (int
 		w.buf = append(w.buf, p[:n]...)
 		accepted += n
 		p = p[n:]
-		for len(w.buf) >= w.segmentBytes {
+		if len(w.buf) == w.segmentBytes {
 			if err := w.flushLocked(deadline, closing); err != nil {
 				return accepted, err
 			}
@@ -217,23 +218,12 @@ func (w *walWriter) flushLockedMode(deadline, closing <-chan struct{}, draining 
 		return w.err
 	}
 
-	n := len(w.buf)
-	if n > w.segmentBytes {
-		n = w.segmentBytes
-	}
-
-	chunk := make([]byte, n)
-	copy(chunk, w.buf[:n])
+	// writeUntil caps the buffer at one segment. The upload owns its copy.
+	chunk := bytes.Clone(w.buf)
 	seq := w.seq
 	w.seq++
-
-	if n == len(w.buf) {
-		w.buf = w.buf[:0]
-	} else {
-		w.buf = append(w.buf[:0], w.buf[n:]...)
-	}
-	w.lastSize = len(w.buf)
-	w.held = 0
+	w.buf = w.buf[:0]
+	w.lastSize, w.held = 0, 0
 
 	w.wg.Add(1)
 	go w.upload(seq, chunk)
@@ -271,13 +261,7 @@ func (w *walWriter) Close() error {
 		<-w.flushDone
 
 		w.mu.Lock()
-		var flushErr error
-		for len(w.buf) > 0 && w.err == nil {
-			if err := w.flushLockedMode(nil, nil, true); err != nil {
-				flushErr = err
-				break
-			}
-		}
+		flushErr := w.flushLockedMode(nil, nil, true)
 		w.mu.Unlock()
 		w.wg.Wait()
 
@@ -521,10 +505,6 @@ func (r *walReader) fetch(batch []Entry) ([][]byte, error) {
 
 	var wg sync.WaitGroup
 	for i, entry := range batch {
-		if entry.Inline != nil {
-			chunks[i] = entry.Inline
-			continue
-		}
 		wg.Add(1)
 		go func(i int, name string) {
 			defer wg.Done()
