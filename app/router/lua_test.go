@@ -12,6 +12,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/features/routing"
+	routing_dns "github.com/xtls/xray-core/features/routing/dns"
 	routing_session "github.com/xtls/xray-core/features/routing/session"
 	lua "github.com/yuin/gopher-lua"
 )
@@ -269,6 +270,31 @@ func TestFindProcess(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("sniffed original target", func(t *testing.T) {
+		dnsStub := &stubDNSClient{}
+		ctx := routing_dns.ContextWithDNSClient(&routing_session.Context{
+			Inbound: &session.Inbound{
+				Source: net.TCPDestination(net.ParseAddress("10.0.0.2"), 54321),
+			},
+			Outbound: &session.Outbound{
+				OriginalTarget: net.TCPDestination(net.ParseAddress("198.18.0.1"), 443),
+				Target:         net.TCPDestination(net.DomainAddress("example.com"), 443),
+			},
+		}, dnsStub)
+		_, _, _, err := findProcess(ctx, func(network, source string, sourcePort uint16, target string, targetPort uint16) (int, string, string, error) {
+			if network != "tcp" || source != "10.0.0.2" || sourcePort != 54321 || target != "198.18.0.1" || targetPort != 443 {
+				t.Fatalf("endpoints = %s %s:%d -> %s:%d, want tcp 10.0.0.2:54321 -> 198.18.0.1:443", network, source, sourcePort, target, targetPort)
+			}
+			return 10123, "10123", "", nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dnsStub.calls != 0 {
+			t.Fatalf("dns LookupIP called %d times, want 0", dnsStub.calls)
+		}
+	})
 }
 
 var _ routing.Context = (*luaRouteTestContext)(nil)

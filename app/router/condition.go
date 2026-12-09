@@ -14,6 +14,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/features/routing/dns"
+	routing_session "github.com/xtls/xray-core/features/routing/session"
 )
 
 type Condition interface {
@@ -338,6 +339,26 @@ func NewProcessNameMatcher(names []string) *ProcessNameMatcher {
 	}
 }
 
+var lookupProcess = net.FindProcess
+
+func processTarget(ctx routing.Context) (string, uint16) {
+	// Process lookup (e.g. Android) needs the original socket destination,
+	// before sniffing, FakeDNS, or DNS resolution changed the routing target.
+	lookupCtx := ctx
+	if resolvable, ok := ctx.(*dns.ResolvableContext); ok && resolvable.Context != nil {
+		lookupCtx = resolvable.Context
+	}
+	if sctx, ok := lookupCtx.(*routing_session.Context); ok && sctx.Outbound != nil {
+		if orig := sctx.Outbound.OriginalTarget; orig.IsValid() && orig.Address != nil && orig.Address.Family().IsIP() {
+			return orig.Address.IP().String(), uint16(orig.Port)
+		}
+	}
+	if ips := lookupCtx.GetTargetIPs(); len(ips) > 0 {
+		return ips[0].String(), uint16(lookupCtx.GetTargetPort())
+	}
+	return "", 0
+}
+
 func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
 	if len(ctx.GetSourceIPs()) == 0 {
 		return false
@@ -356,20 +377,9 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
 		return false
 	}
 
-	var dstIP string
-	var dstPort uint16 = 0
+	dstIP, dstPort := processTarget(ctx)
 
-	// do not use resolved IP because Android process lookup needs original dst ip
-	resolvableContext, ok := ctx.(*dns.ResolvableContext)
-	if ok && len(resolvableContext.Context.GetTargetIPs()) > 0 {
-		dstIP = resolvableContext.Context.GetTargetIPs()[0].String()
-		dstPort = uint16(resolvableContext.Context.GetTargetPort())
-	} else if len(ctx.GetTargetIPs()) > 0 {
-		dstIP = ctx.GetTargetIPs()[0].String()
-		dstPort = uint16(ctx.GetTargetPort())
-	}
-
-	pid, name, absPath, err := net.FindProcess(network, srcIP, uint16(srcPort), dstIP, uint16(dstPort))
+	pid, name, absPath, err := lookupProcess(network, srcIP, srcPort, dstIP, dstPort)
 	if err != nil {
 		if err != net.ErrNotLocal {
 			errors.LogError(context.Background(), "Unables to find local process name: ", err)

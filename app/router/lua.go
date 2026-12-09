@@ -167,9 +167,6 @@ func findProcess(ctx routing.Context, finder processFinder) (int, string, string
 	default:
 		return 0, "", "", errors.New("process lookup requires TCP or UDP")
 	}
-	targetIP, targetPort := "", uint16(0)
-	if targets := ctx.GetTargetIPs(); len(targets) > 0 {
-		targetIP, targetPort = targets[0].String(), uint16(ctx.GetTargetPort())
-	}
+	targetIP, targetPort := processTarget(ctx)
 	return finder(network, sources[0].String(), uint16(ctx.GetSourcePort()), targetIP, targetPort)
 }
