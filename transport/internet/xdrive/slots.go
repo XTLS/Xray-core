@@ -519,8 +519,8 @@ func (w *slotWriter) releaseHeld(seq int64) {
 	}
 }
 
-func (w *slotWriter) waitCredit(size, entryWindow int64) bool {
-	_, ok := w.admit(size, entryWindow, nil)
+func (w *slotWriter) waitCredit() bool {
+	_, ok := w.admit(0, w.window, nil)
 	return ok
 }
 
@@ -774,19 +774,19 @@ func (w *slotWriter) run() {
 		w.submit(buf, entryWindow, &tail)
 		submitted = time.Now()
 		// Never wait on new application input with a reserved frame outstanding.
-		if len(w.held) != 0 && !w.hasTail(&tail) && !w.waitCredit(0, w.window) {
+		if len(w.held) != 0 && !w.hasTail(&tail) && !w.waitCredit() {
 			break
 		}
 	}
 	if len(w.held) != 0 && w.ctx.Err() == nil {
-		w.waitCredit(0, w.window)
+		w.waitCredit()
 	}
 	for _, done := range w.stored {
 		if done != nil {
 			<-done
 		}
 	}
-	if w.waitCredit(0, w.window) {
+	if w.waitCredit() {
 		w.publish(slotFrame{seq: w.next, mode: slotEnd, previous: w.previous}, 0)
 	}
 }
