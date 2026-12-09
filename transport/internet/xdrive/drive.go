@@ -632,8 +632,10 @@ func (s *driveStorage) writeFile(ctx context.Context, id, name string, f driveFi
 	return err
 }
 
-type refusedPayload struct{ error }
-type retryableDriveCreate struct{ error }
+type (
+	refusedPayload       struct{ error }
+	retryableDriveCreate struct{ error }
+)
 
 func (s *driveStorage) getJSON(ctx context.Context, target string, limit int64, v any, clock *driveClock) error {
 	data, err := s.request(ctx, metadataLane, http.MethodGet, target, "", nil, limit, clock)
