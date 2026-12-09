@@ -46,8 +46,10 @@ const (
 // Bound publication so the listener knows how long to retain the announcement.
 const driveAnnouncementTimeout = driveTimeout + driveReconnectGrace
 
-const driveMediaVisibilityAttempts = 2 // First stale response and one retry.
-const driveSpanRescueInterval = 5 * time.Second
+const (
+	driveMediaVisibilityAttempts = 2 // First stale response and one retry.
+	driveSpanRescueInterval      = 5 * time.Second
+)
 
 const driveAdmissionProperty = "xdriveAccepted"
 
