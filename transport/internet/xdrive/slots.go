@@ -164,6 +164,7 @@ type slotTable struct {
 	Slots     []string `json:"s"`
 	Watermark string   `json:"w"`
 	name      string
+	claimed   bool // The server already created the last slot during admission.
 }
 
 // Up and Down are relative to the client. Lazy slots are created on first write.
@@ -220,7 +221,7 @@ func (w *slotWriter) writeFrame(ctx context.Context, f slotFrame) error {
 		body, f.data = f.data, nil
 	}
 	name := ""
-	if f.seq < depth {
+	if f.seq < depth && !(w.table.claimed && f.seq == depth-1) {
 		name = w.table.name + "/s" + strconv.FormatInt(f.seq, 10)
 	}
 	var checkACK func(context.Context) (bool, error)
@@ -519,23 +520,59 @@ func (w *slotWriter) waitCredit() bool {
 	return ok
 }
 
+func (w *slotWriter) takeInput(tail *[]byte, p []byte) {
+	*tail = p
+	w.load.add(time.Now(), len(p))
+}
+
 func (w *slotWriter) hasTail(tail *[]byte) bool {
 	if len(*tail) != 0 {
 		return true
 	}
 	select {
 	case p := <-w.input:
-		*tail = p
-		w.load.add(time.Now(), len(p))
+		w.takeInput(tail, p)
 		return true
 	default:
 		return false
 	}
 }
 
+// An idle writer can accept one chunk while a reserved slot waits for W1.
+// The writer owns credit state and joins the GET before admitting another frame.
+func (w *slotWriter) readCreditOrInput(ctx context.Context, cancel context.CancelFunc, tail *[]byte) (slotCredit, error) {
+	if tail == nil || isClosedChan(w.closing) {
+		return w.readCredit(ctx)
+	}
+	type result struct {
+		credit slotCredit
+		err    error
+	}
+	reply := make(chan result, 1)
+	go func() {
+		credit, err := w.readCredit(ctx)
+		reply <- result{credit, err}
+	}()
+	var r result
+	select {
+	case r = <-reply:
+	case p := <-w.input:
+		w.takeInput(tail, p)
+		cancel()
+		r = <-reply
+	case <-w.closing:
+		r = <-reply
+	}
+	return r.credit, r.err
+}
+
 // Return the outstanding media bytes at admission, before charging this frame.
 func (w *slotWriter) admit(size, entryWindow int64, tail *[]byte) (int64, bool) {
 	draining := size == 0 && len(w.held) != 0
+	var idleTail *[]byte
+	if draining {
+		idleTail = tail
+	}
 	start := time.Now()
 	depth, media := int64(len(w.stored)), size > slotInlineLimit
 	// Retries are local to this frame, never inherited by its successor.
@@ -569,20 +606,38 @@ func (w *slotWriter) admit(size, entryWindow int64, tail *[]byte) (int64, bool) 
 		}
 		// A blocked frame can read W1 immediately. Only retries wait.
 		if delay := time.Until(retryAt); delay > 0 {
-			_ = waitFor(w.ctx, time.After(delay), w.creditReady)
+			if idleTail != nil && !isClosedChan(w.closing) {
+				select {
+				case p := <-w.input:
+					w.takeInput(idleTail, p)
+					return queued, true
+				case <-w.closing:
+				case <-w.ctx.Done():
+				case <-time.After(delay):
+				case <-w.creditReady:
+				}
+			} else {
+				_ = waitFor(w.ctx, time.After(delay), w.creditReady)
+			}
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.WithValue(w.ctx, headKey{}, true), 15*time.Second)
 		if !w.beginPoll(acked, cancel) {
 			continue
 		}
-		ack, err := w.readCredit(ctx)
+		ack, err := w.readCreditOrInput(ctx, cancel, idleTail)
 		interrupted := err != nil && ctx.Err() == context.Canceled && w.ctx.Err() == nil
 		w.creditPoll.Store(nil)
 		cancel()
 		if isAuthError(err) || err == errCredit || err == errDriveScope {
 			w.fail(err)
 			return 0, false
+		}
+		if idleTail != nil && len(*idleTail) != 0 {
+			if err == nil {
+				w.applyCredit(&ack)
+			}
+			return queued, w.ctx.Err() == nil
 		}
 		if interrupted && w.applyCredit(w.frameCredit.Load()) {
 			retryAt = time.Time{}
@@ -770,9 +825,11 @@ func (w *slotWriter) run() {
 		}
 		w.submit(buf, entryWindow, &tail)
 		submitted = time.Now()
-		// Never wait on new application input with a reserved frame outstanding.
-		if len(w.held) != 0 && !w.hasTail(&tail) && !w.waitCredit() {
-			break
+		// Drive credit while idle, but let new data use an eligible slot.
+		if len(w.held) != 0 && !w.hasTail(&tail) {
+			if _, ok := w.admit(0, w.window, &tail); !ok {
+				break
+			}
 		}
 	}
 	for _, done := range w.stored {

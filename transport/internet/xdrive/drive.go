@@ -43,6 +43,13 @@ const (
 	uploadURL           = "https://www.googleapis.com/upload/drive/v3/files"
 )
 
+// Bound publication so the listener knows how long to retain the announcement.
+const driveAnnouncementTimeout = driveTimeout + driveReconnectGrace
+
+const driveAdmissionProperty = "xdriveAccepted"
+
+var errAnnouncementClaimed = errors.New("Drive announcement already claimed")
+
 type (
 	headKey       struct{}
 	mediaHeadKey  struct{} // <-chan struct{}, closed on promotion
@@ -528,6 +535,16 @@ func (s *driveStorage) writeFile(ctx context.Context, id, name string, f driveFi
 	if _, refused := err.(refusedPayload); refused || isAuthError(err) || ctx.Err() != nil {
 		return err
 	}
+	if owner := f.Properties[driveAdmissionProperty]; owner != "" {
+		stored, readErr := s.readFile(ctx, id, "properties")
+		if readErr != nil {
+			return fmt.Errorf("%w (claim readback: %v)", err, readErr)
+		}
+		if stored.Properties[driveAdmissionProperty] != owner {
+			return errAnnouncementClaimed
+		}
+		return nil
+	}
 	verify, cancel := context.WithTimeout(ctx, driveReconnectGrace) // GETs only; never replay an ambiguous mutation.
 	var probes sync.WaitGroup
 	defer probes.Wait() // Release neither the slot nor the session lease with a confirmation GET still running.
@@ -801,6 +818,18 @@ func (s *driveStorage) readRing(ctx context.Context, session string, e Entry) (*
 		}
 	}
 	return r, nil
+}
+
+// Create the last downlink slot once, using its allocated ID as the admission fence.
+// It stays empty until the writer reaches it. An old LIST cannot authorize another create.
+func (s *driveStorage) claimAnnouncement(ctx context.Context, table *slotTable, owner string) error {
+	last := len(table.Slots) - 1
+	file := driveFile{Properties: map[string]string{driveAdmissionProperty: owner}}
+	if err := s.writeFile(ctx, table.Slots[last], table.name+"/s"+strconv.Itoa(last), file, nil, nil, nil); err != nil {
+		return err
+	}
+	table.claimed = true
+	return nil
 }
 
 func (s *driveStorage) Delete(ctx context.Context, name string) error {

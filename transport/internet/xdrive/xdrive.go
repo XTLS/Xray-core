@@ -158,7 +158,9 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 				}
 				file.Description, announce = base64.StdEncoding.EncodeToString(announce), nil
 			}
-			if err := slots.writeFile(conn.ctx, ids[len(ids)-1], announceName(session, time.Now()), file, announce, nil, nil); err != nil {
+			publish, cancel := context.WithTimeout(conn.ctx, driveAnnouncementTimeout)
+			defer cancel()
+			if err := slots.writeFile(publish, ids[len(ids)-1], announceName(session, time.Now()), file, announce, nil, nil); err != nil {
 				conn.fail(errors.New("failed to announce session ", session).Base(err))
 			}
 		})
@@ -183,6 +185,7 @@ type Listener struct {
 
 	handled       map[string]time.Time
 	announcements map[string]seenAnnouncement
+	claimant      string // Stable for retries of an ambiguous Drive claim in this listener.
 	nextPrune     time.Time
 	cleaning      sync.Mutex // One announcement list can be draining at a time.
 	idle          sync.Map   // Session ID to last stream sweep; a claim invalidates the mark.
@@ -227,6 +230,7 @@ func Serve(ctx context.Context, address net.Address, port net.Port, streamSettin
 		params:        paramsForStorage(config, storage.backend),
 		handled:       make(map[string]time.Time),
 		announcements: make(map[string]seenAnnouncement),
+		claimant:      newSessionID(),
 	}
 
 	listener.loopWG.Go(func() { listener.acceptLoop(ctx) })
@@ -281,23 +285,33 @@ func (l *Listener) acceptPending(logCtx context.Context) (bool, error) {
 		_, handled := l.handled[id]
 		if !handled && time.Now().Before(expires) {
 			conn, err := l.accept(logCtx, id, listed, expires)
-			if err != nil && !a.warned {
-				errors.LogWarningInner(logCtx, err, "failed to read the announcement of session ", id)
-				a.warned = true
+			if conn == nil && err != errAnnouncementClaimed {
+				if err != nil && !a.warned {
+					errors.LogWarningInner(logCtx, err, "failed to accept the announcement of session ", id)
+					a.warned = true
+				}
+				if _, refused := err.(refusedPayload); !refused {
+					l.announcements[listed.Name] = a
+					continue // Retry this announcement on the next successful poll.
+				}
 			}
-			if conn == nil {
-				l.announcements[listed.Name] = a
-				continue // Retry this announcement on the next successful poll.
-			}
-			accepted, handled = true, true
+			handled = true
 			if drive != nil && drive.space == "appDataFolder" && listed.driveID != "" {
 				a.accepted = &acceptedAnnouncement{id: listed.driveID}
 			}
-			l.addConn(conn)
+			if conn != nil {
+				accepted = true
+				l.addConn(conn)
+			}
 		}
 		l.announcements[listed.Name] = a
 		if handled {
 			l.handled[id] = now
+		}
+		// Keep Drive announcements readable while the publisher may be verifying a lost reply.
+		// This also applies to expired announcements when the admission TTL is shorter.
+		if drive != nil && time.Now().Before(a.first.Add(driveAnnouncementTimeout)) {
+			continue
 		}
 		entry := announcementCleanup{name: listed.Name}
 		if file := a.accepted; file != nil && file.id == listed.driveID {
@@ -333,7 +347,10 @@ func (l *Listener) accept(logCtx context.Context, id string, listed Entry, expir
 	if slots, drive := storage.(*driveStorage); drive {
 		var r *ring
 		r, err = slots.readRing(admit, id, listed)
-		if r != nil && admit.Err() == nil && time.Now().Before(expires) {
+		if r != nil && err == nil {
+			err = slots.claimAnnouncement(admit, &r.Down, l.claimant)
+		}
+		if r != nil && err == nil && admit.Err() == nil && time.Now().Before(expires) {
 			errors.LogInfo(logCtx, "accepted session ", id, " in ", len(r.Down.Slots), " slots")
 			return newSlotConn(l.ctx, slots, r.Down, r.Up, l.params, r.First, nil, release), nil
 		}
