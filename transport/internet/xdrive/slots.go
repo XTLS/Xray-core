@@ -59,7 +59,6 @@ type slotCredit struct {
 	Mask uint32 `json:"m"`
 	Seq  int64  `json:"s"`
 	Rate int64  `json:"r"` // Filtered verified payload bytes per second.
-
 }
 
 type slotCreditPoll struct {
