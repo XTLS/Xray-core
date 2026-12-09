@@ -3,7 +3,6 @@ package splithttp
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptrace"
@@ -128,51 +127,32 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 		requestBuff.Grow(512 + int(req.ContentLength))
 		common.Must(req.Write(requestBuff))
 
-		var uploadConn any
-		var h1UploadConn *H1Conn
-
 		for {
-			uploadConn = c.uploadRawPool.Get()
-			newConnection := uploadConn == nil
-			if newConnection {
+			conn, pooled := c.uploadRawPool.Get().(*H1Conn)
+			if !pooled {
 				newConn, err := c.dialUploadConn(context.WithoutCancel(ctx))
 				if err != nil {
 					return err
 				}
-				h1UploadConn = NewH1Conn(newConn)
-				uploadConn = h1UploadConn
-			} else {
-				h1UploadConn = uploadConn.(*H1Conn)
-
-				// TODO: Replace 0 here with a config value later
-				// Or add some other condition for optimization purposes
-				if h1UploadConn.UnreadedResponsesCount > 0 {
-					resp, err := http.ReadResponse(h1UploadConn.RespBufReader, req)
-					if err != nil {
-						c.closed.Store(true)
-						return fmt.Errorf("error while reading response: %s", err.Error())
-					}
-					io.Copy(io.Discard, resp.Body)
-					defer resp.Body.Close()
-					if resp.StatusCode != 200 {
-						return fmt.Errorf("got non-200 error response code: %d", resp.StatusCode)
-					}
-				}
+				conn = NewH1Conn(newConn)
 			}
 
-			_, err := h1UploadConn.Write(requestBuff.Bytes())
-			// if the write failed, we try another connection from
-			// the pool, until the write on a new connection fails.
-			// failed writes to a pooled connection are normal when
-			// the connection has been closed in the meantime.
+			_, err := conn.Write(requestBuff.Bytes())
 			if err == nil {
-				break
-			} else if newConnection {
+				conn.pendingResponses++
+				if conn.pendingResponses < maxPendingResponses {
+					c.uploadRawPool.Put(conn)
+				} else {
+					go conn.drainAndClose(ctx, method)
+				}
+				return nil
+			}
+			conn.Close()
+			// A pooled connection may have been closed between uploads.
+			if !pooled {
 				return err
 			}
 		}
-
-		c.uploadRawPool.Put(uploadConn)
 	}
 
 	return nil
