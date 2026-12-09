@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -545,26 +546,28 @@ func (s lagSlots) setSlot(ctx context.Context, id, description string, body []by
 }
 
 func TestSlotReadAheadBurst(t *testing.T) {
-	oldMin, oldMax := slotTailMin, slotTailMax
-	slotTailMin, slotTailMax = 150*time.Millisecond, 800*time.Millisecond
-	t.Cleanup(func() { slotTailMin, slotTailMax = oldMin, oldMax })
+	synctest.Test(t, func(t *testing.T) {
+		oldMin, oldMax := slotTailMin, slotTailMax
+		slotTailMin, slotTailMax = 150*time.Millisecond, 800*time.Millisecond
+		t.Cleanup(func() { slotTailMin, slotTailMax = oldMin, oldMax })
 
-	client, server := slotPair(t, lagSlots{newMemSlots()}, 16, 512<<10)
-	payload := randomPayload(8 * slotInlineLimit)
-	go client.Write(payload)
-	start := time.Now()
-	got := make([]byte, len(payload))
-	if _, err := io.ReadFull(server, got); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, payload) {
-		t.Fatal("the burst came back changed")
-	}
-	if took := time.Since(start); took > 1700*time.Millisecond {
-		t.Fatalf("a burst of 8 segments took %v to read", took)
-	}
-	client.Close()
-	server.Close()
+		client, server := slotPair(t, lagSlots{newMemSlots()}, 16, 512<<10)
+		payload := randomPayload(8 * slotInlineLimit)
+		go client.Write(payload)
+		start := time.Now()
+		got := make([]byte, len(payload))
+		if _, err := io.ReadFull(server, got); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Fatal("the burst came back changed")
+		}
+		if took := time.Since(start); took > 1700*time.Millisecond {
+			t.Fatalf("a burst of 8 segments took %v to read", took)
+		}
+		client.Close()
+		server.Close()
+	})
 }
 
 func TestSlotLargeBurstInline(t *testing.T) {
@@ -854,13 +857,14 @@ func TestSlotFirstAnnouncementTooLarge(t *testing.T) {
 		sessionTTL:    time.Minute,
 	}
 	store := newMemSlots()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, err := makeRing(ctx, store, "large-first", p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	client := newSlotConn(ctx, store, r.Up, r.Down, p, nil, nil)
-	defer client.Close()
+	// The test context is canceled before cleanup, so Close can finish without a peer ACK.
+	t.Cleanup(func() { client.Close() })
 	writer := client.writer.(*slotWriter)
 	writer.first = make(chan []byte, 1)
 	go client.Write(randomPayload(300 << 10))

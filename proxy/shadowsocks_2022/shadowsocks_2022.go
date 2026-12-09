@@ -5,6 +5,7 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
@@ -65,7 +66,13 @@ func (s *ServerUDPSession) EnsureLink(
 
 	// UDP Session might travel across multiple connections
 	// don't bind its lifetime to a parent context
-	sessCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	var sessCtx context.Context
+	var cancel context.CancelFunc
+	if s.User != nil && s.User.Account != nil {
+		sessCtx, cancel = c.ContextWithParents(context.WithoutCancel(ctx), s.User.Account.(*MemoryAccount).Ctx)
+	} else {
+		sessCtx, cancel = context.WithCancel(context.WithoutCancel(ctx))
+	}
 	inbound := session.InboundFromContext(sessCtx)
 	if inbound != nil {
 		newInbound := *inbound

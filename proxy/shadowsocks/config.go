@@ -2,6 +2,7 @@ package shadowsocks
 
 import (
 	"bytes"
+	"context"
 	"crypto/cipher"
 	"crypto/md5"
 	"crypto/sha1"
@@ -24,6 +25,9 @@ type MemoryAccount struct {
 	CipherType CipherType
 	Key        []byte
 	Password   string
+
+	Ctx    context.Context
+	Cancel context.CancelFunc
 }
 
 var ErrIVNotUnique = errors.New("IV is not unique")

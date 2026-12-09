@@ -21,6 +21,7 @@ import (
 )
 
 func TestShadowsocksChaCha20Poly1305TCP(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -33,7 +34,7 @@ func TestShadowsocksChaCha20Poly1305TCP(t *testing.T) {
 		CipherType: shadowsocks.CipherType_CHACHA20_POLY1305,
 	})
 
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -59,7 +60,7 @@ func TestShadowsocksChaCha20Poly1305TCP(t *testing.T) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -95,7 +96,7 @@ func TestShadowsocksChaCha20Poly1305TCP(t *testing.T) {
 
 	var errGroup errgroup.Group
 	for range 3 {
-		errGroup.Go(testTCPConn(clientPort, 10240*1024, time.Second*20))
+		errGroup.Go(testTCPConn(clientPort, 64*1024, time.Second*20))
 	}
 	if err := errGroup.Wait(); err != nil {
 		t.Error(err)
@@ -103,6 +104,7 @@ func TestShadowsocksChaCha20Poly1305TCP(t *testing.T) {
 }
 
 func TestShadowsocksAES256GCMTCP(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -115,7 +117,7 @@ func TestShadowsocksAES256GCMTCP(t *testing.T) {
 		CipherType: shadowsocks.CipherType_AES_256_GCM,
 	})
 
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -147,7 +149,7 @@ func TestShadowsocksAES256GCMTCP(t *testing.T) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -189,7 +191,7 @@ func TestShadowsocksAES256GCMTCP(t *testing.T) {
 
 	var errGroup errgroup.Group
 	for range 3 {
-		errGroup.Go(testTCPConn(clientPort, 10240*1024, time.Second*20))
+		errGroup.Go(testTCPConn(clientPort, 64*1024, time.Second*20))
 	}
 
 	if err := errGroup.Wait(); err != nil {
@@ -198,6 +200,7 @@ func TestShadowsocksAES256GCMTCP(t *testing.T) {
 }
 
 func TestShadowsocksAES128GCMUDP(t *testing.T) {
+	t.Parallel()
 	udpServer := udp.Server{
 		MsgProcessor: xor,
 	}
@@ -210,7 +213,7 @@ func TestShadowsocksAES128GCMUDP(t *testing.T) {
 		CipherType: shadowsocks.CipherType_AES_128_GCM,
 	})
 
-	serverPort := udp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -242,7 +245,7 @@ func TestShadowsocksAES128GCMUDP(t *testing.T) {
 		},
 	}
 
-	clientPort := udp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{

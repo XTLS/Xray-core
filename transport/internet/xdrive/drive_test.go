@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/xtls/xray-core/common/net"
@@ -43,9 +44,7 @@ type fakeDrive struct {
 	hosts       map[string]bool
 }
 
-func newFakeDrive(t *testing.T) *fakeDrive {
-	t.Helper()
-
+func newFakeDriveHandler() (*fakeDrive, http.Handler) {
 	drive := &fakeDrive{
 		files:      make(map[string]*fakeFile),
 		failOnce:   make(map[string]bool),
@@ -70,7 +69,13 @@ func newFakeDrive(t *testing.T) *fakeDrive {
 	mux.HandleFunc("/upload/", record(drive.handleUpload))
 	mux.HandleFunc("/files", record(drive.handleFiles))
 	mux.HandleFunc("/files/", record(drive.handleFile))
-	drive.server = httptest.NewServer(mux)
+	return drive, mux
+}
+
+func newFakeDrive(t *testing.T) *fakeDrive {
+	t.Helper()
+	drive, handler := newFakeDriveHandler()
+	drive.server = httptest.NewServer(handler)
 
 	resetSharedStorage()
 
@@ -88,6 +93,26 @@ func newFakeDrive(t *testing.T) *fakeDrive {
 		resetSharedStorage()
 	})
 	return drive
+}
+
+// Dispatch requests in the test goroutine so retries can advance virtual time.
+func newInMemoryDrive(t *testing.T) (*fakeDrive, *driveStorage) {
+	t.Helper()
+	drive, handler := newFakeDriveHandler()
+	client := &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+		if req.Body != nil {
+			defer req.Body.Close()
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Result(), nil
+	})}
+	storage := newDriveBackend(t)
+	storage.client, storage.tokenClient = client, client
+	storage.tokenURL = "http://drive.test/token"
+	storage.filesURL = "http://drive.test/files"
+	storage.uploadURL = "http://drive.test/upload"
+	return drive, storage
 }
 
 func (d *fakeDrive) handleToken(w http.ResponseWriter, r *http.Request) {
@@ -488,19 +513,20 @@ func TestDriveDeleteSession(t *testing.T) {
 }
 
 func TestDriveRetry(t *testing.T) {
-	drive := newFakeDrive(t)
-	storage := newDriveBackend(t)
-	ctx := context.Background()
+	synctest.Test(t, func(t *testing.T) {
+		drive, storage := newInMemoryDrive(t)
+		ctx := context.Background()
 
-	drive.failNext("upload")
-	if err := storage.Put(ctx, "sessions/abc", nil); err != nil {
-		t.Fatalf("Put did not survive a 429: %v", err)
-	}
+		drive.failNext("upload")
+		if err := storage.Put(ctx, "sessions/abc", nil); err != nil {
+			t.Fatalf("Put did not survive a 429: %v", err)
+		}
 
-	drive.failNext("list")
-	if _, err := storage.List(ctx, "sessions"); err != nil {
-		t.Fatalf("List did not survive a 503: %v", err)
-	}
+		drive.failNext("list")
+		if _, err := storage.List(ctx, "sessions"); err != nil {
+			t.Fatalf("List did not survive a 503: %v", err)
+		}
+	})
 }
 
 func TestDriveTokenCache(t *testing.T) {
@@ -590,15 +616,16 @@ func TestRateLimited(t *testing.T) {
 }
 
 func TestDriveRetryRateLimit(t *testing.T) {
-	drive := newFakeDrive(t)
-	storage := newDriveBackend(t)
+	synctest.Test(t, func(t *testing.T) {
+		drive, storage := newInMemoryDrive(t)
 
-	drive.failOnceWith("upload", http.StatusForbidden,
-		`{"error":{"code":403,"errors":[{"reason":"userRateLimitExceeded"}]}}`)
+		drive.failOnceWith("upload", http.StatusForbidden,
+			`{"error":{"code":403,"errors":[{"reason":"userRateLimitExceeded"}]}}`)
 
-	if err := storage.Put(context.Background(), "sessions/abc", nil); err != nil {
-		t.Fatalf("Put did not survive a 403: %v", err)
-	}
+		if err := storage.Put(context.Background(), "sessions/abc", nil); err != nil {
+			t.Fatalf("Put did not survive a 403: %v", err)
+		}
+	})
 }
 
 func TestDriveSharedClient(t *testing.T) {
@@ -873,39 +900,37 @@ func TestDriveDeadCredentials(t *testing.T) {
 }
 
 func TestDriveRetryWaitsCooldown(t *testing.T) {
-	drive := newFakeDrive(t)
-	oldCooldown := driveCooldown
-	driveCooldown = 200 * time.Millisecond
-	t.Cleanup(func() { driveCooldown = oldCooldown })
-	storage := newDriveBackend(t)
+	synctest.Test(t, func(t *testing.T) {
+		drive, storage := newInMemoryDrive(t)
 
-	drive.failOnceWith("upload", http.StatusForbidden,
-		`{"error":{"code":403,"errors":[{"reason":"userRateLimitExceeded"}]}}`)
+		drive.failOnceWith("upload", http.StatusForbidden,
+			`{"error":{"code":403,"errors":[{"reason":"userRateLimitExceeded"}]}}`)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	start := time.Now()
-	if err := storage.Put(ctx, "sessions/abc", nil); err != nil {
-		t.Fatalf("Put did not survive a 403: %v", err)
-	}
-	drive.mu.Lock()
-	times := append([]time.Time(nil), drive.uploadAt...)
-	drive.mu.Unlock()
-	if len(times) < 2 {
-		t.Fatalf("the fake saw %d writes, want a retry", len(times))
-	}
-	if gap := times[1].Sub(times[0]); gap < driveCooldown/2 {
-		t.Fatalf("the retry arrived after %v, less than the jitter floor %v", gap, driveCooldown/2)
-	}
-	storage.coolMu.Lock()
-	until := storage.coolUntil
-	storage.coolMu.Unlock()
-	if times[1].Before(until) {
-		t.Fatalf("the retry reached the fake at %v, before the cooldown ended at %v", times[1], until)
-	}
-	if took := time.Since(start); took < until.Sub(times[0]) {
-		t.Fatalf("the request took %v, less than the cooldown %v", took, until.Sub(times[0]))
-	}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		start := time.Now()
+		if err := storage.Put(ctx, "sessions/abc", nil); err != nil {
+			t.Fatalf("Put did not survive a 403: %v", err)
+		}
+		drive.mu.Lock()
+		times := append([]time.Time(nil), drive.uploadAt...)
+		drive.mu.Unlock()
+		if len(times) < 2 {
+			t.Fatalf("the fake saw %d writes, want a retry", len(times))
+		}
+		if gap := times[1].Sub(times[0]); gap < driveCooldown/2 {
+			t.Fatalf("the retry arrived after %v, less than the jitter floor %v", gap, driveCooldown/2)
+		}
+		storage.coolMu.Lock()
+		until := storage.coolUntil
+		storage.coolMu.Unlock()
+		if times[1].Before(until) {
+			t.Fatalf("the retry reached the fake at %v, before the cooldown ended at %v", times[1], until)
+		}
+		if took := time.Since(start); took < until.Sub(times[0]) {
+			t.Fatalf("the request took %v, less than the cooldown %v", took, until.Sub(times[0]))
+		}
+	})
 }
 
 func TestDriveBackgroundTokenRefresh(t *testing.T) {

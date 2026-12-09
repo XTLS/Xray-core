@@ -511,7 +511,7 @@ func (s *Server) HandleConnection(conn net.Conn, dest net.Destination) {
 	}
 	defer t.untrack(conn)
 
-	ctx, cancel := context.WithCancel(s.ctx)
+	ctx, cancel := c.ContextWithParents(s.ctx, t.user.Account.(*MemoryAccount).Ctx)
 	defer cancel()
 	ctx = c.ContextWithID(ctx, session.NewID())
 	inbound := session.Inbound{

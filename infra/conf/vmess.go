@@ -103,7 +103,7 @@ func (c *VMessInboundConfig) Build() (proto.Message, error) {
 }
 
 type VMessOutboundConfig struct {
-	Address     *Address         `json:"address"`
+	Address     Address          `json:"address"`
 	Port        uint16           `json:"port"`
 	Level       uint32           `json:"level"`
 	Email       string           `json:"email"`
@@ -111,10 +111,15 @@ type VMessOutboundConfig struct {
 	Security    string           `json:"security"`
 	Experiments string           `json:"experiments"`
 	Multiplex   *MultiplexConfig `json:"multiplex"`
+
+	LegacyVnext json.RawMessage `json:"vnext"` // removed legacy nested format
 }
 
 // Build implements Buildable
 func (c *VMessOutboundConfig) Build() (proto.Message, error) {
+	if c.LegacyVnext != nil {
+		return nil, errors.PrintRemovedFeatureError(`VMess outbound "settings.vnext"`, `flat "settings" ("address", "port", ... directly in "settings")`)
+	}
 	errors.PrintNonRemovalDeprecatedFeatureWarning("VMess (with no Forward Secrecy, etc.)", "VLESS Encryption")
 
 	multiplex, err := c.Multiplex.Build()
@@ -123,9 +128,6 @@ func (c *VMessOutboundConfig) Build() (proto.Message, error) {
 	}
 	config := &outbound.Config{Multiplex: multiplex}
 
-	if c.Address == nil {
-		return nil, errors.New(`VMess: "address" is not set`)
-	}
 	uid, err := uuid.ParseString(c.ID)
 	if err != nil {
 		return nil, err

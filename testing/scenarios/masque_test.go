@@ -354,10 +354,12 @@ func (w *http2ResponseWriter) Write(b []byte) (int, error) {
 func (w *http2ResponseWriter) Flush() {}
 
 func TestMasque(t *testing.T) {
+	t.Parallel()
 	testMasque(t, false)
 }
 
 func TestMasqueHTTP2(t *testing.T) {
+	t.Parallel()
 	testMasque(t, true)
 }
 
@@ -452,9 +454,9 @@ func testMasqueTraffic(t *testing.T, tcpPort, tcp6Port, udpPort net.Port) {
 func testMasque(t *testing.T, h2 bool) {
 	serverPort, certHash := startMasqueServer(t, h2)
 
-	tcpPort := tcp.PickPort()
-	tcp6Port := tcp.PickPort()
-	udpPort := udp.PickPort()
+	tcpPort := pickPort(t)
+	tcp6Port := pickPort(t)
+	udpPort := pickPort(t)
 	clientConfig := masqueClientConfig(serverPort, certHash, h2, masqueAuthorization, tcpPort, tcp6Port, udpPort, masqueServerV4, masqueServerV6)
 
 	servers, err := InitializeServerConfigs(clientConfig)
@@ -537,13 +539,10 @@ func testMasqueServer(t *testing.T, h2 bool, authorization string) error {
 	defer udpServer.Close()
 
 	ct, ctHash := cert.MustGenerate(nil, cert.CommonName("localhost"))
-	serverPort := udp.PickPort()
-	if h2 {
-		serverPort = tcp.PickPort()
-	}
-	tcpPort := tcp.PickPort()
-	tcp6Port := tcp.PickPort()
-	udpPort := udp.PickPort()
+	serverPort := pickPort(t)
+	tcpPort := pickPort(t)
+	tcp6Port := pickPort(t)
+	udpPort := pickPort(t)
 	servers, err := InitializeServerConfigs(
 		masqueServerConfig(serverPort, tls.ParseCertificate(ct), h2, tcpDest, udpDest),
 		masqueClientConfig(serverPort, ctHash, h2, authorization, tcpPort, tcp6Port, udpPort, netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8::1")),
@@ -559,14 +558,17 @@ func testMasqueServer(t *testing.T, h2 bool, authorization string) error {
 }
 
 func TestMasqueServer(t *testing.T) {
+	t.Parallel()
 	testMasqueServer(t, false, masqueAuthorization)
 }
 
 func TestMasqueServerHTTP2(t *testing.T) {
+	t.Parallel()
 	testMasqueServer(t, true, masqueAuthorization)
 }
 
 func TestMasqueServerRejectsWrongPassword(t *testing.T) {
+	t.Parallel()
 	for _, h2 := range []bool{false, true} {
 		if err := testMasqueServer(t, h2, "Basic dUBleGFtcGxlLmNvbTp3cm9uZw=="); err == nil {
 			t.Errorf("a wrong password got through (h2: %v)", h2)
@@ -603,8 +605,9 @@ func masqueIPAddrs(p []byte) (src, dst netip.Addr) {
 }
 
 func TestMasqueServerClientToClient(t *testing.T) {
+	t.Parallel()
 	ct, ctHash := cert.MustGenerate(nil, cert.CommonName("localhost"))
-	serverPort := udp.PickPort()
+	serverPort := pickPort(t)
 	servers, err := InitializeServerConfigs(&core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			masqueServerInbound(serverPort, tls.ParseCertificate(ct), http3.NextProtoH3, http2.NextProtoTLS),

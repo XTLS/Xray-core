@@ -19,22 +19,24 @@ import (
 
 // TrojanClientConfig is configuration of trojan servers
 type TrojanClientConfig struct {
-	Address  *Address `json:"address"`
-	Port     uint16   `json:"port"`
-	Level    byte     `json:"level"`
-	Email    string   `json:"email"`
-	Password string   `json:"password"`
+	Address  Address `json:"address"`
+	Port     uint16  `json:"port"`
+	Level    byte    `json:"level"`
+	Email    string  `json:"email"`
+	Password string  `json:"password"`
+
+	LegacyServers json.RawMessage `json:"servers"` // removed legacy nested format
 }
 
 // Build implements Buildable
 func (c *TrojanClientConfig) Build() (proto.Message, error) {
+	if c.LegacyServers != nil {
+		return nil, errors.PrintRemovedFeatureError(`Trojan outbound "settings.servers"`, `flat "settings" ("address", "port", ... directly in "settings")`)
+	}
 	errors.PrintNonRemovalDeprecatedFeatureWarning("Trojan (with no Flow, etc.)", "VLESS with Flow & Seed")
 
 	config := &trojan.ClientConfig{}
 
-	if c.Address == nil {
-		return nil, errors.New("Trojan server address is not set.")
-	}
 	if c.Port == 0 {
 		return nil, errors.New("Invalid Trojan port.")
 	}

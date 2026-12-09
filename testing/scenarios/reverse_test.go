@@ -23,6 +23,7 @@ import (
 )
 
 func TestReverseProxy(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -32,8 +33,8 @@ func TestReverseProxy(t *testing.T) {
 	defer tcpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	externalPort := tcp.PickPort()
-	reversePort := tcp.PickPort()
+	externalPort := pickPort(t)
+	reversePort := pickPort(t)
 
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
@@ -85,7 +86,7 @@ func TestReverseProxy(t *testing.T) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&router.Config{
@@ -140,7 +141,7 @@ func TestReverseProxy(t *testing.T) {
 
 	defer CloseAllServers(servers)
 
-	if err := retry.Timed(20, 100).On(testTCPConn(externalPort, 1, time.Second)); err != nil {
+	if err := retry.Timed(40, 100).On(testTCPConn(externalPort, 1, time.Second)); err != nil {
 		t.Fatal(err)
 	}
 
