@@ -86,7 +86,6 @@ type slotFrame struct {
 	ack       slotCredit
 	data      []byte
 	previous  string // Metadata of the preceding data frame, captured before parallel publication.
-	hinted    bool   // Local only: buffer the body until it verifies.
 }
 
 func (f slotFrame) appendDescriptor(dst []byte) []byte {
@@ -95,7 +94,7 @@ func (f slotFrame) appendDescriptor(dst []byte) []byte {
 }
 
 // A reused slot may retain an older property. Bind the hint to the exact
-// sequence and carry the W1 request even if the reader skips metadata.
+// sequence and keep the W1 bit for peers that use the hint to read media.
 const hintRequestW1 byte = 1 << 7
 
 func (f slotFrame) hint() string {
@@ -124,7 +123,6 @@ func previousHint(value string, seq int64) *slotFrame {
 	if f.seq != seq-1 || f.size <= 0 || f.size > slotMaxFrame || (f.mode != slotInline && f.mode != slotStream) || (f.mode == slotInline && f.size > slotInlineLimit) {
 		return nil
 	}
-	f.hinted = true
 	f.ack.Seq = -1
 	return &f
 }
@@ -866,7 +864,7 @@ type slotReader struct {
 type readSlot struct {
 	ahead   context.Context // Promotion releases speculative bytes and selects head HTTP capacity.
 	promote context.CancelFunc
-	stream  chan (<-chan []byte) // A direct stream opens immediately; a hinted stream opens only after EOF.
+	stream  chan (<-chan []byte) // Open once the expected description has been read.
 	end     bool
 	err     error
 }
@@ -961,9 +959,7 @@ func (r *slotReader) readFrame(ctx context.Context, j *readSlot, f slotFrame, st
 	found := time.Now()
 	body := make(chan []byte, f.size/slotReadChunk+2) // First 4 KiB and final partial chunk.
 	defer close(body)
-	if !f.hinted {
-		j.stream <- body
-	}
+	j.stream <- body
 	if f.mode == slotInline {
 		body <- f.data
 		r.delivery.observe(time.Now(), len(f.data))
@@ -971,9 +967,8 @@ func (r *slotReader) readFrame(ctx context.Context, j *readSlot, f slotFrame, st
 		return nil
 	}
 	charge := int64(f.size)
-	var stopRelease func() bool
 	if r.budget.Acquire(j.ahead, charge) == nil {
-		stopRelease = context.AfterFunc(j.ahead, func() { r.budget.Release(charge) }) // Promotion gives the head a separate allowance.
+		context.AfterFunc(j.ahead, func() { r.budget.Release(charge) }) // Promotion gives the head a separate allowance.
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -981,19 +976,11 @@ func (r *slotReader) readFrame(ctx context.Context, j *readSlot, f slotFrame, st
 	started := time.Now()
 	ctx = context.WithValue(ctx, mediaHeadKey{}, j.ahead.Done())
 	err := r.store.readFrameStream(ctx, r.table.Slots[f.seq%int64(len(r.table.Slots))], f, body, &r.verified)
-	// A failed hint owns no queued bytes. The retry needs the same budget.
-	if err != nil && f.hinted && stopRelease != nil && stopRelease() {
-		r.budget.Release(charge)
-	}
 	errors.LogDebug(ctx, "xdrive read seq ", f.seq, " bytes ", f.size, " find ", found.Sub(start), " budget ", started.Sub(found), " body ", time.Since(started), " err ", err)
 	if err == nil {
 		r.delivery.observe(time.Now(), f.size)
 		r.confirmRead(f.seq)
 		advance(&r.verified, f.seq)
-		if f.hinted {
-			r.noteDemand(f)
-			j.stream <- body
-		}
 	}
 	return err
 }
@@ -1009,7 +996,7 @@ func (r *slotReader) fetch(ctx context.Context, seq int64, j *readSlot) error {
 	priority := context.WithValue(search, headKey{}, true)
 	probeAt, offset := time.Now().Add(slotStallTimeout), int64(0)
 	var gapSince time.Time
-	triedHint := false
+	retriedMetadata := false
 	delay, wake := r.maxPollInterval, j.ahead.Done()
 	misses := 0
 	var delayed *slotPollWait
@@ -1040,23 +1027,19 @@ func (r *slotReader) fetch(ctx context.Context, seq int64, j *readSlot) error {
 			speculative = true
 		}
 		id := r.table.Slots[target%depth]
-		// A hint selects the first GET. Only the frame itself can prove receipt.
-		if target == seq && !triedHint {
-			if p := hint.Load(); p != nil && p.seq == seq && hint.CompareAndSwap(p, nil) {
-				triedHint = true
-				if _, pending := r.store.unchecked.Load(id); p.mode == slotStream && !pending && !r.store.cooling() {
-					if err := r.readFrame(ctx, j, *p, start); err == nil || err == errDriveScope || isAuthError(err) || ctx.Err() != nil {
-						return err
-					}
-				}
-			}
-		}
-		if triedHint && target == seq {
+		if retriedMetadata && target == seq {
 			readCtx = context.WithValue(readCtx, spanRescueKey{}, spanRescue{})
 		}
+		// A hint can wake metadata discovery. Only the slot's own description authorizes its body.
 		file, err := r.store.readFile(readCtx, id, "description,properties(xdrivePrev)")
+		if target == seq && errors.Cause(err) == errStalled {
+			retriedMetadata = true
+		}
 		f, ok := decodeSlot(file.Description)
 		if err == nil && ok && f.seq >= target && f.seq%depth == target%depth {
+			if f.seq == target {
+				r.writer.offerFrameCredit(f.ack)
+			}
 			if p := previousHint(file.Properties["xdrivePrev"], f.seq); p != nil && p.seq >= r.head() {
 				r.hints[p.seq%depth].Store(p)
 				if p.seq == r.head() {
@@ -1090,7 +1073,7 @@ func (r *slotReader) fetch(ctx context.Context, seq int64, j *readSlot) error {
 			misses = 0
 		}
 		switch {
-		case target != seq: // Probe results are evidence of a gap, never authority to read a body.
+		case target != seq: // The probe can offer credit. The frame's own worker reads its body.
 			continue
 		case err == errDriveScope || isAuthError(err):
 			return err
@@ -1098,7 +1081,6 @@ func (r *slotReader) fetch(ctx context.Context, seq int64, j *readSlot) error {
 			return errors.New("Drive slot ", seq, " was overwritten by sequence ", f.seq)
 		case err == nil && ok && f.seq == seq:
 			r.noteDemand(f)
-			r.writer.offerFrameCredit(f.ack)
 			return r.readFrame(ctx, j, f, start)
 		}
 		if head != seq || (err == nil || idle) && (file.Description == "" || ok) && r.frontier.Load() <= seq {

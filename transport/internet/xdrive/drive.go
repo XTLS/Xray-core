@@ -46,7 +46,7 @@ const (
 // Bound publication so the listener knows how long to retain the announcement.
 const driveAnnouncementTimeout = driveTimeout + driveReconnectGrace
 
-const driveMediaVisibilityAttempts = 4 // First stale response and subsequent media client calls.
+const driveMediaVisibilityAttempts = 2 // First stale response and one retry.
 
 const driveAdmissionProperty = "xdriveAccepted"
 
@@ -489,7 +489,7 @@ func (s *driveStorage) request(ctx context.Context, lane driveLane, method, targ
 			if stream != nil {
 				stream.stalled = stream.lane
 			} else if ctx.Value(spanRescueKey{}) != nil {
-				return nil, err // Let slot discovery use a successor's descriptor before another GET.
+				return nil, err // Let slot discovery retry metadata with its current head priority.
 			}
 			ctx = context.WithValue(ctx, spanRescueKey{}, spanRescue{})
 		}
@@ -700,7 +700,7 @@ func (s *driveStorage) readFrameStream(ctx context.Context, id string, f slotFra
 		if pos > 0 {
 			read.visibilityReads = 0
 		}
-		visibilityRetry := !f.hinted && pos == 0 && staleMedia
+		visibilityRetry := pos == 0 && staleMedia
 		if visibilityRetry {
 			read.visibilityReads = max(1, read.visibilityReads)
 			visibilityRetry = read.visibilityReads < driveMediaVisibilityAttempts
