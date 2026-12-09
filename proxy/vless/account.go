@@ -72,3 +72,25 @@ func (a *MemoryAccount) ToProto() proto.Message {
 		Testseed:   a.Testseed,
 	}
 }
+
+// NormalizeConfig applies pool defaults in place and returns nil when both pools are off.
+func (config *Multiplex) NormalizeConfig() (*Multiplex, error) {
+	if config.MaxInnerConns < 0 || config.XudpMaxInnerConns < 0 || config.MaxReuseTimes < 0 || config.XudpMaxReuseTimes < 0 {
+		return nil, errors.New(`multiplex "maxInnerConns", "xudpMaxInnerConns", "maxReuseTimes" and "xudpMaxReuseTimes" must be non-negative`)
+	}
+	switch config.XudpProxyUDP443 {
+	case "", "reject", "allow", "skip":
+	default:
+		return nil, errors.New(`unknown "xudpProxyUDP443": `, config.XudpProxyUDP443)
+	}
+	if config.MaxInnerConns == 0 && config.XudpMaxInnerConns == 0 {
+		return nil, nil
+	}
+	if config.MaxReuseTimes == 0 {
+		config.MaxReuseTimes = 1024
+	}
+	if config.XudpMaxReuseTimes == 0 {
+		config.XudpMaxReuseTimes = 1024
+	}
+	return config, nil
+}

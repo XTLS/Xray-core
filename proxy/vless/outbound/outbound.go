@@ -73,13 +73,9 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		return nil, errors.New("failed to get server spec").Base(err)
 	}
 
-	muxConfig, err := multiplex.NormalizeConfig(config.Multiplex)
-	if err != nil {
-		return nil, err
-	}
 	a := server.User.Account.(*vless.MemoryAccount)
 	dialer, _ := session.FullHandlerFromContext(ctx).(internet.Dialer)
-	if dialer == nil && (a.Reverse != nil || muxConfig != nil) {
+	if dialer == nil && (a.Reverse != nil || config.Multiplex != nil) {
 		return nil, errors.New("VLESS Reverse or multiplex requires an outbound dialer")
 	}
 
@@ -129,12 +125,12 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 			})
 	}
 
-	if muxConfig != nil {
+	if config.Multiplex != nil {
 		network := ""
 		if settings, ok := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig); ok {
 			network = settings.ProtocolName
 		}
-		handler.multiplex = multiplex.NewClient(handler.ctx, muxConfig, network,
+		handler.multiplex = multiplex.NewClient(handler.ctx, config.Multiplex, network,
 			func(ctx context.Context) (context.Context, *transport.Link, error) {
 				return handler.process(ctx, nil, dialer, protocol.RequestCommandMux)
 			})
