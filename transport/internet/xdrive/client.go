@@ -245,7 +245,7 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 	if !slices.Equal(tlsConfig.NextProtocol, []string{http3.NextProtoH3}) {
 		h2 := &http.HTTP2Config{SendPingTimeout: 1500 * time.Millisecond, PingTimeout: 2500 * time.Millisecond}
 		if config.GetService() == "google-drive" || config.GetService() == "Google Drive" {
-			h2.SendPingTimeout, h2.PingTimeout = 10*time.Second, driveReconnectGrace
+			h2.SendPingTimeout, h2.PingTimeout = 10*time.Second, 10*time.Second
 		} else if period != 0 {
 			h2.PingTimeout = 0
 		}
