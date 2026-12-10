@@ -548,7 +548,12 @@ func (f driveFile) regular() bool {
 	return f.MimeType != "" && !strings.HasPrefix(f.MimeType, "application/vnd.google-apps.")
 }
 
-func (s *driveStorage) writeFile(ctx context.Context, id, name string, f driveFile, payload, tag []byte, checkACK func(context.Context) (bool, error)) error {
+type driveWriteCredit struct {
+	cached func() bool
+	poll   func(context.Context) (bool, error)
+}
+
+func (s *driveStorage) writeFile(ctx context.Context, id, name string, f driveFile, payload, tag []byte, checkACK *driveWriteCredit) error {
 	method, path := http.MethodPatch, "/"+url.PathEscape(id)
 	if name != "" {
 		method, path = http.MethodPost, ""
@@ -627,8 +632,16 @@ func (s *driveStorage) writeFile(ctx context.Context, id, name string, f driveFi
 			return
 		}
 	}
+	var cachedTick <-chan time.Time
 	if checkACK != nil {
-		probes.Go(func() { probe(context.WithValue(verify, headKey{}, nil), driveInitialBackoff, checkACK) })
+		if verify.Err() == nil && checkACK.cached() {
+			return nil
+		}
+		probes.Go(func() { probe(context.WithValue(verify, headKey{}, nil), driveInitialBackoff, checkACK.poll) })
+		// In-band credit may arrive while both readback requests are waiting.
+		ticker := time.NewTicker(driveInitialBackoff)
+		defer ticker.Stop()
+		cachedTick = ticker.C
 	}
 	exact := func(ctx context.Context) (bool, error) {
 		stored, err := s.readFile(ctx, id, "description")
@@ -640,10 +653,21 @@ func (s *driveStorage) writeFile(ctx context.Context, id, name string, f driveFi
 		return match, err
 	}
 	probes.Go(func() { probe(priority, 0, exact) })
-	if waitFor(verify, confirmed, nil) == nil {
-		return nil
+	for {
+		select {
+		case <-confirmed:
+			if verify.Err() != nil {
+				return err
+			}
+			return nil
+		case <-verify.Done():
+			return err
+		case <-cachedTick:
+			if verify.Err() == nil && checkACK.cached() {
+				return nil
+			}
+		}
 	}
-	return err
 }
 
 type (
@@ -698,6 +722,7 @@ func (s *driveStorage) readFrameStream(ctx context.Context, id string, f slotFra
 		if resp.StatusCode == http.StatusOK {
 			from = 0
 		} else if resp.StatusCode != http.StatusPartialContent || resp.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", wire(from), wire(blocks)-1, wire(blocks)) {
+			staleMedia = resp.StatusCode == http.StatusPartialContent
 			return fmt.Errorf("unexpected Drive media response: HTTP %d, Content-Range %q", resp.StatusCode, resp.Header.Get("Content-Range"))
 		}
 		length := wire(blocks) - wire(from)
@@ -711,7 +736,7 @@ func (s *driveStorage) readFrameStream(ctx context.Context, id string, f slotFra
 				return readErr
 			}
 			if seq := int64(binary.BigEndian.Uint64(tag[:])); seq != f.seq {
-				staleMedia = block == 0 && seq >= 0 && seq < f.seq
+				staleMedia = block == from && seq >= 0 && seq < f.seq
 				return errDriveRange
 			}
 			for end := min(at+slotTagBlock, f.size); at < end; {
@@ -748,10 +773,11 @@ func (s *driveStorage) readFrameStream(ctx context.Context, id string, f slotFra
 		_, err := s.getMedia(context.WithValue(ctx, mediaReadKey{}, read), id, 0)
 		firstRetry := attempt == 1 && (!headers.IsZero() || err == errNotFound || err == errDriveRange)
 		progressRetry := attempt < driveMaxAttempts && readErr != nil && pos > previousStart
-		if pos > 0 {
+		if pos > before {
 			read.visibilityReads = 0
 		}
-		visibilityRetry := pos == 0 && staleMedia
+		// The requested range can also be absent in an older, shorter generation.
+		visibilityRetry := staleMedia || headers.IsZero() && err == errDriveRange
 		if visibilityRetry {
 			read.visibilityReads = max(1, read.visibilityReads)
 			visibilityRetry = read.visibilityReads < driveMediaVisibilityAttempts
