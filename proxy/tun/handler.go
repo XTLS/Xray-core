@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/xtls/xray-core/common"
@@ -27,12 +28,16 @@ import (
 // Returning false closes the connection before routing.
 type FlowAdmission func(source, destination net.Destination) bool
 
-type flowAdmissionKey struct{}
+var flowAdmission atomic.Pointer[FlowAdmission]
 
-// WithFlowAdmission sets the admission callback for TUN inbounds in a Core
-// instance created with this context. A nil callback disables the check.
-func WithFlowAdmission(ctx context.Context, admit FlowAdmission) context.Context {
-	return context.WithValue(ctx, flowAdmissionKey{}, admit)
+// RegisterFlowAdmission sets the admission callback for incoming TUN flows.
+// Pass nil to clear it.
+func RegisterFlowAdmission(f FlowAdmission) {
+	if f == nil {
+		flowAdmission.Store(nil)
+		return
+	}
+	flowAdmission.Store(&f)
 }
 
 // Handler is managing object that tie together tun interface, ip stack and dispatch connections to the routing
@@ -44,7 +49,6 @@ type Handler struct {
 	config          *Config
 	stack           Stack
 	tun             Tun
-	admit           FlowAdmission
 	policyManager   policy.Manager
 	dispatcher      routing.Dispatcher
 	tag             string
@@ -112,7 +116,6 @@ func (t *Handler) Init(ctx context.Context, pm policy.Manager, dispatcher routin
 		t.sniffingRequest = content.SniffingRequest
 	}
 
-	t.admit, _ = ctx.Value(flowAdmissionKey{}).(FlowAdmission)
 	t.ctx, t.cancel = context.WithCancel(core.ToBackgroundDetachedContext(ctx))
 	t.policyManager = pm
 	t.dispatcher = dispatcher
@@ -233,7 +236,7 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 	defer conn.Close()
 
 	source := net.DestinationFromAddr(conn.RemoteAddr())
-	if t.admit != nil && !t.admit(source, destination) {
+	if admit := flowAdmission.Load(); admit != nil && !(*admit)(source, destination) {
 		return
 	}
 

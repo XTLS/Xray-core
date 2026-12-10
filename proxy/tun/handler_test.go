@@ -11,7 +11,6 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/transport"
 )
@@ -106,51 +105,42 @@ func (d *testDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination
 }
 
 func TestHandlerFlowAdmission(t *testing.T) {
-	var allowed bool
-	var gotSrc, gotDst xnet.Destination
-	admit := func(src, dst xnet.Destination) bool {
-		gotSrc, gotDst = src, dst
-		return allowed
-	}
-
-	guarded := WithFlowAdmission(t.Context(), admit)
-	for _, ctx := range []context.Context{guarded, t.Context(), WithFlowAdmission(guarded, nil)} {
-		instance, err := core.NewWithContext(ctx, &core.Config{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { instance.Close() })
-		if err := instance.AddFeature(&testDispatcher{}); err != nil {
-			t.Fatal(err)
-		}
-		obj, err := core.CreateObject(instance, &Config{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		h := obj.(*Handler)
-		t.Cleanup(func() { h.Close() })
-		if (h.admit != nil) != (ctx == guarded) {
-			t.Fatal("handler did not retain its instance's admission callback")
-		}
-	}
+	t.Cleanup(func() { RegisterFlowAdmission(nil) })
 
 	dest := xnet.TCPDestination(xnet.LocalHostIP, 443)
-	for _, allow := range []bool{false, true} {
-		allowed = allow
+	run := func(wantDispatched bool) (xnet.Destination, xnet.Destination) {
+		t.Helper()
 		conn := &closableConn{testConn: newTestConn([]byte("hi"))}
 		dispatcher := &testDispatcher{writePayload: []byte("ok")}
-		h := &Handler{ctx: t.Context(), config: &Config{}, dispatcher: dispatcher, admit: admit}
+		h := &Handler{ctx: t.Context(), config: &Config{}, dispatcher: dispatcher}
 		h.HandleConnection(conn, dest)
-		if wantSrc := xnet.DestinationFromAddr(conn.RemoteAddr()); gotSrc != wantSrc || gotDst != dest {
-			t.Fatalf("admit got (%v, %v), want (%v, %v)", gotSrc, gotDst, wantSrc, dest)
-		}
-		if dispatched := atomic.LoadInt32(&dispatcher.readBytes) > 0; dispatched != allow {
-			t.Fatalf("allow=%v: dispatched=%v", allow, dispatched)
+		if dispatched := atomic.LoadInt32(&dispatcher.readBytes) > 0; dispatched != wantDispatched {
+			t.Fatalf("dispatched=%v, want %v", dispatched, wantDispatched)
 		}
 		if got := atomic.LoadInt32(&conn.closed); got != 1 {
-			t.Fatalf("allow=%v: connection closed %d times, want 1", allow, got)
+			t.Fatalf("connection closed %d times, want 1", got)
+		}
+		return xnet.DestinationFromAddr(conn.RemoteAddr()), dest
+	}
+
+	run(true)
+
+	var allowed bool
+	var gotSrc, gotDst xnet.Destination
+	RegisterFlowAdmission(func(src, dst xnet.Destination) bool {
+		gotSrc, gotDst = src, dst
+		return allowed
+	})
+	for _, allow := range []bool{false, true} {
+		allowed = allow
+		wantSrc, wantDst := run(allow)
+		if gotSrc != wantSrc || gotDst != wantDst {
+			t.Fatalf("admit got (%v, %v), want (%v, %v)", gotSrc, gotDst, wantSrc, wantDst)
 		}
 	}
+
+	RegisterFlowAdmission(nil)
+	run(true)
 }
 
 // closableConn is a connection that is its own writer, as the ones of the stack are
