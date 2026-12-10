@@ -43,7 +43,7 @@ func TestSimpleRouter(t *testing.T) {
 	defer mockCtl.Finish()
 
 	mockDNS := mocks.NewDNSClient(mockCtl)
-	mockHs := mocks.NewOutboundHandlerSelector(mockCtl)
+	mockHs := mocks.NewOutboundManager(mockCtl)
 
 	r := new(Router)
 	common.Must(r.Init(context.TODO(), config, mockDNS, mockHs, nil))
@@ -80,7 +80,7 @@ func TestSimpleBalancer(t *testing.T) {
 	defer mockCtl.Finish()
 
 	mockDNS := mocks.NewDNSClient(mockCtl)
-	mockHs := mocks.NewOutboundHandlerSelector(mockCtl)
+	mockHs := mocks.NewOutboundManager(mockCtl)
 
 	mockHs.EXPECT().Select(gomock.Eq([]string{"test-"})).Return([]string{"test"})
 
@@ -128,7 +128,7 @@ func TestLeastLoadBalancer(t *testing.T) {
 	defer mockCtl.Finish()
 
 	mockDNS := mocks.NewDNSClient(mockCtl)
-	mockHs := mocks.NewOutboundHandlerSelector(mockCtl)
+	mockHs := mocks.NewOutboundManager(mockCtl)
 
 	mockHs.EXPECT().Select(gomock.Eq([]string{"test-"})).Return([]string{"test1"})
 

@@ -31,7 +31,7 @@ type Observer struct {
 
 	finished *done.Instance
 
-	ohm        outbound.HandlerSelector
+	ohm        outbound.Manager
 	dispatcher routing.Dispatcher
 }
 
@@ -220,7 +220,7 @@ func (o *Observer) findStatusLocationLockHolderOnly(outbound string) int {
 	return -1
 }
 
-func New(ctx context.Context, config *Config, outboundManager outbound.HandlerSelector, dispatcher routing.Dispatcher) *Observer {
+func New(ctx context.Context, config *Config, outboundManager outbound.Manager, dispatcher routing.Dispatcher) *Observer {
 	return &Observer{
 		config:     config,
 		ctx:        ctx,

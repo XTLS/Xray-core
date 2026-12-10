@@ -6,7 +6,6 @@ import (
 	"github.com/xtls/xray-core/app/commander"
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/proxyman/inbound"
-	proxyoutbound "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/core/configpb"
@@ -52,7 +51,7 @@ func (op *RemoveUserOperation) ApplyInbound(ctx context.Context, handler *inboun
 
 type handlerServer struct {
 	ihm         *inbound.Manager
-	ohm         *proxyoutbound.Manager
+	ohm         outbound.Manager
 	addInbound  func(*configpb.InboundHandlerConfig) error
 	addOutbound func(*configpb.OutboundHandlerConfig) error
 }

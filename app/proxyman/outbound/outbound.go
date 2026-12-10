@@ -149,7 +149,7 @@ func (m *Manager) ListHandlers(ctx context.Context) []outbound.Handler {
 	return response
 }
 
-// Select implements outbound.HandlerSelector.
+// Select implements outbound.Manager.
 func (m *Manager) Select(selectors []string) []string {
 	key := strings.Join(selectors, ",")
 	m.access.RLock()

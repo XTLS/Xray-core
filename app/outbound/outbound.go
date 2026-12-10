@@ -19,24 +19,12 @@ type Handler interface {
 	ProxySettings() *serial.TypedMessage
 }
 
-type HandlerSelector interface {
-	Select([]string) []string
-}
-
-// HandlerCollection exposes the handler operations used by reverse proxies.
-type HandlerCollection interface {
-	HandlerLookup
-	HandlerRegistry
-	ListHandlers(context.Context) []Handler
-}
-
-// HandlerLookup finds an outbound handler by tag.
-type HandlerLookup interface {
+// Manager selects, looks up, and manages outbound handlers.
+type Manager interface {
+	Select(selectors []string) []string
 	GetHandler(tag string) Handler
-}
-
-// HandlerRegistry installs and removes handlers.
-type HandlerRegistry interface {
+	GetDefaultHandler() Handler
+	ListHandlers(context.Context) []Handler
 	AddHandler(context.Context, Handler) error
 	RemoveHandler(context.Context, string) error
 }

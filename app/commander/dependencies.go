@@ -3,8 +3,8 @@ package commander
 import (
 	"github.com/xtls/xray-core/app/log"
 	"github.com/xtls/xray-core/app/observatory"
+	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/proxyman/inbound"
-	"github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/core/configpb"
@@ -17,7 +17,7 @@ type Dependencies struct {
 	Router      *router.Router
 	Stats       *stats.Instance
 	Inbound     *inbound.Manager
-	Outbound    *outbound.Manager
+	Outbound    outbound.Manager
 	AddInbound  func(*configpb.InboundHandlerConfig) error
 	AddOutbound func(*configpb.OutboundHandlerConfig) error
 }

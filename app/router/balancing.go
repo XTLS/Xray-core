@@ -70,7 +70,7 @@ func (s *RoundRobinStrategy) PickOutbound(tags []string) string {
 type Balancer struct {
 	selectors   []string
 	strategy    BalancingStrategy
-	ohm         outbound.HandlerSelector
+	ohm         outbound.Manager
 	fallbackTag string
 
 	override override

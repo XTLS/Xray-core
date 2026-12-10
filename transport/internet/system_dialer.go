@@ -27,7 +27,7 @@ type SystemDialer interface {
 
 type DefaultSystemDialer struct {
 	dns dns.Client
-	obm outbound.HandlerLookup
+	obm outbound.Manager
 }
 
 func resolveSrcAddr(network net.Network, src net.Address) net.Addr {

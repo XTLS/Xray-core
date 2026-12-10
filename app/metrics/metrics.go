@@ -19,7 +19,7 @@ import (
 )
 
 type MetricsHandler struct {
-	ohm          outbound.HandlerRegistry
+	ohm          outbound.Manager
 	statsManager *feature_stats.Instance
 	observer     observatory.Observatory
 	tag          string
@@ -30,7 +30,7 @@ type MetricsHandler struct {
 }
 
 // NewMetricsHandler creates a new MetricsHandler based on the given config.
-func NewMetricsHandler(config *Config, manager outbound.HandlerRegistry, stats *feature_stats.Instance, observer observatory.Observatory) *MetricsHandler {
+func NewMetricsHandler(config *Config, manager outbound.Manager, stats *feature_stats.Instance, observer observatory.Observatory) *MetricsHandler {
 	return &MetricsHandler{
 		ohm:          manager,
 		statsManager: stats,

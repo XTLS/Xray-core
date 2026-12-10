@@ -24,7 +24,7 @@ type Router struct {
 	dns            dns.Client
 
 	ctx      context.Context
-	ohm      outbound.HandlerSelector
+	ohm      outbound.Manager
 	observer observatory.Observatory
 	mu       sync.Mutex
 }
@@ -38,7 +38,7 @@ type Route struct {
 }
 
 // Init initializes the Router.
-func (r *Router) Init(ctx context.Context, config *Config, d dns.Client, ohm outbound.HandlerSelector, observer observatory.Observatory) error {
+func (r *Router) Init(ctx context.Context, config *Config, d dns.Client, ohm outbound.Manager, observer observatory.Observatory) error {
 	r.domainStrategy = config.DomainStrategy
 	r.dns = d
 	r.ctx = ctx

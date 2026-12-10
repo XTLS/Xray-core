@@ -20,7 +20,7 @@ type Observer struct {
 
 	finished *done.Instance
 
-	ohm outbound.HandlerSelector
+	ohm outbound.Manager
 }
 
 func (o *Observer) GetObservation(ctx context.Context) (proto.Message, error) {
@@ -76,7 +76,7 @@ func (o *Observer) Close() error {
 	return nil
 }
 
-func New(ctx context.Context, config *Config, outboundManager outbound.HandlerSelector, dispatcher routing.Dispatcher) *Observer {
+func New(ctx context.Context, config *Config, outboundManager outbound.Manager, dispatcher routing.Dispatcher) *Observer {
 	hp := NewHealthPing(ctx, dispatcher, config.PingConfig)
 	return &Observer{
 		config: config,

@@ -70,7 +70,7 @@ func DestIpAddress() net.IP {
 
 var (
 	dnsClient dns.Client
-	obm       outbound.HandlerLookup
+	obm       outbound.Manager
 )
 
 func LookupForIP(domain string, strategy DomainStrategy, localAddr net.Address) ([]net.IP, error) {
@@ -271,7 +271,7 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
 	return effectiveSystemDialer.Dial(ctx, src, dest, sockopt)
 }
 
-func InitSystemDialer(dc dns.Client, om outbound.HandlerLookup) {
+func InitSystemDialer(dc dns.Client, om outbound.Manager) {
 	dnsClient = dc
 	obm = om
 }

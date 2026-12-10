@@ -24,7 +24,7 @@ import (
 
 func TestInterfaces(t *testing.T) {
 	_ = outbound.Handler(new(Handler))
-	var _ outbound.HandlerCollection = new(Manager)
+	var _ outbound.Manager = new(Manager)
 }
 
 func TestOutboundWithoutStatCounter(t *testing.T) {

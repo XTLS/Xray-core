@@ -9,7 +9,6 @@ import (
 	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/policy"
-	proxymanoutbound "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/app/router"
 	routing_session "github.com/xtls/xray-core/app/router/session"
 	"github.com/xtls/xray-core/app/stats"
@@ -98,7 +97,7 @@ func (r *cachedReader) Interrupt() {
 
 // DefaultDispatcher is a default implementation of Dispatcher.
 type DefaultDispatcher struct {
-	ohm    *proxymanoutbound.Manager
+	ohm    outbound.Manager
 	router *router.Router
 	policy *policy.Instance
 	stats  *stats.Instance
@@ -106,7 +105,7 @@ type DefaultDispatcher struct {
 }
 
 // Init initializes DefaultDispatcher.
-func (d *DefaultDispatcher) Init(om *proxymanoutbound.Manager, router *router.Router, pm *policy.Instance, sm *stats.Instance, fakeDNS dns.FakeDNSEngine) {
+func (d *DefaultDispatcher) Init(om outbound.Manager, router *router.Router, pm *policy.Instance, sm *stats.Instance, fakeDNS dns.FakeDNSEngine) {
 	d.ohm = om
 	d.router = router
 	d.policy = pm

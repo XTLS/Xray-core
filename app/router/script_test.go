@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	featureDNS "github.com/xtls/xray-core/app/dns/types"
+	"github.com/xtls/xray-core/app/outbound"
 	routing_session "github.com/xtls/xray-core/app/router/session"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
@@ -24,7 +25,7 @@ func (d *luaRouteDNSClient) LookupIP(domain string, option featureDNS.IPOption) 
 	return d.lookup(domain, option)
 }
 
-type luaRouteOutboundManager struct{}
+type luaRouteOutboundManager struct{ outbound.Manager }
 
 func (*luaRouteOutboundManager) Select(selectors []string) []string { return selectors }
 

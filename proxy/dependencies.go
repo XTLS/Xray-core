@@ -20,7 +20,7 @@ type Dependencies struct {
 	FakeDNS     dns.FakeDNSEngine
 	Router      *router.Router
 	Dispatcher  routing.Dispatcher
-	Outbound    outbound.HandlerCollection
+	Outbound    outbound.Manager
 	Observatory observatory.Observatory
 }
 

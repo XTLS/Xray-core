@@ -123,7 +123,7 @@ func (rr *RoutingRule) BuildCondition() (Condition, error) {
 }
 
 // Build builds the balancing rule
-func (br *BalancingRule) Build(ctx context.Context, ohm outbound.HandlerSelector, observer observatory.Observatory) (*Balancer, error) {
+func (br *BalancingRule) Build(ctx context.Context, ohm outbound.Manager, observer observatory.Observatory) (*Balancer, error) {
 	strategy := strings.ToLower(br.Strategy)
 	needsObserver := strategy == "leastping" || strategy == "leastload" ||
 		(br.FallbackTag != "" && (strategy == "" || strategy == "random" || strategy == "roundrobin"))

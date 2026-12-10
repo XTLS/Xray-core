@@ -18,7 +18,7 @@ type Commander struct {
 	sync.Mutex
 	server   *grpc.Server
 	services []Service
-	ohm      outbound.HandlerRegistry
+	ohm      outbound.Manager
 	tag      string
 	listen   string
 }

@@ -64,7 +64,7 @@ type Handler struct {
 	stats                  *stats.Instance
 	validator              vless.Validator
 	decryption             *encryption.ServerInstance
-	outboundHandlerManager outbound.HandlerCollection
+	outboundHandlerManager outbound.Manager
 	observer               observatory.Observatory
 	ctx                    context.Context
 	fallbacks              map[string]map[string]map[string]*Fallback // or nil
