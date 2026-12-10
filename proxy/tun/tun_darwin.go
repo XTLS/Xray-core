@@ -18,7 +18,6 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	xerrors "github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/platform"
-	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -59,7 +58,6 @@ type DarwinTun struct {
 	routeMonitorOnce sync.Once
 	systemRoutes     []netip.Prefix
 	gateway          netip.Prefix
-	undoUDPFilter    func()
 }
 
 // waitKqueue owns a kqueue fd used by DarwinTun.Wait() to block on
@@ -168,17 +166,13 @@ func NewTun(options *Config) (Tun, error) {
 			return nil, err
 		}
 
-		tun := &DarwinTun{
+		return &DarwinTun{
 			tunFile: os.NewFile(uintptr(fd), "utun"),
 			options: options,
 			tunFd:   fd,
 			ownsFd:  false,
 			waitKq:  newWaitKqueue(fd),
-		}
-		if idx, err := tun.Index(); err == nil {
-			tun.undoUDPFilter = internet.IgnoreOutboundUDPFromInterface(idx)
-		}
-		return tun, nil
+		}, nil
 	}
 
 	// macOS: create our own utun interface
@@ -199,18 +193,14 @@ func NewTun(options *Config) (Tun, error) {
 		return nil, err
 	}
 
-	tun := &DarwinTun{
+	return &DarwinTun{
 		tunFile: tunFile,
 		options: options,
 		tunFd:   int(tunFile.Fd()),
 		ownsFd:  true,
 		waitKq:  newWaitKqueue(int(tunFile.Fd())),
 		gateway: gateway,
-	}
-	if idx, err := tun.Index(); err == nil {
-		tun.undoUDPFilter = internet.IgnoreOutboundUDPFromInterface(idx)
-	}
-	return tun, nil
+	}, nil
 }
 
 func (t *DarwinTun) Start() error {
@@ -244,11 +234,7 @@ func (t *DarwinTun) Close() error {
 		t.waitKq.close()
 	}
 	routeErr := t.unsetSystemRoutes()
-	closeErr := t.tunFile.Close()
-	if t.undoUDPFilter != nil {
-		t.undoUDPFilter()
-	}
-	return xerrors.Combine(routeErr, closeErr)
+	return xerrors.Combine(routeErr, t.tunFile.Close())
 }
 
 func (t *DarwinTun) monitorRouteChanges() {
