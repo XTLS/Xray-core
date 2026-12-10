@@ -232,21 +232,23 @@ func TestFindProcess(t *testing.T) {
 	for _, tc := range []struct {
 		name, network, target string
 		targetPort            uint16
-		modify                func(*luaRouteTestContext)
+		modify                func(*routing_session.Context)
 		wantErr               bool
 	}{
 		{name: "TCP", network: "tcp", target: "127.0.0.3", targetPort: 443},
-		{name: "UDP", network: "udp", target: "127.0.0.3", targetPort: 443, modify: func(c *luaRouteTestContext) {
+		{name: "UDP", network: "udp", target: "127.0.0.3", targetPort: 443, modify: func(c *routing_session.Context) {
 			c.Outbound.Target.Network = net.Network_UDP
 		}},
-		{name: "domain target", network: "tcp", modify: func(c *luaRouteTestContext) { c.targetIPs = nil }},
-		{name: "missing source", modify: func(c *luaRouteTestContext) { c.sourceIPs = nil }, wantErr: true},
-		{name: "unsupported network", modify: func(c *luaRouteTestContext) {
+		{name: "domain target", network: "tcp", modify: func(c *routing_session.Context) { c.Outbound.OriginalTarget.Address = net.DomainAddress("example.com") }},
+		{name: "missing source", modify: func(c *routing_session.Context) { c.Inbound = nil }, wantErr: true},
+		{name: "unsupported network", modify: func(c *routing_session.Context) {
 			c.Outbound.Target.Network = net.Network_UNIX
 		}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := newLuaRouteTestContext()
+			ctx := newLuaRouteTestContext().Context
+			ctx.Inbound.Source.Address = net.ParseAddress("127.0.0.2")
+			ctx.Outbound.OriginalTarget = net.TCPDestination(net.ParseAddress("127.0.0.3"), 443)
 			if tc.modify != nil {
 				tc.modify(ctx)
 			}

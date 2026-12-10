@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	routing_session "github.com/xtls/xray-core/app/router/session"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
@@ -355,20 +356,19 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
 		return false
 	}
 
-	var dstIP string
-	var dstPort uint16 = 0
-
-	// do not use resolved IP because Android process lookup needs original dst ip
-	resolvableContext, ok := ctx.(*ResolvableContext)
-	if ok && len(resolvableContext.Context.GetTargetIPs()) > 0 {
-		dstIP = resolvableContext.Context.GetTargetIPs()[0].String()
-		dstPort = uint16(resolvableContext.Context.GetTargetPort())
-	} else if len(ctx.GetTargetIPs()) > 0 {
-		dstIP = ctx.GetTargetIPs()[0].String()
-		dstPort = uint16(ctx.GetTargetPort())
+	if resolved, ok := ctx.(*ResolvableContext); ok {
+		ctx = resolved.Context
 	}
-
-	pid, name, absPath, err := net.FindProcess(network, srcIP, uint16(srcPort), dstIP, uint16(dstPort))
+	var dstIP string
+	var dstPort uint16
+	if s, ok := ctx.(*routing_session.Context); ok && s.Outbound != nil {
+		// request from dispatcher should always carry OriginalTarget
+		dst := s.Outbound.OriginalTarget
+		if dst.Address != nil && dst.Address.Family().IsIP() {
+			dstIP, dstPort = dst.Address.IP().String(), uint16(dst.Port)
+		}
+	}
+	pid, name, absPath, err := net.FindProcess(network, srcIP, srcPort, dstIP, dstPort)
 	if err != nil {
 		if err != net.ErrNotLocal {
 			errors.LogError(context.Background(), "Unables to find local process name: ", err)
