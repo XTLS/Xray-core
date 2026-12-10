@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/xtls/xray-core/common/geodata"
+	_ "github.com/xtls/xray-core/core" // Install the default transport table for the runtime check.
 	. "github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask/filter"

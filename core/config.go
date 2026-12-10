@@ -9,6 +9,8 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/cmdarg"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/core/configpb"
+	"github.com/xtls/xray-core/infra/conf/serial"
 	"github.com/xtls/xray-core/main/confloader"
 	"google.golang.org/protobuf/proto"
 )
@@ -20,10 +22,7 @@ type ConfigFormat struct {
 	Loader    ConfigLoader
 }
 
-type ConfigSource struct {
-	Name   string
-	Format string
-}
+type ConfigSource = configpb.ConfigSource
 
 // ConfigLoader is a utility to load Xray config from external source.
 type ConfigLoader func(input interface{}) (*Config, error)
@@ -35,29 +34,32 @@ type ConfigBuilder func(files []*ConfigSource) (*Config, error)
 type ConfigsMerger func(files []*ConfigSource) (string, error)
 
 var (
-	configLoaderByName    = make(map[string]*ConfigFormat)
-	configLoaderByExt     = make(map[string]*ConfigFormat)
-	ConfigBuilderForFiles ConfigBuilder
-	ConfigMergedFormFiles ConfigsMerger
+	ConfigBuilderForFiles ConfigBuilder = serial.BuildConfig
+	ConfigMergedFormFiles ConfigsMerger = serial.MergeConfigFromFiles
 )
 
-// RegisterConfigLoader add a new ConfigLoader.
-func RegisterConfigLoader(format *ConfigFormat) error {
-	name := strings.ToLower(format.Name)
-	if _, found := configLoaderByName[name]; found {
-		return errors.New(format.Name, " already registered.")
-	}
-	configLoaderByName[name] = format
-
-	for _, ext := range format.Extension {
-		lext := strings.ToLower(ext)
-		if f, found := configLoaderByExt[lext]; found {
-			return errors.New(ext, " already registered to ", f.Name)
-		}
-		configLoaderByExt[lext] = format
-	}
-
-	return nil
+// ConfigLoaders contains the built-in loaders keyed by format name.
+var ConfigLoaders = map[string]*ConfigFormat{
+	"protobuf": {
+		Name:      "Protobuf",
+		Extension: []string{"pb", "protobuf"},
+		Loader:    loadProtobuf,
+	},
+	"json": {
+		Name:      "JSON",
+		Extension: []string{"json", "jsonc"},
+		Loader:    textConfigLoader("json", loadJSON),
+	},
+	"toml": {
+		Name:      "TOML",
+		Extension: []string{"toml"},
+		Loader:    textConfigLoader("toml", serial.LoadTOMLConfig),
+	},
+	"yaml": {
+		Name:      "YAML",
+		Extension: []string{"yaml", "yml"},
+		Loader:    textConfigLoader("yaml", serial.LoadYAMLConfig),
+	},
 }
 
 func GetMergedConfig(args cmdarg.Arg) (string, error) {
@@ -80,18 +82,13 @@ func GetMergedConfig(args cmdarg.Arg) (string, error) {
 }
 
 func GetFormatByExtension(ext string) string {
-	switch strings.ToLower(ext) {
-	case "pb", "protobuf":
-		return "protobuf"
-	case "yaml", "yml":
-		return "yaml"
-	case "toml":
-		return "toml"
-	case "json", "jsonc":
-		return "json"
-	default:
-		return ""
+	ext = strings.ToLower(ext)
+	for name, format := range ConfigLoaders {
+		if slices.Contains(format.Extension, ext) {
+			return name
+		}
 	}
+	return ""
 }
 
 func getExtension(filename string) string {
@@ -140,16 +137,15 @@ func LoadConfig(formatName string, input interface{}) (*Config, error) {
 		// only one protobuf config file is allowed
 		if hasProtobuf {
 			if len(v) == 1 {
-				return configLoaderByName["protobuf"].Loader(v)
+				return ConfigLoaders["protobuf"].Loader(v)
 			} else {
 				return nil, errors.New("Only one protobuf config file is allowed")
 			}
 		}
 
-		// to avoid import cycle
 		return ConfigBuilderForFiles(files)
 	case io.Reader:
-		if f, found := configLoaderByName[formatName]; found {
+		if f, found := ConfigLoaders[formatName]; found {
 			return f.Loader(v)
 		} else {
 			return nil, errors.New("Unable to load config in", formatName)
@@ -167,29 +163,51 @@ func loadProtobufConfig(data []byte) (*Config, error) {
 	return config, nil
 }
 
-func init() {
-	common.Must(RegisterConfigLoader(&ConfigFormat{
-		Name:      "Protobuf",
-		Extension: []string{"pb"},
-		Loader: func(input interface{}) (*Config, error) {
-			switch v := input.(type) {
-			case cmdarg.Arg:
-				r, err := confloader.LoadConfig(v[0])
-				if err != nil {
-					return nil, err
-				}
-				data, err := buf.ReadAllToBytes(r)
-				if err != nil {
-					return nil, err
-				}
-				return loadProtobufConfig(data)
-			case io.Reader:
-				data, err := buf.ReadAllToBytes(v)
-				common.Must(err)
-				return loadProtobufConfig(data)
-			default:
-				return nil, errors.New("unknown type")
+func loadProtobuf(input interface{}) (*Config, error) {
+	switch v := input.(type) {
+	case cmdarg.Arg:
+		r, err := confloader.LoadConfig(v[0])
+		if err != nil {
+			return nil, err
+		}
+		data, err := buf.ReadAllToBytes(r)
+		if err != nil {
+			return nil, err
+		}
+		return loadProtobufConfig(data)
+	case io.Reader:
+		data, err := buf.ReadAllToBytes(v)
+		common.Must(err)
+		return loadProtobufConfig(data)
+	default:
+		return nil, errors.New("unknown type")
+	}
+}
+
+func textConfigLoader(format string, load func(io.Reader) (*Config, error)) ConfigLoader {
+	return func(input interface{}) (*Config, error) {
+		switch v := input.(type) {
+		case cmdarg.Arg:
+			files := make([]*ConfigSource, len(v))
+			for i, file := range v {
+				files[i] = &ConfigSource{Name: file, Format: format}
 			}
-		},
-	}))
+			return ConfigBuilderForFiles(files)
+		case io.Reader:
+			return load(v)
+		default:
+			return nil, errors.New("unknown type")
+		}
+	}
+}
+
+func loadJSON(reader io.Reader) (*Config, error) {
+	if serial.UseStrictJSON {
+		config, err := serial.DecodeJSONConfigStrict(reader)
+		if err != nil {
+			return nil, err
+		}
+		return config.Build()
+	}
+	return serial.LoadJSONConfig(reader)
 }

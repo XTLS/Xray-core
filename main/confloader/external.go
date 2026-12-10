@@ -1,4 +1,4 @@
-package external
+package confloader
 
 import (
 	"bytes"
@@ -16,7 +16,6 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/main/commands/base"
-	"github.com/xtls/xray-core/main/confloader"
 )
 
 func ConfigLoader(arg string) (out io.Reader, err error) {
@@ -159,8 +158,4 @@ func httpUnixToCanonical(target string) string {
 		raw = raw[:i+5] + ":" + raw[i+5:]
 	}
 	return raw
-}
-
-func init() {
-	confloader.EffectiveConfigFileLoader = ConfigLoader
 }

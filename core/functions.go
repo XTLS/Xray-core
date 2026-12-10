@@ -11,7 +11,7 @@ import (
 )
 
 // StartInstance starts a new Xray instance with given serialized config.
-// By default Xray only support config in protobuf format, i.e., configFormat = "protobuf". Caller need to load other packages to add JSON support.
+// Supported formats include protobuf, JSON, TOML, and YAML.
 //
 // xray:api:stable
 func StartInstance(configFormat string, configBytes []byte) (*Instance, error) {
