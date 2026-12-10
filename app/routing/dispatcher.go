@@ -7,8 +7,7 @@ import (
 	"github.com/xtls/xray-core/transport"
 )
 
-// Dispatcher is a feature that dispatches inbound requests to outbound handlers based on rules.
-// Dispatcher is required to be registered in a Xray instance to make Xray function properly.
+// Dispatcher dispatches inbound requests to outbound handlers based on rules.
 //
 // xray:api:stable
 type Dispatcher interface {

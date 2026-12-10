@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/xtls/xray-core/app/dispatcher"
+	appdns "github.com/xtls/xray-core/app/dns"
 	"github.com/xtls/xray-core/app/dns/localdns"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/common"
@@ -28,6 +29,21 @@ func TestXrayDefaultDNS(t *testing.T) {
 	t.Cleanup(func() { _ = instance.Close() })
 	if _, ok := instance.DNS().(*localdns.Client); !ok {
 		t.Fatalf("default DNS client = %T", instance.DNS())
+	}
+}
+
+func TestXrayEmptyDNSWithoutDispatcher(t *testing.T) {
+	instance, err := New(&Config{
+		App: []*serial.TypedMessage{
+			serial.ToTypedMessage(&appdns.Config{}),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = instance.Close() })
+	if _, ok := instance.DNS().(*appdns.DNS); !ok {
+		t.Fatalf("configured DNS client = %T", instance.DNS())
 	}
 }
 

@@ -30,7 +30,6 @@ import (
 	"github.com/xtls/xray-core/core/configpb"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet"
-	_ "github.com/xtls/xray-core/transport/internet/tagged/taggedimpl"
 )
 
 type (
@@ -191,7 +190,7 @@ func NewWithContext(ctx context.Context, config *Config) (*Instance, error) {
 	}
 	s := new(Instance)
 	s.ctx = s.withContext(ctx)
-	if err := s.wire(apps, config); err != nil {
+	if err := s.initInstanceWithConfig(apps, config); err != nil {
 		if closeErr := s.Close(); closeErr != nil {
 			return nil, errors.Combine(err, closeErr)
 		}
@@ -200,7 +199,7 @@ func NewWithContext(ctx context.Context, config *Config) (*Instance, error) {
 	return s, nil
 }
 
-func (s *Instance) wire(apps appConfig, config *Config) error {
+func (s *Instance) initInstanceWithConfig(apps appConfig, config *Config) error {
 	ctx := s.ctx
 	var err error
 	if apps.version != nil {
@@ -261,8 +260,8 @@ func (s *Instance) wire(apps appConfig, config *Config) error {
 		s.dispatcher = new(dispatcher.DefaultDispatcher)
 		dispatch = s.dispatcher
 	}
-	if dispatch == nil && (apps.dns != nil || apps.router != nil || apps.observer != nil || apps.burst != nil) {
-		return errors.New("DNS, routing, and observatory configuration require a dispatcher")
+	if dispatch == nil && (apps.router != nil || apps.observer != nil || apps.burst != nil) {
+		return errors.New("routing and observatory configuration require a dispatcher")
 	}
 
 	if apps.dns != nil {
