@@ -175,9 +175,3 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 		})
 	}
 }
-
-func init() {
-	common.Must(common.RegisterConfig((*ServerConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewServer(ctx, config.(*ServerConfig))
-	}))
-}

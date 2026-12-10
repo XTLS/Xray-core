@@ -21,11 +21,9 @@ import (
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		d := new(DokodemoDoor)
-		return d, d.Init(config.(*Config), proxy.DependenciesFromContext(ctx).Policy, session.SockoptFromContext(ctx))
-	}))
+func New(ctx context.Context, config *Config) (*DokodemoDoor, error) {
+	d := new(DokodemoDoor)
+	return d, d.Init(config, proxy.DependenciesFromContext(ctx).Policy, session.SockoptFromContext(ctx))
 }
 
 type DokodemoDoor struct {

@@ -26,16 +26,14 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		h := new(Handler)
-		deps := proxy.DependenciesFromContext(ctx)
-		h.fdns = deps.FakeDNS
-		if err := h.Init(config.(*Config), deps.DNS, deps.Policy); err != nil {
-			return nil, err
-		}
-		return h, nil
-	}))
+func New(ctx context.Context, config *Config) (*Handler, error) {
+	h := new(Handler)
+	deps := proxy.DependenciesFromContext(ctx)
+	h.fdns = deps.FakeDNS
+	if err := h.Init(config, deps.DNS, deps.Policy); err != nil {
+		return nil, err
+	}
+	return h, nil
 }
 
 type DNSRule struct {

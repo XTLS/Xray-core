@@ -61,19 +61,19 @@ func reloadEnvSettings() error {
 	return nil
 }
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		h := new(Handler)
-		if streamSettings, ok := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig); ok && streamSettings.SocketSettings != nil {
-			h.resolveStrategy = streamSettings.SocketSettings.DomainStrategy
-			h.usesDialerProxy = len(streamSettings.SocketSettings.DialerProxy) > 0
-		}
-		if err := h.Init(config.(*Config), proxy.DependenciesFromContext(ctx).Policy); err != nil {
-			return nil, err
-		}
-		return h, nil
-	}))
+func New(ctx context.Context, config *Config) (*Handler, error) {
+	h := new(Handler)
+	if streamSettings, ok := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig); ok && streamSettings.SocketSettings != nil {
+		h.resolveStrategy = streamSettings.SocketSettings.DomainStrategy
+		h.usesDialerProxy = len(streamSettings.SocketSettings.DialerProxy) > 0
+	}
+	if err := h.Init(config, proxy.DependenciesFromContext(ctx).Policy); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
 
+func init() {
 	platform.RegisterEnvReload(reloadEnvSettings)
 
 	for i := range allNetworks {

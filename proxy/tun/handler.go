@@ -289,9 +289,7 @@ func (t *Handler) Process(ctx context.Context, network net.Network, conn stat.Co
 	return nil
 }
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		t := &Handler{config: config.(*Config)}
-		return t, t.Init(ctx, proxy.DependenciesFromContext(ctx))
-	}))
+func New(ctx context.Context, config *Config) (*Handler, error) {
+	t := &Handler{config: config}
+	return t, t.Init(ctx, proxy.DependenciesFromContext(ctx))
 }

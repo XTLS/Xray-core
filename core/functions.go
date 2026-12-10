@@ -4,22 +4,11 @@ import (
 	"bytes"
 	"context"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
-	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet/udp"
 )
-
-// CreateObject creates a new object based on the given Xray instance and config. The Xray instance may be nil.
-func CreateObject(v *Instance, config interface{}) (interface{}, error) {
-	ctx := context.Background()
-	if v != nil {
-		ctx = proxy.ContextWithDependencies(v.ctx, v.proxyDependencies())
-	}
-	return common.CreateObject(ctx, config)
-}
 
 // StartInstance starts a new Xray instance with given serialized config.
 // By default Xray only support config in protobuf format, i.e., configFormat = "protobuf". Caller need to load other packages to add JSON support.

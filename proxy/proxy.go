@@ -2,7 +2,7 @@
 //
 // To implement an inbound or outbound proxy, one needs to do the following:
 // 1. Implement the interface(s) below.
-// 2. Register a config creator through common.RegisterConfig.
+// 2. Add a creator to the appropriate proxy creator map in core.
 package proxy
 
 import (

@@ -8,7 +8,6 @@ import (
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"google.golang.org/grpc"
 )
@@ -133,8 +132,6 @@ func (s *service) Register(server *grpc.Server) {
 	server.RegisterService(&vCoreDesc, rs)
 }
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, cfg interface{}) (interface{}, error) {
-		return &service{router: commander.DependenciesFromContext(ctx).Router}, nil
-	}))
+func NewService(_ context.Context, _ *Config, deps commander.Dependencies) (commander.Service, error) {
+	return &service{router: deps.Router}, nil
 }

@@ -7,7 +7,6 @@ import (
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/proxyman/inbound"
 	proxyoutbound "github.com/xtls/xray-core/app/proxyman/outbound"
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/core/configpb"
@@ -202,14 +201,11 @@ func (s *service) Register(server *grpc.Server) {
 	server.RegisterService(&vCoreDesc, hs)
 }
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, cfg interface{}) (interface{}, error) {
-		deps := commander.DependenciesFromContext(ctx)
-		return &service{handlers: &handlerServer{
-			ihm:         deps.Inbound,
-			ohm:         deps.Outbound,
-			addInbound:  deps.AddInbound,
-			addOutbound: deps.AddOutbound,
-		}}, nil
-	}))
+func NewService(_ context.Context, _ *Config, deps commander.Dependencies) (commander.Service, error) {
+	return &service{handlers: &handlerServer{
+		ihm:         deps.Inbound,
+		ohm:         deps.Outbound,
+		addInbound:  deps.AddInbound,
+		addOutbound: deps.AddOutbound,
+	}}, nil
 }

@@ -1,8 +1,6 @@
 package commander
 
 import (
-	"context"
-
 	"github.com/xtls/xray-core/app/log"
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/proxyman/inbound"
@@ -22,11 +20,4 @@ type Dependencies struct {
 	Outbound    *outbound.Manager
 	AddInbound  func(*configpb.InboundHandlerConfig) error
 	AddOutbound func(*configpb.OutboundHandlerConfig) error
-}
-
-type dependenciesKey struct{}
-
-func DependenciesFromContext(ctx context.Context) Dependencies {
-	deps, _ := ctx.Value(dependenciesKey{}).(Dependencies)
-	return deps
 }

@@ -8,7 +8,6 @@ import (
 
 	"github.com/xtls/xray-core/app/commander"
 	feature_stats "github.com/xtls/xray-core/app/stats"
-	"github.com/xtls/xray-core/common"
 	grpc "google.golang.org/grpc"
 	codes "google.golang.org/grpc/codes"
 	status "google.golang.org/grpc/status"
@@ -221,8 +220,6 @@ func (s *service) Register(server *grpc.Server) {
 	server.RegisterService(&vCoreDesc, ss)
 }
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, cfg interface{}) (interface{}, error) {
-		return &service{statsManager: commander.DependenciesFromContext(ctx).Stats}, nil
-	}))
+func NewService(_ context.Context, _ *Config, deps commander.Dependencies) (commander.Service, error) {
+	return &service{statsManager: deps.Stats}, nil
 }

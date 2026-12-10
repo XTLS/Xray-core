@@ -156,12 +156,8 @@ func (m *Manager) Close() error {
 }
 
 // NewHandler creates a new *AlwaysOnInboundHandler based on the given config.
-func NewHandler(ctx context.Context, config *configpb.InboundHandlerConfig, deps proxy.Dependencies) (*AlwaysOnInboundHandler, error) {
+func NewHandler(ctx context.Context, config *configpb.InboundHandlerConfig, deps proxy.Dependencies, create CreateProxy) (*AlwaysOnInboundHandler, error) {
 	rawReceiverSettings, err := config.ReceiverSettings.GetInstance()
-	if err != nil {
-		return nil, err
-	}
-	proxySettings, err := config.ProxySettings.GetInstance()
 	if err != nil {
 		return nil, err
 	}
@@ -179,5 +175,5 @@ func NewHandler(ctx context.Context, config *configpb.InboundHandlerConfig, deps
 		})
 	}
 
-	return NewAlwaysOnInboundHandler(ctx, tag, receiverSettings, proxySettings, deps)
+	return NewAlwaysOnInboundHandler(ctx, tag, receiverSettings, config.ProxySettings, deps, create)
 }

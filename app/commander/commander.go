@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"github.com/xtls/xray-core/app/outbound"
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/signal/done"
 	"github.com/xtls/xray-core/transport/internet"
@@ -24,33 +23,14 @@ type Commander struct {
 	listen   string
 }
 
-// NewCommander creates a new Commander based on the given config.
-func NewCommander(ctx context.Context, config *Config, deps Dependencies) (*Commander, error) {
-	c := &Commander{
-		tag:    config.Tag,
-		ohm:    deps.Outbound,
-		listen: config.Listen,
+// New creates a Commander with the configured gRPC services.
+func New(config *Config, deps Dependencies, services []Service) *Commander {
+	return &Commander{
+		tag:      config.Tag,
+		ohm:      deps.Outbound,
+		listen:   config.Listen,
+		services: services,
 	}
-
-	ctx = context.WithValue(ctx, dependenciesKey{}, deps)
-
-	for _, rawConfig := range config.Service {
-		config, err := rawConfig.GetInstance()
-		if err != nil {
-			return nil, err
-		}
-		rawService, err := common.CreateObject(ctx, config)
-		if err != nil {
-			return nil, err
-		}
-		service, ok := rawService.(Service)
-		if !ok {
-			return nil, errors.New("not a Service.")
-		}
-		c.services = append(c.services, service)
-	}
-
-	return c, nil
 }
 
 // Start implements common.Runnable.

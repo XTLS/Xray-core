@@ -85,7 +85,7 @@ func AddInboundHandler(server *Instance, config *InboundHandlerConfig) error {
 	if server.dispatcher == nil {
 		return errors.New("inbound handler requires a dispatcher")
 	}
-	handler, err := inbound.NewHandler(server.ctx, config, server.proxyDependencies())
+	handler, err := inbound.NewHandler(server.ctx, config, server.proxyDependencies(), NewInboundProxy)
 	if err != nil {
 		return err
 	}
@@ -93,7 +93,7 @@ func AddInboundHandler(server *Instance, config *InboundHandlerConfig) error {
 }
 
 func AddOutboundHandler(server *Instance, config *OutboundHandlerConfig) error {
-	handler, err := outbound.NewHandler(server.ctx, config, server.proxyDependencies())
+	handler, err := outbound.NewHandler(server.ctx, config, server.proxyDependencies(), NewOutboundProxy)
 	if err != nil {
 		return err
 	}
@@ -305,16 +305,21 @@ func (s *Instance) wire(apps appConfig, config *Config) error {
 
 	s.components = append(s.components, s.outbound)
 	if apps.commander != nil {
-		cmd, err := commander.NewCommander(ctx, apps.commander, commander.Dependencies{
+		deps := commander.Dependencies{
 			Logger: s.logger, Observatory: s.observer, Router: s.router, Stats: s.stats,
 			Inbound: s.inbound, Outbound: s.outbound,
 			AddInbound:  func(c *InboundHandlerConfig) error { return AddInboundHandler(s, c) },
 			AddOutbound: func(c *OutboundHandlerConfig) error { return AddOutboundHandler(s, c) },
-		})
-		if err != nil {
-			return err
 		}
-		s.components = append(s.components, cmd)
+		services := make([]commander.Service, 0, len(apps.commander.Service))
+		for _, message := range apps.commander.Service {
+			service, _, err := buildFromConfig(ctx, message, deps, CommandServices, "command service")
+			if err != nil {
+				return err
+			}
+			services = append(services, service)
+		}
+		s.components = append(s.components, commander.New(apps.commander, deps, services))
 	}
 	if apps.metrics != nil {
 		handler := metrics.NewMetricsHandler(apps.metrics, s.outbound, s.stats, s.observer)

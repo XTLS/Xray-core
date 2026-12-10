@@ -301,9 +301,3 @@ func (s *Server) handleConnection(ctx context.Context, conn stat.Connection, dis
 
 	return nil
 }
-
-func init() {
-	common.Must(common.RegisterConfig((*ServerConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewServer(ctx, config.(*ServerConfig))
-	}))
-}

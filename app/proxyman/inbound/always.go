@@ -39,14 +39,17 @@ func getStatCounter(policyManager *policy.Instance, statsManager *stats.Instance
 }
 
 type AlwaysOnInboundHandler struct {
-	proxyConfig    interface{}
+	proxyConfig    proto.Message
 	receiverConfig *proxyman.ReceiverConfig
 	proxy          proxy.Inbound
 	workers        []worker
 	tag            string
 }
 
-func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *proxyman.ReceiverConfig, proxyConfig interface{}, deps proxy.Dependencies) (*AlwaysOnInboundHandler, error) {
+// CreateProxy builds an inbound proxy and returns the decoded proxy config.
+type CreateProxy func(context.Context, *serial.TypedMessage, proxy.Dependencies) (proxy.Inbound, proto.Message, error)
+
+func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *proxyman.ReceiverConfig, settings *serial.TypedMessage, deps proxy.Dependencies, create CreateProxy) (*AlwaysOnInboundHandler, error) {
 	sniffingRequest, err := proxyman.BuildSniffingRequest(receiverConfig.SniffingSettings)
 	if err != nil {
 		return nil, err
@@ -63,17 +66,13 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 		return nil, errors.New("failed to parse stream config").Base(err)
 	}
 
-	newCtx := session.ContextWithInbound(proxy.ContextWithDependencies(ctx, deps), &session.Inbound{Tag: tag, Source: src})
+	newCtx := session.ContextWithInbound(ctx, &session.Inbound{Tag: tag, Source: src})
 	newCtx = session.ContextWithContent(newCtx, &session.Content{SniffingRequest: sniffingRequest})
 	newCtx = session.ContextWithStreamSettings(newCtx, mss)
 
-	rawProxy, err := common.CreateObject(newCtx, proxyConfig)
+	p, proxyConfig, err := create(newCtx, settings, deps)
 	if err != nil {
 		return nil, err
-	}
-	p, ok := rawProxy.(proxy.Inbound)
-	if !ok {
-		return nil, errors.New("not an inbound proxy.")
 	}
 
 	dispatcher := deps.Dispatcher
@@ -208,8 +207,5 @@ func (h *AlwaysOnInboundHandler) ReceiverSettings() *serial.TypedMessage {
 
 // ProxySettings implements inbound.Handler.
 func (h *AlwaysOnInboundHandler) ProxySettings() *serial.TypedMessage {
-	if v, ok := h.proxyConfig.(proto.Message); ok {
-		return serial.ToTypedMessage(v)
-	}
-	return nil
+	return serial.ToTypedMessage(h.proxyConfig)
 }

@@ -59,8 +59,11 @@ type Handler struct {
 	downlinkCounter stats.Counter
 }
 
+// CreateProxy builds an outbound proxy and returns the decoded proxy config.
+type CreateProxy func(context.Context, *serial.TypedMessage, proxy.Dependencies) (proxy.Outbound, proto.Message, error)
+
 // NewHandler creates a new Handler based on the given configuration.
-func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, deps proxy.Dependencies) (outbound.Handler, error) {
+func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, deps proxy.Dependencies, create CreateProxy) (outbound.Handler, error) {
 	uplinkCounter, downlinkCounter := getStatCounter(deps.Policy, deps.Stats, config.Tag)
 	h := &Handler{
 		tag:             config.Tag,
@@ -86,29 +89,17 @@ func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, dep
 		}
 	}
 
-	proxyConfig, err := config.ProxySettings.GetInstance()
-	if err != nil {
-		return nil, err
-	}
-	h.proxyConfig = proxyConfig
-
-	ctx = session.ContextWithFullHandler(proxy.ContextWithDependencies(ctx, deps), h)
-
+	ctx = session.ContextWithFullHandler(ctx, h)
 	if h.streamSettings != nil {
 		ctx = session.ContextWithStreamSettings(ctx, h.streamSettings)
 	}
 
-	rawProxyHandler, err := common.CreateObject(ctx, proxyConfig)
+	proxyHandler, proxyConfig, err := create(ctx, config.ProxySettings, deps)
 	if err != nil {
 		return nil, err
 	}
-
-	proxyHandler, ok := rawProxyHandler.(proxy.Outbound)
-	if !ok {
-		return nil, errors.New("not an outbound handler")
-	}
-
 	h.proxy = proxyHandler
+	h.proxyConfig = proxyConfig
 	return h, nil
 }
 

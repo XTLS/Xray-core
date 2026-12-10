@@ -28,12 +28,6 @@ import (
 	"github.com/xtls/xray-core/transport/internet/udp"
 )
 
-func init() {
-	common.Must(common.RegisterConfig((*ServerConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewServer(ctx, config.(*ServerConfig))
-	}))
-}
-
 // Server is an inbound connection handler that handles messages in trojan protocol.
 type Server struct {
 	policyManager *policy.Instance

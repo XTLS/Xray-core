@@ -41,25 +41,21 @@ import (
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		dc := proxy.DependenciesFromContext(ctx).DNS
+func NewFromConfig(ctx context.Context, config *Config) (*Handler, error) {
+	dc := proxy.DependenciesFromContext(ctx).DNS
 
-		c := config.(*Config)
-
-		validator := new(vless.MemoryValidator)
-		for _, user := range c.Users {
-			u, err := user.ToMemoryUser()
-			if err != nil {
-				return nil, errors.New("failed to get VLESS user").Base(err)
-			}
-			if err := validator.Add(u); err != nil {
-				return nil, errors.New("failed to initiate user").Base(err)
-			}
+	validator := new(vless.MemoryValidator)
+	for _, user := range config.Users {
+		u, err := user.ToMemoryUser()
+		if err != nil {
+			return nil, errors.New("failed to get VLESS user").Base(err)
 		}
+		if err := validator.Add(u); err != nil {
+			return nil, errors.New("failed to initiate user").Base(err)
+		}
+	}
 
-		return New(ctx, c, dc, validator)
-	}))
+	return New(ctx, config, dc, validator)
 }
 
 // Handler is an inbound connection handler that handles messages in VLess protocol.

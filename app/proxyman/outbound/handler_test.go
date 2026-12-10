@@ -120,7 +120,7 @@ func TestTagsCache(t *testing.T) {
 				Tag:           tag,
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}}}),
 			}
-			if h, err := NewHandler(ctx, cfg, deps); err == nil {
+			if h, err := NewHandler(ctx, cfg, deps, core.NewOutboundProxy); err == nil {
 				if err := ohm.AddHandler(ctx, h); err == nil {
 					// t.Log("add handler:", tag)
 					tags.Store(tag, nil)
