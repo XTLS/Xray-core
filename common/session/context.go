@@ -28,6 +28,7 @@ const (
 	mitmServerNameKey         ctx.SessionKey = 12 // used by TLS dialer
 
 	streamSettingsKey ctx.SessionKey = 13
+	trafficCountedKey ctx.SessionKey = 14
 )
 
 func ContextWithInbound(ctx context.Context, inbound *Inbound) context.Context {
@@ -206,4 +207,15 @@ func ContextWithStreamSettings(ctx context.Context, streamSettings any) context.
 
 func StreamSettingsFromContext(ctx context.Context) any {
 	return ctx.Value(streamSettingsKey)
+}
+
+func ContextWithTrafficCounted(ctx context.Context, counted bool) context.Context {
+	return context.WithValue(ctx, trafficCountedKey, counted)
+}
+
+func TrafficCountedFromContext(ctx context.Context) bool {
+	if val, ok := ctx.Value(trafficCountedKey).(bool); ok {
+		return val
+	}
+	return false
 }

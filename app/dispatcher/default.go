@@ -201,7 +201,7 @@ func WrapLink(ctx context.Context, policyManager policy.Manager, statsManager st
 
 	var uplinkCounter stats.Counter
 
-	if user != nil && len(user.Email) > 0 {
+	if user != nil && len(user.Email) > 0 && !session.TrafficCountedFromContext(ctx) {
 		p := policyManager.ForLevel(user.Level)
 		if p.Stats.UserUplink {
 			name := "user>>>" + user.Email + ">>>traffic>>>uplink"

@@ -42,6 +42,7 @@ func (l *Loopback) Process(ctx context.Context, link *transport.Link, _ internet
 	}
 	inbound.Tag = l.inboundTag
 	ctx = session.ContextWithInbound(ctx, inbound)
+	ctx = session.ContextWithTrafficCounted(ctx, true)
 
 	err := l.dispatcherInstance.DispatchLink(ctx, destination, link)
 	if err != nil {
