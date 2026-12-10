@@ -185,7 +185,8 @@ func (echoServer) TunMulti(stream encoding.GRPCService_TunMultiServer) error {
 func echo[T any](stream interface {
 	Recv() (*T, error)
 	Send(*T) error
-}) error {
+},
+) error {
 	for {
 		msg, err := stream.Recv()
 		if err == io.EOF {
