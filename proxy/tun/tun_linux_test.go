@@ -19,6 +19,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/proxy"
 	proxydns "github.com/xtls/xray-core/proxy/dns"
 	"github.com/xtls/xray-core/proxy/freedom"
 )
@@ -487,8 +488,7 @@ func sourceBlockRule(ip []byte) *router.RoutingRule {
 }
 
 // newRouteTestContext builds a real but unstarted instance: no TUN device, no
-// running resolver. The instance is placed in the context through the key core
-// exports for tests.
+// running resolver.
 func newRouteTestContext(t *testing.T, withDNSApp bool, nameServers []*appdns.NameServer, rules []*router.RoutingRule) context.Context {
 	t.Helper()
 
@@ -515,7 +515,9 @@ func newRouteTestContext(t *testing.T, withDNSApp bool, nameServers []*appdns.Na
 	}
 	t.Cleanup(func() { _ = instance.Close() })
 
-	return context.WithValue(context.Background(), core.XrayKey(1), instance)
+	return proxy.ContextWithDependencies(context.Background(), proxy.Dependencies{
+		DNS: instance.DNS(), Router: instance.Router(), Outbound: instance.OutboundManager(),
+	})
 }
 
 func udpNameServer(ip []byte) []*appdns.NameServer {

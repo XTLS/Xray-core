@@ -43,3 +43,17 @@ func TestPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestAbsentAndEmptyPolicyLevelOne(t *testing.T) {
+	absent := new(Instance)
+	explicit, err := New(context.Background(), &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := absent.ForLevel(1).Timeouts.ConnectionIdle; got != 600*time.Second {
+		t.Errorf("absent policy idle timeout = %v, want 600s", got)
+	}
+	if got, want := explicit.ForLevel(1).Timeouts.ConnectionIdle, SessionDefault().Timeouts.ConnectionIdle; got != want {
+		t.Errorf("explicit empty policy idle timeout = %v, want %v", got, want)
+	}
+}

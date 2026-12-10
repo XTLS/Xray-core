@@ -4,9 +4,7 @@ import (
 	"context"
 
 	"github.com/xtls/xray-core/app/observatory"
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/core"
 )
 
 type LeastPingStrategy struct {
@@ -16,14 +14,6 @@ type LeastPingStrategy struct {
 
 func (l *LeastPingStrategy) GetPrincipleTarget(strings []string) []string {
 	return []string{l.PickOutbound(strings)}
-}
-
-func (l *LeastPingStrategy) InjectContext(ctx context.Context) {
-	l.ctx = ctx
-	common.Must(core.RequireFeatures(l.ctx, func(observatory observatory.Observatory) error {
-		l.observatory = observatory
-		return nil
-	}))
 }
 
 func (l *LeastPingStrategy) PickOutbound(strings []string) string {

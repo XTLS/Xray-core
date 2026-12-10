@@ -8,10 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/dns/localdns"
+	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
 )
 
@@ -75,10 +77,6 @@ func (c *testConn) SetWriteDeadline(time.Time) error {
 type testDispatcher struct {
 	writePayload []byte
 	readBytes    int32
-}
-
-func (d *testDispatcher) Type() interface{} {
-	return routing.DispatcherType()
 }
 
 func (d *testDispatcher) Start() error {
@@ -211,5 +209,25 @@ func TestHandlerCloseCancelsDispatches(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("dispatch still running after Close")
+	}
+}
+
+func TestInitRetainsDNSDependenciesForStartup(t *testing.T) {
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	client := localdns.New()
+	handler := new(Handler)
+	if err := handler.Init(parent, proxy.Dependencies{Policy: new(policy.Instance), DNS: client}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(handler.cancel)
+	cancel()
+
+	if err := handler.ctx.Err(); err != nil {
+		t.Fatalf("handler context followed factory cancellation: %v", err)
+	}
+	if got := proxy.DependenciesFromContext(handler.ctx).DNS; got != client {
+		t.Fatalf("startup DNS client = %v, want %v", got, client)
 	}
 }

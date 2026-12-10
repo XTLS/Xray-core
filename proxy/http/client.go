@@ -24,7 +24,7 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/common/utils"
-	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -34,7 +34,7 @@ import (
 
 type Client struct {
 	server        *protocol.ServerSpec
-	policyManager policy.Manager
+	policyManager *policy.Instance
 	header        []*Header
 }
 
@@ -58,10 +58,10 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 		return nil, errors.New("failed to get server spec").Base(err)
 	}
 
-	v := core.MustFromContext(ctx)
+	deps := proxy.DependenciesFromContext(ctx)
 	return &Client{
 		server:        server,
-		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
+		policyManager: deps.Policy,
 		header:        config.Header,
 	}, nil
 }

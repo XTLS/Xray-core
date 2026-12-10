@@ -13,7 +13,6 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
-	"github.com/xtls/xray-core/core"
 )
 
 // Server is the interface for Name Server.
@@ -55,16 +54,17 @@ func isLocalNameServerURL(u *url.URL) bool {
 	return u != nil && strings.EqualFold(u.String(), "localhost")
 }
 
-// NewServer creates a name server object according to the network destination url.
-func NewServer(ctx context.Context, dest net.Destination, dispatcher routing.Dispatcher, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (Server, error) {
+// NewServer creates a name server for the destination.
+func NewServer(dest net.Destination, dispatcher routing.Dispatcher, fakeDNS dns.FakeDNSEngine, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (Server, error) {
 	u, err := nameServerURL(dest)
 	if err != nil {
 		return nil, err
 	}
-	return newServer(ctx, dest, u, dispatcher, disableCache, serveStale, serveExpiredTTL, clientIP)
+	return newServer(dest, u, dispatcher, fakeDNS, disableCache, serveStale, serveExpiredTTL, clientIP)
 }
 
-func newServer(ctx context.Context, dest net.Destination, u *url.URL, dispatcher routing.Dispatcher, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (Server, error) {
+// newServer creates a name server for the destination.
+func newServer(dest net.Destination, u *url.URL, dispatcher routing.Dispatcher, fakeDNS dns.FakeDNSEngine, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (Server, error) {
 	if u != nil {
 		switch {
 		case isLocalNameServerURL(u):
@@ -88,14 +88,10 @@ func newServer(ctx context.Context, dest net.Destination, u *url.URL, dispatcher
 		case strings.EqualFold(u.Scheme, "udp+local"): // UDP DNS Local mode
 			return NewUDPNameServer(u, dispatcher, true, disableCache, serveStale, serveExpiredTTL, clientIP)
 		case strings.EqualFold(u.String(), "fakedns"):
-			var fd dns.FakeDNSEngine
-			err := core.RequireFeatures(ctx, func(fdns dns.FakeDNSEngine) {
-				fd = fdns
-			})
-			if err != nil {
-				return nil, err
+			if fakeDNS == nil {
+				return nil, errors.New("fakedns nameserver requires a FakeDNS engine")
 			}
-			return NewFakeDNSServer(fd), nil
+			return NewFakeDNSServer(fakeDNS), nil
 		}
 	}
 	if dest.Network == net.Network_Unknown {
@@ -110,6 +106,8 @@ func newServer(ctx context.Context, dest net.Destination, u *url.URL, dispatcher
 // NewClient creates a DNS client managing a name server with client IP, domain rules and expected IPs.
 func NewClient(
 	ctx context.Context,
+	dispatcher routing.Dispatcher,
+	fakeDNS dns.FakeDNSEngine,
 	ns *NameServer,
 	clientIP net.IP,
 	disableCache bool, serveStale bool, serveExpiredTTL uint32,
@@ -122,66 +120,62 @@ func NewClient(
 	if err != nil {
 		return nil, errors.New("failed to create nameserver").Base(err)
 	}
-	// New builds the domain matcher before a deferred dispatcher callback can run.
 	updateRules(isLocalNameServerURL(u))
 
 	client := &Client{id: ns.Id}
-	err = core.RequireFeatures(ctx, func(dispatcher routing.Dispatcher) error {
-		// Create a new server for each client for now
-		server, err := newServer(ctx, dest, u, dispatcher, disableCache, serveStale, serveExpiredTTL, clientIP)
+	// Create a new server for each client for now
+	server, err := newServer(dest, u, dispatcher, fakeDNS, disableCache, serveStale, serveExpiredTTL, clientIP)
+	if err != nil {
+		return nil, errors.New("failed to create nameserver").Base(err)
+	}
+
+	// Establish expected IPs
+	var expectedMatcher geodata.IPMatcher
+	if len(ns.ExpectedIp) > 0 {
+		expectedMatcher, err = geodata.IPReg.BuildIPMatcher(ns.ExpectedIp)
 		if err != nil {
-			return errors.New("failed to create nameserver").Base(err)
+			return nil, errors.New("failed to create expected ip matcher").Base(err)
 		}
+	}
 
-		// Establish expected IPs
-		var expectedMatcher geodata.IPMatcher
-		if len(ns.ExpectedIp) > 0 {
-			expectedMatcher, err = geodata.IPReg.BuildIPMatcher(ns.ExpectedIp)
-			if err != nil {
-				return errors.New("failed to create expected ip matcher").Base(err)
-			}
+	// Establish unexpected IPs
+	var unexpectedMatcher geodata.IPMatcher
+	if len(ns.UnexpectedIp) > 0 {
+		unexpectedMatcher, err = geodata.IPReg.BuildIPMatcher(ns.UnexpectedIp)
+		if err != nil {
+			return nil, errors.New("failed to create unexpected ip matcher").Base(err)
 		}
+	}
 
-		// Establish unexpected IPs
-		var unexpectedMatcher geodata.IPMatcher
-		if len(ns.UnexpectedIp) > 0 {
-			unexpectedMatcher, err = geodata.IPReg.BuildIPMatcher(ns.UnexpectedIp)
-			if err != nil {
-				return errors.New("failed to create unexpected ip matcher").Base(err)
-			}
+	if len(clientIP) > 0 {
+		switch ns.Address.Address.GetAddress().(type) {
+		case *net.IPOrDomain_Domain:
+			errors.LogInfo(ctx, "DNS: client ", ns.Address.Address.GetDomain(), " uses clientIP ", clientIP.String())
+		case *net.IPOrDomain_Ip:
+			errors.LogInfo(ctx, "DNS: client ", net.IP(ns.Address.Address.GetIp()), " uses clientIP ", clientIP.String())
 		}
+	}
 
-		if len(clientIP) > 0 {
-			switch ns.Address.Address.GetAddress().(type) {
-			case *net.IPOrDomain_Domain:
-				errors.LogInfo(ctx, "DNS: client ", ns.Address.Address.GetDomain(), " uses clientIP ", clientIP.String())
-			case *net.IPOrDomain_Ip:
-				errors.LogInfo(ctx, "DNS: client ", net.IP(ns.Address.Address.GetIp()), " uses clientIP ", clientIP.String())
-			}
-		}
+	timeoutMs := 4000 * time.Millisecond
+	if ns.TimeoutMs > 0 {
+		timeoutMs = time.Duration(ns.TimeoutMs) * time.Millisecond
+	}
 
-		timeoutMs := 4000 * time.Millisecond
-		if ns.TimeoutMs > 0 {
-			timeoutMs = time.Duration(ns.TimeoutMs) * time.Millisecond
-		}
+	checkSystem := ns.QueryStrategy == QueryStrategy_USE_SYS
 
-		checkSystem := ns.QueryStrategy == QueryStrategy_USE_SYS
-
-		client.server = server
-		client.skipFallback = ns.SkipFallback
-		client.expectedIPs = expectedMatcher
-		client.unexpectedIPs = unexpectedMatcher
-		client.actPrior = ns.ActPrior
-		client.actUnprior = ns.ActUnprior
-		client.tag = tag
-		client.timeoutMs = timeoutMs
-		client.finalQuery = ns.FinalQuery
-		client.ipOption = &ipOption
-		client.checkSystem = checkSystem
-		client.policyID = ns.PolicyID
-		return nil
-	})
-	return client, err
+	client.server = server
+	client.skipFallback = ns.SkipFallback
+	client.expectedIPs = expectedMatcher
+	client.unexpectedIPs = unexpectedMatcher
+	client.actPrior = ns.ActPrior
+	client.actUnprior = ns.ActUnprior
+	client.tag = tag
+	client.timeoutMs = timeoutMs
+	client.finalQuery = ns.FinalQuery
+	client.ipOption = &ipOption
+	client.checkSystem = checkSystem
+	client.policyID = ns.PolicyID
+	return client, nil
 }
 
 // Name returns the server name the client manages.

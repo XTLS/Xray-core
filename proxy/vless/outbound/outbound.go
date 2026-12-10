@@ -11,7 +11,6 @@ import (
 
 	"github.com/xtls/xray-core/app/policy"
 	proxymanConfig "github.com/xtls/xray-core/app/proxyman"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	xctx "github.com/xtls/xray-core/common/ctx"
@@ -23,7 +22,6 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/common/xudp"
-	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/encoding"
@@ -46,7 +44,7 @@ func init() {
 // Handler is an outbound connection handler for VLess protocol.
 type Handler struct {
 	server        *protocol.ServerSpec
-	policyManager policy.Manager
+	policyManager *policy.Instance
 	encryption    *encryption.ClientInstance
 	closeReverse  func()
 	ctx           context.Context
@@ -83,10 +81,10 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		return nil, errors.New("VLESS Reverse or multiplex requires an outbound dialer")
 	}
 
-	v := core.MustFromContext(ctx)
+	deps := proxy.DependenciesFromContext(ctx)
 	handler := &Handler{
 		server:        server,
-		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
+		policyManager: deps.Policy,
 	}
 
 	handler.ctx, handler.stop = context.WithCancel(context.Background())
@@ -123,7 +121,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 			})
 		}
 		handler.closeReverse = reverse.StartIntranet(rvsCtx,
-			v.GetFeature(routing.DispatcherType()).(routing.Dispatcher).DispatchLink,
+			deps.Dispatcher.DispatchLink,
 			func(ctx context.Context) (context.Context, *transport.Link, error) {
 				return handler.process(ctx, nil, dialer, protocol.RequestCommandRvs)
 			})

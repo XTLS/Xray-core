@@ -4,19 +4,19 @@ import (
 	"bytes"
 	"context"
 
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
+	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet/udp"
 )
 
 // CreateObject creates a new object based on the given Xray instance and config. The Xray instance may be nil.
 func CreateObject(v *Instance, config interface{}) (interface{}, error) {
-	ctx := v.ctx
+	ctx := context.Background()
 	if v != nil {
-		ctx = toContext(v.ctx, v)
+		ctx = proxy.ContextWithDependencies(v.ctx, v.proxyDependencies())
 	}
 	return common.CreateObject(ctx, config)
 }
@@ -47,14 +47,14 @@ func StartInstance(configFormat string, configBytes []byte) (*Instance, error) {
 //
 // xray:api:stable
 func Dial(ctx context.Context, v *Instance, dest net.Destination) (net.Conn, error) {
-	ctx = toContext(ctx, v)
+	ctx = v.withContext(ctx)
 
-	dispatcher := v.GetFeature(routing.DispatcherType())
+	dispatcher := v.dispatcher
 	if dispatcher == nil {
 		return nil, errors.New("routing.Dispatcher is not registered in Xray core")
 	}
 
-	r, err := dispatcher.(routing.Dispatcher).Dispatch(ctx, dest)
+	r, err := dispatcher.Dispatch(ctx, dest)
 	if err != nil {
 		return nil, err
 	}
@@ -74,11 +74,11 @@ func Dial(ctx context.Context, v *Instance, dest net.Destination) (net.Conn, err
 //
 // xray:api:beta
 func DialUDP(ctx context.Context, v *Instance) (net.PacketConn, error) {
-	ctx = toContext(ctx, v)
+	ctx = v.withContext(ctx)
 
-	dispatcher := v.GetFeature(routing.DispatcherType())
+	dispatcher := v.dispatcher
 	if dispatcher == nil {
 		return nil, errors.New("routing.Dispatcher is not registered in Xray core")
 	}
-	return udp.DialDispatcher(ctx, dispatcher.(routing.Dispatcher))
+	return udp.DialDispatcher(ctx, dispatcher)
 }

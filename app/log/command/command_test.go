@@ -28,7 +28,7 @@ func TestLoggerRestart(t *testing.T) {
 	common.Must(v.Start())
 
 	server := &LoggerServer{
-		V: v,
+		Logger: v.Logger(),
 	}
 	common.Must2(server.RestartLogger(context.Background(), &RestartLoggerRequest{}))
 }

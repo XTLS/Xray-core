@@ -3,7 +3,6 @@ package routing
 import (
 	"context"
 
-	"github.com/xtls/xray-core/app"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport"
 )
@@ -13,16 +12,7 @@ import (
 //
 // xray:api:stable
 type Dispatcher interface {
-	app.Feature
-
 	// Dispatch returns a Ray for transporting data for the given request.
 	Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error)
 	DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error
-}
-
-// DispatcherType returns the type of Dispatcher interface. Can be used to implement common.HasType.
-//
-// xray:api:stable
-func DispatcherType() interface{} {
-	return (*Dispatcher)(nil)
 }

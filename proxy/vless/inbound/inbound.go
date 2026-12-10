@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xtls/xray-core/app"
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/observatory"
@@ -29,7 +28,6 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/encoding"
@@ -45,13 +43,7 @@ import (
 
 func init() {
 	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		var dc dns.Client
-		if err := core.RequireFeatures(ctx, func(d dns.Client) error {
-			dc = d
-			return nil
-		}); err != nil {
-			return nil, err
-		}
+		dc := proxy.DependenciesFromContext(ctx).DNS
 
 		c := config.(*Config)
 
@@ -72,12 +64,12 @@ func init() {
 
 // Handler is an inbound connection handler that handles messages in VLess protocol.
 type Handler struct {
-	policyManager          policy.Manager
-	stats                  stats.Manager
+	policyManager          *policy.Instance
+	stats                  *stats.Instance
 	validator              vless.Validator
 	decryption             *encryption.ServerInstance
-	outboundHandlerManager outbound.Manager
-	observer               app.Feature
+	outboundHandlerManager outbound.HandlerCollection
+	observer               observatory.Observatory
 	ctx                    context.Context
 	fallbacks              map[string]map[string]map[string]*Fallback // or nil
 	// regexps               map[string]*regexp.Regexp       // or nil
@@ -85,13 +77,13 @@ type Handler struct {
 
 // New creates a new VLess inbound handler.
 func New(ctx context.Context, config *Config, dc dns.Client, validator vless.Validator) (*Handler, error) {
-	v := core.MustFromContext(ctx)
+	deps := proxy.DependenciesFromContext(ctx)
 	handler := &Handler{
-		policyManager:          v.GetFeature(policy.ManagerType()).(policy.Manager),
-		stats:                  v.GetFeature(stats.ManagerType()).(stats.Manager),
+		policyManager:          deps.Policy,
+		stats:                  deps.Stats,
 		validator:              validator,
-		outboundHandlerManager: v.GetFeature(outbound.ManagerType()).(outbound.Manager),
-		observer:               v.GetFeature(observatory.ObservatoryType()),
+		outboundHandlerManager: deps.Outbound,
+		observer:               deps.Observatory,
 		ctx:                    ctx,
 	}
 

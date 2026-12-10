@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/xtls/xray-core/app"
 	"github.com/xtls/xray-core/common/platform"
 )
 
@@ -61,26 +60,6 @@ type Session struct {
 	Timeouts Timeout // Timeout settings
 	Stats    Stats
 	Buffer   Buffer
-}
-
-// Manager is a feature that provides Policy for the given user by its id or level.
-//
-// xray:api:stable
-type Manager interface {
-	app.Feature
-
-	// ForLevel returns the Session policy for the given user level.
-	ForLevel(level uint32) Session
-
-	// ForSystem returns the System policy for Xray system.
-	ForSystem() System
-}
-
-// ManagerType returns the type of Manager interface. Can be used to implement common.HasType.
-//
-// xray:api:stable
-func ManagerType() interface{} {
-	return (*Manager)(nil)
 }
 
 var defaultBufferSize atomic.Int32

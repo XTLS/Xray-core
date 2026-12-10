@@ -4,11 +4,10 @@ import (
 	"context"
 	"sync"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 )
 
-// Manager is an implementation of Manager.
+// Instance manages statistics. Its zero value has statistics disabled.
 type Instance struct {
 	access     sync.RWMutex
 	counters   map[string]*counterImpl
@@ -28,13 +27,10 @@ func NewManager(ctx context.Context, config *Config) (*Instance, error) {
 	return m, nil
 }
 
-// Type implements common.HasType.
-func (*Instance) Type() interface{} {
-	return ManagerType()
-}
-
-// RegisterCounter implements Manager.
 func (m *Instance) RegisterCounter(name string) (Counter, error) {
+	if m.counters == nil {
+		return nil, errors.New("not implemented")
+	}
 	m.access.Lock()
 	defer m.access.Unlock()
 
@@ -47,8 +43,10 @@ func (m *Instance) RegisterCounter(name string) (Counter, error) {
 	return c, nil
 }
 
-// GetOrRegisterCounter implements Manager.
 func (m *Instance) GetOrRegisterCounter(name string) (Counter, error) {
+	if m.counters == nil {
+		return nil, errors.New("not implemented")
+	}
 	m.access.Lock()
 	defer m.access.Unlock()
 
@@ -61,7 +59,6 @@ func (m *Instance) GetOrRegisterCounter(name string) (Counter, error) {
 	return c, nil
 }
 
-// UnregisterCounter implements Manager.
 func (m *Instance) UnregisterCounter(name string) error {
 	m.access.Lock()
 	defer m.access.Unlock()
@@ -73,7 +70,6 @@ func (m *Instance) UnregisterCounter(name string) error {
 	return nil
 }
 
-// GetCounter implements Manager.
 func (m *Instance) GetCounter(name string) Counter {
 	m.access.RLock()
 	defer m.access.RUnlock()
@@ -96,8 +92,10 @@ func (m *Instance) VisitCounters(visitor func(string, Counter) bool) {
 	}
 }
 
-// RegisterOnlineMap implements Manager.
 func (m *Instance) RegisterOnlineMap(name string) (OnlineMap, error) {
+	if m.counters == nil {
+		return nil, errors.New("not implemented")
+	}
 	m.access.Lock()
 	defer m.access.Unlock()
 
@@ -110,8 +108,10 @@ func (m *Instance) RegisterOnlineMap(name string) (OnlineMap, error) {
 	return om, nil
 }
 
-// GetOrRegisterOnlineMap implements Manager.
 func (m *Instance) GetOrRegisterOnlineMap(name string) (OnlineMap, error) {
+	if m.counters == nil {
+		return nil, errors.New("not implemented")
+	}
 	m.access.Lock()
 	defer m.access.Unlock()
 
@@ -124,7 +124,6 @@ func (m *Instance) GetOrRegisterOnlineMap(name string) (OnlineMap, error) {
 	return om, nil
 }
 
-// UnregisterOnlineMap implements Manager.
 func (m *Instance) UnregisterOnlineMap(name string) error {
 	m.access.Lock()
 	defer m.access.Unlock()
@@ -136,7 +135,6 @@ func (m *Instance) UnregisterOnlineMap(name string) error {
 	return nil
 }
 
-// GetOnlineMap implements Manager.
 func (m *Instance) GetOnlineMap(name string) OnlineMap {
 	m.access.RLock()
 	defer m.access.RUnlock()
@@ -159,8 +157,10 @@ func (m *Instance) VisitOnlineMaps(visitor func(string, OnlineMap) bool) {
 	}
 }
 
-// RegisterChannel implements Manager.
 func (m *Instance) RegisterChannel(name string) (Channel, error) {
+	if m.counters == nil {
+		return nil, errors.New("not implemented")
+	}
 	m.access.Lock()
 	defer m.access.Unlock()
 
@@ -176,8 +176,10 @@ func (m *Instance) RegisterChannel(name string) (Channel, error) {
 	return c, nil
 }
 
-// GetOrRegisterChannel implements Manager.
 func (m *Instance) GetOrRegisterChannel(name string) (Channel, error) {
+	if m.counters == nil {
+		return nil, errors.New("not implemented")
+	}
 	m.access.Lock()
 	defer m.access.Unlock()
 
@@ -196,7 +198,6 @@ func (m *Instance) GetOrRegisterChannel(name string) (Channel, error) {
 	return c, nil
 }
 
-// UnregisterChannel implements Manager.
 func (m *Instance) UnregisterChannel(name string) error {
 	m.access.Lock()
 	defer m.access.Unlock()
@@ -209,7 +210,6 @@ func (m *Instance) UnregisterChannel(name string) error {
 	return nil
 }
 
-// GetChannel implements Manager.
 func (m *Instance) GetChannel(name string) Channel {
 	m.access.RLock()
 	defer m.access.RUnlock()
@@ -220,11 +220,13 @@ func (m *Instance) GetChannel(name string) Channel {
 	return nil
 }
 
-// GetAllOnlineUsers implements Manager.
 func (m *Instance) GetAllOnlineUsers() []string {
 	m.access.RLock()
 	defer m.access.RUnlock()
 
+	if m.onlineMaps == nil {
+		return nil
+	}
 	usersOnline := make([]string, 0, len(m.onlineMaps))
 	for user, om := range m.onlineMaps {
 		if om.Count() > 0 {
@@ -273,10 +275,4 @@ func (m *Instance) Close() error {
 		return errors.Combine(errs...)
 	}
 	return nil
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewManager(ctx, config.(*Config))
-	}))
 }

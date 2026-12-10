@@ -2,9 +2,9 @@
 // versions:
 // 	protoc-gen-go v1.36.12
 // 	protoc        (unknown)
-// source: core/config.proto
+// source: core/configpb/config.proto
 
-package core
+package configpb
 
 import (
 	serial "github.com/xtls/xray-core/common/serial"
@@ -31,9 +31,7 @@ type Config struct {
 	// Outbound handler configurations. Must have at least one item. The first
 	// item is used as default for routing.
 	Outbound []*OutboundHandlerConfig `protobuf:"bytes,2,rep,name=outbound,proto3" json:"outbound,omitempty"`
-	// App is for configurations of all features in Xray. A feature must
-	// implement the Feature interface, and its config type must be registered
-	// through common.RegisterConfig.
+	// App contains the configurations for Xray application components.
 	App []*serial.TypedMessage `protobuf:"bytes,4,rep,name=app,proto3" json:"app,omitempty"`
 	// Configuration for extensions. The config may not work if corresponding
 	// extension is not loaded into Xray. Xray will ignore such config during
@@ -45,7 +43,7 @@ type Config struct {
 
 func (x *Config) Reset() {
 	*x = Config{}
-	mi := &file_core_config_proto_msgTypes[0]
+	mi := &file_core_configpb_config_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -57,7 +55,7 @@ func (x *Config) String() string {
 func (*Config) ProtoMessage() {}
 
 func (x *Config) ProtoReflect() protoreflect.Message {
-	mi := &file_core_config_proto_msgTypes[0]
+	mi := &file_core_configpb_config_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -70,7 +68,7 @@ func (x *Config) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Config.ProtoReflect.Descriptor instead.
 func (*Config) Descriptor() ([]byte, []int) {
-	return file_core_config_proto_rawDescGZIP(), []int{0}
+	return file_core_configpb_config_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *Config) GetInbound() []*InboundHandlerConfig {
@@ -117,7 +115,7 @@ type InboundHandlerConfig struct {
 
 func (x *InboundHandlerConfig) Reset() {
 	*x = InboundHandlerConfig{}
-	mi := &file_core_config_proto_msgTypes[1]
+	mi := &file_core_configpb_config_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -129,7 +127,7 @@ func (x *InboundHandlerConfig) String() string {
 func (*InboundHandlerConfig) ProtoMessage() {}
 
 func (x *InboundHandlerConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_core_config_proto_msgTypes[1]
+	mi := &file_core_configpb_config_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -142,7 +140,7 @@ func (x *InboundHandlerConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InboundHandlerConfig.ProtoReflect.Descriptor instead.
 func (*InboundHandlerConfig) Descriptor() ([]byte, []int) {
-	return file_core_config_proto_rawDescGZIP(), []int{1}
+	return file_core_configpb_config_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *InboundHandlerConfig) GetTag() string {
@@ -185,7 +183,7 @@ type OutboundHandlerConfig struct {
 
 func (x *OutboundHandlerConfig) Reset() {
 	*x = OutboundHandlerConfig{}
-	mi := &file_core_config_proto_msgTypes[2]
+	mi := &file_core_configpb_config_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -197,7 +195,7 @@ func (x *OutboundHandlerConfig) String() string {
 func (*OutboundHandlerConfig) ProtoMessage() {}
 
 func (x *OutboundHandlerConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_core_config_proto_msgTypes[2]
+	mi := &file_core_configpb_config_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -210,7 +208,7 @@ func (x *OutboundHandlerConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OutboundHandlerConfig.ProtoReflect.Descriptor instead.
 func (*OutboundHandlerConfig) Descriptor() ([]byte, []int) {
-	return file_core_config_proto_rawDescGZIP(), []int{2}
+	return file_core_configpb_config_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *OutboundHandlerConfig) GetTag() string {
@@ -248,11 +246,11 @@ func (x *OutboundHandlerConfig) GetComment() string {
 	return ""
 }
 
-var File_core_config_proto protoreflect.FileDescriptor
+var File_core_configpb_config_proto protoreflect.FileDescriptor
 
-const file_core_config_proto_rawDesc = "" +
+const file_core_configpb_config_proto_rawDesc = "" +
 	"\n" +
-	"\x11core/config.proto\x12\txray.core\x1a!common/serial/typed_message.proto\"\xfb\x01\n" +
+	"\x1acore/configpb/config.proto\x12\txray.core\x1a!common/serial/typed_message.proto\"\xfb\x01\n" +
 	"\x06Config\x129\n" +
 	"\ainbound\x18\x01 \x03(\v2\x1f.xray.core.InboundHandlerConfigR\ainbound\x12<\n" +
 	"\boutbound\x18\x02 \x03(\v2 .xray.core.OutboundHandlerConfigR\boutbound\x122\n" +
@@ -267,29 +265,29 @@ const file_core_config_proto_rawDesc = "" +
 	"\x0fsender_settings\x18\x02 \x01(\v2 .xray.common.serial.TypedMessageR\x0esenderSettings\x12G\n" +
 	"\x0eproxy_settings\x18\x03 \x01(\v2 .xray.common.serial.TypedMessageR\rproxySettings\x12\x16\n" +
 	"\x06expire\x18\x04 \x01(\x03R\x06expire\x12\x18\n" +
-	"\acomment\x18\x05 \x01(\tR\acommentB=\n" +
-	"\rcom.xray.coreP\x01Z\x1egithub.com/xtls/xray-core/core\xaa\x02\tXray.Coreb\x06proto3"
+	"\acomment\x18\x05 \x01(\tR\acommentBF\n" +
+	"\rcom.xray.coreP\x01Z'github.com/xtls/xray-core/core/configpb\xaa\x02\tXray.Coreb\x06proto3"
 
 var (
-	file_core_config_proto_rawDescOnce sync.Once
-	file_core_config_proto_rawDescData []byte
+	file_core_configpb_config_proto_rawDescOnce sync.Once
+	file_core_configpb_config_proto_rawDescData []byte
 )
 
-func file_core_config_proto_rawDescGZIP() []byte {
-	file_core_config_proto_rawDescOnce.Do(func() {
-		file_core_config_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_core_config_proto_rawDesc), len(file_core_config_proto_rawDesc)))
+func file_core_configpb_config_proto_rawDescGZIP() []byte {
+	file_core_configpb_config_proto_rawDescOnce.Do(func() {
+		file_core_configpb_config_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_core_configpb_config_proto_rawDesc), len(file_core_configpb_config_proto_rawDesc)))
 	})
-	return file_core_config_proto_rawDescData
+	return file_core_configpb_config_proto_rawDescData
 }
 
-var file_core_config_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
-var file_core_config_proto_goTypes = []any{
+var file_core_configpb_config_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_core_configpb_config_proto_goTypes = []any{
 	(*Config)(nil),                // 0: xray.core.Config
 	(*InboundHandlerConfig)(nil),  // 1: xray.core.InboundHandlerConfig
 	(*OutboundHandlerConfig)(nil), // 2: xray.core.OutboundHandlerConfig
 	(*serial.TypedMessage)(nil),   // 3: xray.common.serial.TypedMessage
 }
-var file_core_config_proto_depIdxs = []int32{
+var file_core_configpb_config_proto_depIdxs = []int32{
 	1, // 0: xray.core.Config.inbound:type_name -> xray.core.InboundHandlerConfig
 	2, // 1: xray.core.Config.outbound:type_name -> xray.core.OutboundHandlerConfig
 	3, // 2: xray.core.Config.app:type_name -> xray.common.serial.TypedMessage
@@ -305,26 +303,26 @@ var file_core_config_proto_depIdxs = []int32{
 	0, // [0:8] is the sub-list for field type_name
 }
 
-func init() { file_core_config_proto_init() }
-func file_core_config_proto_init() {
-	if File_core_config_proto != nil {
+func init() { file_core_configpb_config_proto_init() }
+func file_core_configpb_config_proto_init() {
+	if File_core_configpb_config_proto != nil {
 		return
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
-			RawDescriptor: unsafe.Slice(unsafe.StringData(file_core_config_proto_rawDesc), len(file_core_config_proto_rawDesc)),
+			RawDescriptor: unsafe.Slice(unsafe.StringData(file_core_configpb_config_proto_rawDesc), len(file_core_configpb_config_proto_rawDesc)),
 			NumEnums:      0,
 			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
-		GoTypes:           file_core_config_proto_goTypes,
-		DependencyIndexes: file_core_config_proto_depIdxs,
-		MessageInfos:      file_core_config_proto_msgTypes,
+		GoTypes:           file_core_configpb_config_proto_goTypes,
+		DependencyIndexes: file_core_configpb_config_proto_depIdxs,
+		MessageInfos:      file_core_configpb_config_proto_msgTypes,
 	}.Build()
-	File_core_config_proto = out.File
-	file_core_config_proto_goTypes = nil
-	file_core_config_proto_depIdxs = nil
+	File_core_configpb_config_proto = out.File
+	file_core_configpb_config_proto_goTypes = nil
+	file_core_configpb_config_proto_depIdxs = nil
 }

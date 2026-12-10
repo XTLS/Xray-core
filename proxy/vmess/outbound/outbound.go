@@ -20,7 +20,7 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/common/xudp"
-	core "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vmess"
 	"github.com/xtls/xray-core/proxy/vmess/encoding"
@@ -32,7 +32,7 @@ import (
 // Handler is an outbound connection handler for VMess protocol.
 type Handler struct {
 	server        *protocol.ServerSpec
-	policyManager policy.Manager
+	policyManager *policy.Instance
 	multiplex     *multiplex.Client
 	stopMultiplex context.CancelFunc
 }
@@ -51,10 +51,10 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := core.MustFromContext(ctx)
+	deps := proxy.DependenciesFromContext(ctx)
 	handler := &Handler{
 		server:        server,
-		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
+		policyManager: deps.Policy,
 	}
 	if muxConfig != nil {
 		dialer, ok := session.FullHandlerFromContext(ctx).(internet.Dialer)

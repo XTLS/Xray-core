@@ -10,8 +10,6 @@ import (
 	"slices"
 	"sync"
 
-	"golang.zx2c4.com/wireguard/tun"
-
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -21,7 +19,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/proxy"
 	xtun "github.com/xtls/xray-core/proxy/tun"
 	"github.com/xtls/xray-core/proxy/wireguard"
 	"github.com/xtls/xray-core/transport"
@@ -30,6 +28,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet/masque/connectip"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
+	"golang.zx2c4.com/wireguard/tun"
 )
 
 const (
@@ -121,7 +120,7 @@ func (t *serverTunnel) close() {
 }
 
 func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
-	v := core.MustFromContext(ctx)
+	deps := proxy.DependenciesFromContext(ctx)
 
 	streamSettings := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig)
 	if _, ok := streamSettings.ProtocolSettings.(*masque.Config); !ok {
@@ -169,8 +168,8 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	}
 	s := &Server{
 		validator:  users,
-		dispatcher: v.GetFeature(routing.DispatcherType()).(routing.Dispatcher),
-		ctx:        core.ToBackgroundDetachedContext(ctx),
+		dispatcher: deps.Dispatcher,
+		ctx:        session.DetachedContext(ctx),
 		mtu:        mtu,
 		pools:      pools,
 		local:      local,

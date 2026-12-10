@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package xray.core;
 option csharp_namespace = "Xray.Core";
-option go_package = "github.com/xtls/xray-core/core";
+option go_package = "github.com/xtls/xray-core/core/configpb";
 option java_package = "com.xray.core";
 option java_multiple_files = true;
 
@@ -20,9 +20,7 @@ message Config {
 
   reserved 3;
 
-  // App is for configurations of all features in Xray. A feature must
-  // implement the Feature interface, and its config type must be registered
-  // through common.RegisterConfig.
+  // App contains the configurations for Xray application components.
   repeated xray.common.serial.TypedMessage app = 4;
 
   // Configuration for extensions. The config may not work if corresponding

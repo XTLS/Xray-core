@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
@@ -249,9 +248,8 @@ func (d *dummyDispatcher) DispatchLink(ctx context.Context, dest net.Destination
 	return nil
 }
 
-func (d *dummyDispatcher) Start() error      { return nil }
-func (d *dummyDispatcher) Close() error      { return nil }
-func (d *dummyDispatcher) Type() interface{} { return routing.DispatcherType() }
+func (d *dummyDispatcher) Start() error { return nil }
+func (d *dummyDispatcher) Close() error { return nil }
 
 type dummyStatConn struct {
 	gonet.Conn

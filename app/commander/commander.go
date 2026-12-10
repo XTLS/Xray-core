@@ -10,7 +10,6 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/signal/done"
-	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/transport/internet"
 	"google.golang.org/grpc"
 )
@@ -20,21 +19,20 @@ type Commander struct {
 	sync.Mutex
 	server   *grpc.Server
 	services []Service
-	ohm      outbound.Manager
+	ohm      outbound.HandlerRegistry
 	tag      string
 	listen   string
 }
 
 // NewCommander creates a new Commander based on the given config.
-func NewCommander(ctx context.Context, config *Config) (*Commander, error) {
+func NewCommander(ctx context.Context, config *Config, deps Dependencies) (*Commander, error) {
 	c := &Commander{
 		tag:    config.Tag,
+		ohm:    deps.Outbound,
 		listen: config.Listen,
 	}
 
-	common.Must(core.RequireFeatures(ctx, func(om outbound.Manager) {
-		c.ohm = om
-	}))
+	ctx = context.WithValue(ctx, dependenciesKey{}, deps)
 
 	for _, rawConfig := range config.Service {
 		config, err := rawConfig.GetInstance()
@@ -55,22 +53,18 @@ func NewCommander(ctx context.Context, config *Config) (*Commander, error) {
 	return c, nil
 }
 
-// Type implements common.HasType.
-func (c *Commander) Type() interface{} {
-	return (*Commander)(nil)
-}
-
 // Start implements common.Runnable.
 func (c *Commander) Start() error {
 	c.Lock()
-	c.server = grpc.NewServer()
+	server := grpc.NewServer()
+	c.server = server
 	for _, service := range c.services {
-		service.Register(c.server)
+		service.Register(server)
 	}
 	c.Unlock()
 
 	listen := func(listener net.Listener) {
-		if err := c.server.Serve(listener); err != nil {
+		if err := server.Serve(listener); err != nil {
 			errors.LogErrorInner(context.Background(), err, "failed to start grpc server")
 		}
 	}
@@ -126,10 +120,4 @@ func (c *Commander) Close() error {
 	}
 
 	return nil
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, cfg interface{}) (interface{}, error) {
-		return NewCommander(ctx, cfg.(*Config))
-	}))
 }

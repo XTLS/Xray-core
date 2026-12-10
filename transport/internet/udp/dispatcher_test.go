@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
@@ -34,10 +33,6 @@ func (d *TestDispatcher) Start() error {
 
 func (d *TestDispatcher) Close() error {
 	return nil
-}
-
-func (*TestDispatcher) Type() interface{} {
-	return routing.DispatcherType()
 }
 
 func TestSameDestinationDispatching(t *testing.T) {

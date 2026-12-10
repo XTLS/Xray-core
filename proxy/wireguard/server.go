@@ -21,7 +21,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
-	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/proxy"
 	xtun "github.com/xtls/xray-core/proxy/tun"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
@@ -34,7 +34,7 @@ import (
 type Server struct {
 	conf          *DeviceConfig
 	ctx           context.Context
-	policyManager policy.Manager
+	policyManager *policy.Instance
 	dispatcher    routing.Dispatcher
 
 	tag             string
@@ -53,9 +53,9 @@ type Server struct {
 }
 
 func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
-	v := core.MustFromContext(ctx)
-	p := v.GetFeature(policy.ManagerType()).(policy.Manager)
-	d := v.GetFeature(routing.DispatcherType()).(routing.Dispatcher)
+	deps := proxy.DependenciesFromContext(ctx)
+	p := deps.Policy
+	d := deps.Dispatcher
 
 	inbound := session.InboundFromContext(ctx)
 	content := session.ContentFromContext(ctx)
@@ -64,7 +64,7 @@ func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
 	var uplinkCounter stats.Counter
 	var downlinkCounter stats.Counter
 	if len(tag) > 0 && p.ForSystem().Stats.InboundUplink {
-		statsManager := v.GetFeature(stats.ManagerType()).(stats.Manager)
+		statsManager := deps.Stats
 		name := "inbound>>>" + tag + ">>>traffic>>>uplink"
 		c, _ := statsManager.GetOrRegisterCounter(name)
 		if c != nil {
@@ -72,7 +72,7 @@ func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
 		}
 	}
 	if len(tag) > 0 && p.ForSystem().Stats.InboundDownlink {
-		statsManager := v.GetFeature(stats.ManagerType()).(stats.Manager)
+		statsManager := deps.Stats
 		name := "inbound>>>" + tag + ">>>traffic>>>downlink"
 		c, _ := statsManager.GetOrRegisterCounter(name)
 		if c != nil {
@@ -112,7 +112,7 @@ func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
 
 	s := &Server{
 		conf:          conf,
-		ctx:           core.ToBackgroundDetachedContext(ctx),
+		ctx:           session.DetachedContext(ctx),
 		policyManager: p,
 		dispatcher:    d,
 

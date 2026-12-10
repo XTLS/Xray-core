@@ -51,7 +51,7 @@ func (s *ServerUDPSession) EnsureLink(
 	conn stat.Connection,
 	dest net.Destination,
 	dispatcher routing.Dispatcher,
-	policyManager policy.Manager,
+	policyManager *policy.Instance,
 	responseEncoder func(dest net.Destination, payload []byte) ([]byte, error),
 ) (*transport.Link, error) {
 	s.Lock()

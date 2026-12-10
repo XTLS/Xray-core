@@ -4,16 +4,13 @@ import (
 	"context"
 	"testing"
 
-	"github.com/xtls/xray-core/app/stats"
 	. "github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 )
 
 func TestStatsCounter(t *testing.T) {
-	raw, err := common.CreateObject(context.Background(), &Config{})
+	m, err := NewManager(context.Background(), &Config{})
 	common.Must(err)
-
-	m := raw.(stats.Manager)
 	c, err := m.RegisterCounter("test.counter")
 	common.Must(err)
 

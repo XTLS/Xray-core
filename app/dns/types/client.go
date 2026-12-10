@@ -1,7 +1,6 @@
 package dns
 
 import (
-	"github.com/xtls/xray-core/app"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
@@ -14,21 +13,12 @@ type IPOption struct {
 	FakeEnable bool
 }
 
-// Client is a Xray feature for querying DNS information.
+// Client queries DNS information.
 //
 // xray:api:stable
 type Client interface {
-	app.Feature
-
 	// LookupIP returns IP address for the given domain. IPs may contain IPv4 and/or IPv6 addresses.
 	LookupIP(domain string, option IPOption) ([]net.IP, uint32, error)
-}
-
-// ClientType returns the type of Client interface. Can be used for implementing common.HasType.
-//
-// xray:api:beta
-func ClientType() interface{} {
-	return (*Client)(nil)
 }
 
 // ErrEmptyResponse indicates that DNS query succeeded but no answer was returned.

@@ -5,7 +5,6 @@ import (
 
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/dns/localdns"
-	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
@@ -21,18 +20,15 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func TestXrayDependency(t *testing.T) {
-	instance := new(Instance)
-
-	wait := make(chan bool, 1)
-	instance.RequireFeatures(func(d dns.Client) {
-		if d == nil {
-			t.Error("expected dns client fulfilled, but actually nil")
-		}
-		wait <- true
-	}, false)
-	instance.AddFeature(localdns.New())
-	<-wait
+func TestXrayDefaultDNS(t *testing.T) {
+	instance, err := New(&Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = instance.Close() })
+	if _, ok := instance.DNS().(*localdns.Client); !ok {
+		t.Fatalf("default DNS client = %T", instance.DNS())
+	}
 }
 
 func TestXrayClose(t *testing.T) {

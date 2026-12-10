@@ -1,12 +1,10 @@
 package dns
 
 import (
-	"github.com/xtls/xray-core/app"
 	"github.com/xtls/xray-core/common/net"
 )
 
 type FakeDNSEngine interface {
-	app.Feature
 	GetFakeIPForDomain(domain string) []net.Address
 	GetDomainFromFakeDNS(ip net.Address) string
 }

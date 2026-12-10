@@ -8,13 +8,12 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/transport/internet/tagged"
 )
 
 func DialTaggedOutbound(ctx context.Context, dispatcher routing.Dispatcher, dest net.Destination, tag string) (net.Conn, error) {
-	if core.FromContext(ctx) == nil {
-		return nil, errors.New("Instance context variable is not in context, dial denied. ")
+	if dispatcher == nil {
+		return nil, errors.New("dispatcher is required for tagged dialing")
 	}
 	content := new(session.Content)
 	content.SkipDNSResolve = tag != ""

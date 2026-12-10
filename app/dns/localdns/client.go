@@ -18,11 +18,6 @@ type Client struct {
 	r *net.Resolver
 }
 
-// Type implements common.HasType.
-func (*Client) Type() interface{} {
-	return dns.ClientType()
-}
-
 // Start implements common.Runnable.
 func (*Client) Start() error { return nil }
 

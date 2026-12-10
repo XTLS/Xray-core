@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xtls/xray-core/app"
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -22,14 +21,14 @@ import (
 )
 
 type PublicEndpoint struct {
-	observer app.Feature
+	observer observatory.Observatory
 	tag      string
 	closed   bool
 	access   sync.Mutex
 	workers  []*PublicWorker
 }
 
-func NewPublicEndpoint(tag string, observer app.Feature) *PublicEndpoint {
+func NewPublicEndpoint(tag string, observer observatory.Observatory) *PublicEndpoint {
 	return &PublicEndpoint{tag: tag, observer: observer}
 }
 

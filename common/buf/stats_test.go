@@ -1,11 +1,10 @@
-package dispatcher_test
+package buf_test
 
 import (
 	"testing"
 
-	. "github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/common/buf"
+	. "github.com/xtls/xray-core/common/buf"
 )
 
 type TestCounter int64
@@ -29,13 +28,13 @@ func TestStatsWriter(t *testing.T) {
 	var c TestCounter
 	writer := &SizeStatWriter{
 		Counter: &c,
-		Writer:  buf.Discard,
+		Writer:  Discard,
 	}
 
-	mb := buf.MergeBytes(nil, []byte("abcd"))
+	mb := MergeBytes(nil, []byte("abcd"))
 	common.Must(writer.WriteMultiBuffer(mb))
 
-	mb = buf.MergeBytes(nil, []byte("efg"))
+	mb = MergeBytes(nil, []byte("efg"))
 	common.Must(writer.WriteMultiBuffer(mb))
 
 	if c.Value() != 7 {
