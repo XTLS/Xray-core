@@ -30,19 +30,8 @@ type Dialer interface {
 	SetOutboundGateway(ctx context.Context, ob *session.Outbound)
 }
 
-// dialFunc is an interface to dial network connection to a specific destination.
-type dialFunc func(ctx context.Context, dest net.Destination, streamSettings *MemoryStreamConfig) (stat.Connection, error)
-
-var transportDialerCache = make(map[string]dialFunc)
-
-// RegisterTransportDialer registers a Dialer with given name.
-func RegisterTransportDialer(protocol string, dialer dialFunc) error {
-	if _, found := transportDialerCache[protocol]; found {
-		return errors.New(protocol, " dialer already registered")
-	}
-	transportDialerCache[protocol] = dialer
-	return nil
-}
+// DialFunc dials a network connection to a specific destination.
+type DialFunc func(ctx context.Context, dest net.Destination, streamSettings *MemoryStreamConfig) (stat.Connection, error)
 
 // Dial dials a internet connection towards the given destination.
 func Dial(ctx context.Context, dest net.Destination, streamSettings *MemoryStreamConfig) (stat.Connection, error) {
@@ -56,7 +45,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *MemoryStrea
 		}
 
 		protocol := streamSettings.ProtocolName
-		dialer := transportDialerCache[protocol]
+		dialer := Transports[protocol].Dial
 		if dialer == nil {
 			return nil, errors.New(protocol, " dialer not registered")
 		}
@@ -64,7 +53,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *MemoryStrea
 	}
 
 	if dest.Network == net.Network_UDP {
-		udpDialer := transportDialerCache["udp"]
+		udpDialer := Transports["udp"].Dial
 		if udpDialer == nil {
 			return nil, errors.New("UDP dialer not registered")
 		}

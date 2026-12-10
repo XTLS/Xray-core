@@ -7,7 +7,6 @@ import (
 	"time"
 
 	goreality "github.com/xtls/reality"
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
@@ -123,8 +122,4 @@ func (v *Listener) Addr() net.Addr {
 // Close implements internet.Listener.Close.
 func (v *Listener) Close() error {
 	return v.listener.Close()
-}
-
-func init() {
-	common.Must(internet.RegisterTransportListener(protocolName, ListenTCP))
 }
