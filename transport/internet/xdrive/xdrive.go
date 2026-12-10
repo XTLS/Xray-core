@@ -116,7 +116,8 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		return nil, err
 	}
 
-	if streamSettings.Destination == nil && dest.Address != nil {
+	// Template requests use the host from each URL unless a front is configured.
+	if config.Service != "template" && streamSettings.Destination == nil && dest.Address != nil {
 		streamSettings = new(*streamSettings)
 		streamSettings.Destination = new(net.TCPDestination(dest.Address, dest.Port))
 	}
