@@ -223,6 +223,7 @@ func (c *client) dial(ctx context.Context) error {
 	c.tr = tr
 	c.conn = conn
 	c.udpSM = &udpSessionManager{
+		ctx:  conn.Context(),
 		conn: conn,
 		m:    make(map[uint32]*InterConn),
 		next: 1,

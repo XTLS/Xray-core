@@ -23,6 +23,7 @@ type ConnectionID struct {
 // Listener defines a server listening for connections
 type Listener struct {
 	sync.Mutex
+	ctx       context.Context
 	sessions  map[ConnectionID]*Connection
 	hub       *udp.Hub
 	tlsConfig *gotls.Config
@@ -32,9 +33,13 @@ type Listener struct {
 }
 
 func NewListener(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (*Listener, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	kcpSettings := streamSettings.ProtocolSettings.(*Config)
 
 	l := &Listener{
+		ctx:      ctx,
 		reader:   &KCPPacketReader{},
 		sessions: make(map[ConnectionID]*Connection),
 		config:   kcpSettings,
@@ -71,7 +76,7 @@ func (l *Listener) OnReceive(payload *buf.Buffer, src net.Destination) {
 	payload.Release()
 
 	if len(segments) == 0 {
-		errors.LogInfo(context.Background(), "discarding invalid payload from ", src)
+		errors.LogInfo(l.ctx, "discarding invalid payload from ", src)
 		return
 	}
 
@@ -114,7 +119,7 @@ func (l *Listener) OnReceive(payload *buf.Buffer, src net.Destination) {
 			netConn = tls.Server(conn, l.tlsConfig)
 		}
 
-		l.addConn(netConn)
+		l.addConn(l.ctx, netConn)
 		l.sessions[id] = conn
 	}
 	conn.Input(segments)

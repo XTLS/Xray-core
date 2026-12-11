@@ -307,7 +307,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 	var newCtx context.Context
 	var newCancel context.CancelFunc
 	if !native && session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
+		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
 	}
 
 	sessionPolicy := h.policyManager.ForLevel(request.User.Level)

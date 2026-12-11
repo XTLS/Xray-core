@@ -209,7 +209,7 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, d internet.Dialer
 	}
 
 	if session.TimeoutOnlyFromContext(ctx) {
-		ctx = context.Background()
+		ctx = context.WithoutCancel(ctx)
 	}
 
 	ctx, cancel := context.WithCancel(ctx)

@@ -19,9 +19,7 @@ import (
 	"github.com/xtls/xray-core/common/signal/done"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/proxy"
-	hysteria_proxy "github.com/xtls/xray-core/proxy/hysteria"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/hysteria"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tcp"
 	"github.com/xtls/xray-core/transport/internet/udp"
@@ -59,8 +57,23 @@ func getTProxyType(s *internet.MemoryStreamConfig) internet.SocketConfig_TProxyM
 	return s.SocketSettings.Tproxy
 }
 
-func (w *tcpWorker) callback(conn stat.Connection) {
-	ctx, cancel := context.WithCancel(w.ctx)
+func (w *tcpWorker) callback(connCtx context.Context, conn stat.Connection) {
+	if connCtx == nil {
+		connCtx = w.ctx
+		if connCtx == nil {
+			connCtx = context.Background()
+		}
+	}
+	ctx, cancel := context.WithCancel(connCtx)
+	closeConn := conn.Close
+	stop := context.AfterFunc(ctx, func() { _ = closeConn() })
+	defer func() {
+		stopped := stop()
+		cancel()
+		if stopped {
+			_ = closeConn()
+		}
+	}()
 	sid := session.NewID()
 	ctx = c.ContextWithID(ctx, sid)
 
@@ -92,8 +105,6 @@ func (w *tcpWorker) callback(conn stat.Connection) {
 				}
 			}
 			if isLoopBack {
-				cancel()
-				conn.Close()
 				errors.LogError(ctx, errors.New("loopback connection detected"))
 				return
 			}
@@ -124,8 +135,6 @@ func (w *tcpWorker) callback(conn stat.Connection) {
 	if err := w.proxy.Process(ctx, net.Network_TCP, conn, w.dispatcher); err != nil {
 		errors.LogInfoInner(ctx, err, "connection ends")
 	}
-	cancel()
-	conn.Close()
 }
 
 func (w *tcpWorker) Proxy() proxy.Inbound {
@@ -133,24 +142,28 @@ func (w *tcpWorker) Proxy() proxy.Inbound {
 }
 
 func (w *tcpWorker) Start() error {
-	if w.ctx == nil {
-		w.ctx = context.Background()
+	parent := w.ctx
+	if parent == nil {
+		parent = context.Background()
 	}
-	w.ctx, w.cancel = context.WithCancel(w.ctx)
+	listenerCtx, cancel := context.WithCancel(parent)
+	ctx := listenerCtx
 
-	ctx := context.Background()
-
-	if v, ok := w.proxy.(*hysteria_proxy.Server); ok {
-		ctx = hysteria.ContextWithValidator(ctx, v.HysteriaInboundValidator())
+	if provider, ok := w.proxy.(interface {
+		ListenerContext(context.Context) context.Context
+	}); ok {
+		ctx = provider.ListenerContext(ctx)
 	}
 
-	hub, err := internet.ListenTCP(ctx, w.address, w.port, w.stream, func(conn stat.Connection) {
-		go w.callback(conn)
+	hub, err := internet.ListenTCP(ctx, w.address, w.port, w.stream, func(connCtx context.Context, conn stat.Connection) {
+		go w.callback(connCtx, conn)
 	})
 	if err != nil {
+		cancel()
 		return errors.New("failed to listen TCP on ", w.port).Base(err)
 	}
 	w.hub = hub
+	w.cancel = cancel
 	return nil
 }
 
@@ -495,8 +508,25 @@ type dsWorker struct {
 	cancel context.CancelFunc
 }
 
-func (w *dsWorker) callback(conn stat.Connection) {
-	ctx, cancel := context.WithCancel(w.ctx)
+func (w *dsWorker) callback(connCtx context.Context, conn stat.Connection) {
+	if connCtx == nil {
+		connCtx = w.ctx
+		if connCtx == nil {
+			connCtx = context.Background()
+		}
+	}
+	ctx, cancel := context.WithCancel(connCtx)
+	closeConn := conn.Close
+	stop := context.AfterFunc(ctx, func() { _ = closeConn() })
+	defer func() {
+		stopped := stop()
+		cancel()
+		if stopped {
+			if err := closeConn(); err != nil {
+				errors.LogInfoInner(ctx, err, "failed to close connection")
+			}
+		}
+	}()
 	sid := session.NewID()
 	ctx = c.ContextWithID(ctx, sid)
 
@@ -522,10 +552,6 @@ func (w *dsWorker) callback(conn stat.Connection) {
 	if err := w.proxy.Process(ctx, net.Network_UNIX, conn, w.dispatcher); err != nil {
 		errors.LogInfoInner(ctx, err, "connection ends")
 	}
-	cancel()
-	if err := conn.Close(); err != nil {
-		errors.LogInfoInner(ctx, err, "failed to close connection")
-	}
 }
 
 func (w *dsWorker) Proxy() proxy.Inbound {
@@ -537,19 +563,20 @@ func (w *dsWorker) Port() net.Port {
 }
 
 func (w *dsWorker) Start() error {
-	if w.ctx == nil {
-		w.ctx = context.Background()
+	parent := w.ctx
+	if parent == nil {
+		parent = context.Background()
 	}
-	w.ctx, w.cancel = context.WithCancel(w.ctx)
-
-	ctx := context.Background()
-	hub, err := internet.ListenUnix(ctx, w.address, w.stream, func(conn stat.Connection) {
-		go w.callback(conn)
+	listenerCtx, cancel := context.WithCancel(parent)
+	hub, err := internet.ListenUnix(listenerCtx, w.address, w.stream, func(connCtx context.Context, conn stat.Connection) {
+		go w.callback(connCtx, conn)
 	})
 	if err != nil {
+		cancel()
 		return errors.New("failed to listen Unix Domain Socket on ", w.address).Base(err)
 	}
 	w.hub = hub
+	w.cancel = cancel
 	return nil
 }
 
