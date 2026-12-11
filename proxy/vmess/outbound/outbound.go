@@ -46,7 +46,6 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		return nil, errors.New("failed to get server spec").Base(err)
 	}
 
-	muxConfig, err := multiplex.NormalizeConfig(config.Multiplex)
 	if err != nil {
 		return nil, err
 	}
@@ -55,14 +54,14 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		server:        server,
 		policyManager: deps.Policy,
 	}
-	if muxConfig != nil {
+	if config.Multiplex != nil {
 		dialer, ok := session.FullHandlerFromContext(ctx).(internet.Dialer)
 		if !ok {
 			return nil, errors.New("VMess multiplex requires an outbound dialer")
 		}
 		poolCtx, stop := context.WithCancel(context.Background())
 		handler.stopMultiplex = stop
-		handler.multiplex = multiplex.NewClient(poolCtx, muxConfig, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
+		handler.multiplex = multiplex.NewClient(poolCtx, config.Multiplex, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
 			return handler.process(ctx, nil, dialer, protocol.RequestCommandMux)
 		})
 	}

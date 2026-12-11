@@ -16,22 +16,6 @@ import (
 	"github.com/xtls/xray-core/proxy/vless"
 )
 
-// NormalizeConfig validates the pool settings and returns nil when both pools are off.
-func NormalizeConfig(config *vless.Multiplex) (*vless.Multiplex, error) {
-	if config.GetConcurrency() < 0 || config.GetXudpConcurrency() < 0 {
-		return nil, errors.New(`multiplex "concurrency" and "xudpConcurrency" must be non-negative`)
-	}
-	switch config.GetXudpProxyUDP443() {
-	case "", "reject", "allow", "skip":
-	default:
-		return nil, errors.New(`unknown "xudpProxyUDP443": `, config.GetXudpProxyUDP443())
-	}
-	if config.GetConcurrency() == 0 && config.GetXudpConcurrency() == 0 {
-		return nil, nil
-	}
-	return config, nil
-}
-
 // Client owns the logical stream pools.
 type Client struct {
 	config *vless.Multiplex
@@ -41,19 +25,18 @@ type Client struct {
 
 func NewClient(ctx context.Context, config *vless.Multiplex, network string, open func(context.Context) (context.Context, *buf.Link, error)) *Client {
 	c := &Client{config: config}
-	maxReuseTimes := uint32(1024)
-	if network == "xdrive" {
-		maxReuseTimes = 0 // unlimited
-		config.Concurrency = max(config.Concurrency, 128)
-		if config.XudpConcurrency > 0 {
-			config.XudpConcurrency = max(config.XudpConcurrency, 128)
+	pool := func(maxInnerConns, maxReuseTimes int32) *Pool {
+		if network == "xdrive" {
+			maxInnerConns = max(maxInnerConns, 128)
+			maxReuseTimes = 65535
 		}
+		return NewPool(ctx, ClientStrategy{MaxInnerConns: uint32(maxInnerConns), MaxReuseTimes: uint32(maxReuseTimes)}, open)
 	}
-	if config.Concurrency > 0 {
-		c.tcp = NewPool(ctx, ClientStrategy{MaxConcurrency: uint32(config.Concurrency), MaxConnection: maxReuseTimes}, open)
+	if config.MaxInnerConns > 0 || network == "xdrive" {
+		c.tcp = pool(config.MaxInnerConns, config.MaxReuseTimes)
 	}
-	if config.XudpConcurrency > 0 {
-		c.udp = NewPool(ctx, ClientStrategy{MaxConcurrency: uint32(config.XudpConcurrency), MaxConnection: maxReuseTimes}, open)
+	if config.XudpMaxInnerConns > 0 {
+		c.udp = pool(config.XudpMaxInnerConns, config.XudpMaxReuseTimes)
 	}
 	return c
 }
@@ -213,8 +196,8 @@ func (p *Pool) Admit(ctx context.Context, s *Session) error {
 }
 
 type ClientStrategy struct {
-	MaxConcurrency uint32
-	MaxConnection  uint32
+	MaxInnerConns uint32
+	MaxReuseTimes uint32
 }
 
 type ClientWorker struct {
@@ -260,8 +243,8 @@ func (m *ClientWorker) TryAdmit(ctx context.Context, s *Session) bool {
 	m.Lock()
 	defer m.Unlock()
 	if ctx.Err() != nil || m.Closed() || m.count == 65535 ||
-		(m.strategy.MaxConcurrency > 0 && m.active >= int(m.strategy.MaxConcurrency)) ||
-		(m.strategy.MaxConnection > 0 && uint32(m.count) >= m.strategy.MaxConnection) {
+		(m.strategy.MaxInnerConns > 0 && m.active >= int(m.strategy.MaxInnerConns)) ||
+		(m.strategy.MaxReuseTimes > 0 && uint32(m.count) >= m.strategy.MaxReuseTimes) {
 		return false
 	}
 	s.parent, s.ID, s.phase, s.done = m.carrier, m.count+1, outputOpen, make(chan struct{})
