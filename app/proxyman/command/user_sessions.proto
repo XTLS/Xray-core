@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package xray.app.proxyman.command;
+option go_package = "github.com/xtls/xray-core/app/proxyman/command";
+
+// Experimental: VLESS and Hysteria2 authenticated streams only.
+// Blocks are core-local and volatile; the control plane owns persistence.
+message BlockUserSessionsRequest {
+  string email = 1;
+  int64 until_unix_ms = 2;
+}
+
+message BlockUserSessionsResponse {
+  uint32 revoked_sessions = 1;
+}
+
+message UnblockUserSessionsRequest {
+  string email = 1;
+}
+
+message UnblockUserSessionsResponse {}
+
+service UserSessionService {
+  rpc BlockUserSessions(BlockUserSessionsRequest) returns (BlockUserSessionsResponse);
+  rpc UnblockUserSessions(UnblockUserSessionsRequest) returns (UnblockUserSessionsResponse);
+}

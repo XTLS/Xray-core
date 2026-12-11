@@ -12,4 +12,10 @@ message SessionConfig {
 
 message Config {
   SessionConfig settings = 1;
+  repeated UserSessionBlock user_session_blocks = 2;
+}
+
+message UserSessionBlock {
+  string email = 1;
+  int64 until_unix_ms = 2;
 }

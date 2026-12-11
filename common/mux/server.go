@@ -13,6 +13,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal/done"
+	"github.com/xtls/xray-core/common/usersession"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/transport"
@@ -21,6 +22,13 @@ import (
 
 type Server struct {
 	dispatcher routing.Dispatcher
+}
+
+func (s *Server) UserSessions() *usersession.UserSessions {
+	if controller, ok := s.dispatcher.(routing.UserSessionController); ok {
+		return controller.UserSessions()
+	}
+	return nil
 }
 
 // NewServer creates a new mux.Server.

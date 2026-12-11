@@ -219,6 +219,7 @@ func (s *service) Register(server *grpc.Server) {
 		hs.ohm = om
 	}, false))
 	RegisterHandlerServiceServer(server, hs)
+	RegisterUserSessionServiceServer(server, &userSessionServer{handler: hs})
 
 	// For compatibility purposes
 	vCoreDesc := HandlerService_ServiceDesc

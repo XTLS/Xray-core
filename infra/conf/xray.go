@@ -454,7 +454,13 @@ func (c EnvConfig) Override(o EnvConfig) {
 	}
 }
 
+type UserSessionBlockConfig struct {
+	Email       string `json:"email"`
+	UntilUnixMs int64  `json:"untilUnixMs"`
+}
+
 type Config struct {
+	UserSessionBlocks []UserSessionBlockConfig `json:"userSessionBlocks"`
 	// Deprecated: Global transport config is no longer used
 	// left for returning error
 	Transport map[string]json.RawMessage `json:"transport"`
@@ -501,6 +507,9 @@ func (c *Config) findOutboundTag(tag string) int {
 
 // Override method accepts another Config overrides the current attribute
 func (c *Config) Override(o *Config, fn string) {
+	if o.UserSessionBlocks != nil {
+		c.UserSessionBlocks = o.UserSessionBlocks
+	}
 	// only process the non-deprecated members
 
 	if o.LogConfig != nil {
@@ -606,9 +615,17 @@ func (c *Config) Build() (*core.Config, error) {
 		return nil, errors.New("failed to post-process configuration file").Base(err)
 	}
 
+	sessionConfig := &dispatcher.Config{}
+	for _, block := range c.UserSessionBlocks {
+		if block.Email == "" || block.UntilUnixMs <= 0 {
+			return nil, errors.New("userSessionBlocks requires email and a positive untilUnixMs")
+		}
+		sessionConfig.UserSessionBlocks = append(sessionConfig.UserSessionBlocks,
+			&dispatcher.UserSessionBlock{Email: block.Email, UntilUnixMs: block.UntilUnixMs})
+	}
 	config := &core.Config{
 		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&dispatcher.Config{}),
+			serial.ToTypedMessage(sessionConfig),
 			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
 		},
 	}

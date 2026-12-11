@@ -58,10 +58,11 @@ func (*SessionConfig) Descriptor() ([]byte, []int) {
 }
 
 type Config struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Settings      *SessionConfig         `protobuf:"bytes,1,opt,name=settings,proto3" json:"settings,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Settings          *SessionConfig         `protobuf:"bytes,1,opt,name=settings,proto3" json:"settings,omitempty"`
+	UserSessionBlocks []*UserSessionBlock    `protobuf:"bytes,2,rep,name=user_session_blocks,json=userSessionBlocks,proto3" json:"user_session_blocks,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *Config) Reset() {
@@ -101,14 +102,77 @@ func (x *Config) GetSettings() *SessionConfig {
 	return nil
 }
 
+func (x *Config) GetUserSessionBlocks() []*UserSessionBlock {
+	if x != nil {
+		return x.UserSessionBlocks
+	}
+	return nil
+}
+
+type UserSessionBlock struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Email         string                 `protobuf:"bytes,1,opt,name=email,proto3" json:"email,omitempty"`
+	UntilUnixMs   int64                  `protobuf:"varint,2,opt,name=until_unix_ms,json=untilUnixMs,proto3" json:"until_unix_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UserSessionBlock) Reset() {
+	*x = UserSessionBlock{}
+	mi := &file_app_dispatcher_config_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UserSessionBlock) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UserSessionBlock) ProtoMessage() {}
+
+func (x *UserSessionBlock) ProtoReflect() protoreflect.Message {
+	mi := &file_app_dispatcher_config_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UserSessionBlock.ProtoReflect.Descriptor instead.
+func (*UserSessionBlock) Descriptor() ([]byte, []int) {
+	return file_app_dispatcher_config_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *UserSessionBlock) GetEmail() string {
+	if x != nil {
+		return x.Email
+	}
+	return ""
+}
+
+func (x *UserSessionBlock) GetUntilUnixMs() int64 {
+	if x != nil {
+		return x.UntilUnixMs
+	}
+	return 0
+}
+
 var File_app_dispatcher_config_proto protoreflect.FileDescriptor
 
 const file_app_dispatcher_config_proto_rawDesc = "" +
 	"\n" +
 	"\x1bapp/dispatcher/config.proto\x12\x13xray.app.dispatcher\"\x15\n" +
-	"\rSessionConfigJ\x04\b\x01\x10\x02\"H\n" +
+	"\rSessionConfigJ\x04\b\x01\x10\x02\"\x9f\x01\n" +
 	"\x06Config\x12>\n" +
-	"\bsettings\x18\x01 \x01(\v2\".xray.app.dispatcher.SessionConfigR\bsettingsB[\n" +
+	"\bsettings\x18\x01 \x01(\v2\".xray.app.dispatcher.SessionConfigR\bsettings\x12U\n" +
+	"\x13user_session_blocks\x18\x02 \x03(\v2%.xray.app.dispatcher.UserSessionBlockR\x11userSessionBlocks\"L\n" +
+	"\x10UserSessionBlock\x12\x14\n" +
+	"\x05email\x18\x01 \x01(\tR\x05email\x12\"\n" +
+	"\runtil_unix_ms\x18\x02 \x01(\x03R\vuntilUnixMsB[\n" +
 	"\x17com.xray.app.dispatcherP\x01Z(github.com/xtls/xray-core/app/dispatcher\xaa\x02\x13Xray.App.Dispatcherb\x06proto3"
 
 var (
@@ -123,18 +187,20 @@ func file_app_dispatcher_config_proto_rawDescGZIP() []byte {
 	return file_app_dispatcher_config_proto_rawDescData
 }
 
-var file_app_dispatcher_config_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_app_dispatcher_config_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_app_dispatcher_config_proto_goTypes = []any{
-	(*SessionConfig)(nil), // 0: xray.app.dispatcher.SessionConfig
-	(*Config)(nil),        // 1: xray.app.dispatcher.Config
+	(*SessionConfig)(nil),    // 0: xray.app.dispatcher.SessionConfig
+	(*Config)(nil),           // 1: xray.app.dispatcher.Config
+	(*UserSessionBlock)(nil), // 2: xray.app.dispatcher.UserSessionBlock
 }
 var file_app_dispatcher_config_proto_depIdxs = []int32{
 	0, // 0: xray.app.dispatcher.Config.settings:type_name -> xray.app.dispatcher.SessionConfig
-	1, // [1:1] is the sub-list for method output_type
-	1, // [1:1] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	2, // 1: xray.app.dispatcher.Config.user_session_blocks:type_name -> xray.app.dispatcher.UserSessionBlock
+	2, // [2:2] is the sub-list for method output_type
+	2, // [2:2] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_app_dispatcher_config_proto_init() }
@@ -148,7 +214,7 @@ func file_app_dispatcher_config_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_app_dispatcher_config_proto_rawDesc), len(file_app_dispatcher_config_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -59,6 +59,8 @@ func (s *Server) HysteriaInboundValidator() *account.Validator {
 	return s.validator
 }
 
+func (*Server) SupportsUserSessionControl() {}
+
 func (s *Server) AddUser(ctx context.Context, user *protocol.MemoryUser) error {
 	return s.validator.Add(user)
 }
@@ -97,6 +99,15 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 			inbound.User = user
 			inbound.VlessRoute = user.Account.(*account.MemoryAccount).VR
 		}
+	}
+
+	if controller, ok := dispatcher.(routing.UserSessionController); ok && controller.UserSessions() != nil {
+		trackedCtx, cleanup, err := controller.UserSessions().TrackConnection(ctx, inbound.User.Email, conn)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		ctx = trackedCtx
 	}
 
 	if _, ok := iConn.(*hysteria.InterConn); ok {

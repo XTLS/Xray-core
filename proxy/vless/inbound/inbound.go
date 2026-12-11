@@ -235,6 +235,8 @@ func (h *Handler) Close() error {
 }
 
 // AddUser implements proxy.UserManager.AddUser().
+func (*Handler) SupportsUserSessionControl() {}
+
 func (h *Handler) AddUser(ctx context.Context, u *protocol.MemoryUser) error {
 	return h.validator.Add(u)
 }
@@ -598,6 +600,15 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		})
 	} else if account.Flow == vless.XRV {
 		ctx = session.ContextWithAllowedNetwork(ctx, net.Network_UDP)
+	}
+
+	if controller, ok := dispatch.(routing.UserSessionController); ok && controller.UserSessions() != nil {
+		trackedCtx, cleanup, err := controller.UserSessions().TrackConnection(ctx, request.User.Email, connection)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		ctx = trackedCtx
 	}
 
 	trafficState := proxy.NewTrafficState(userSentID)

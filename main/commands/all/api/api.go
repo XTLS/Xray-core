@@ -25,6 +25,8 @@ var CmdAPI = &base.Command{
 		cmdListOutbounds,
 		cmdAddInboundUsers,
 		cmdRemoveInboundUsers,
+		cmdBlockUserSessions,
+		cmdUnblockUserSessions,
 		cmdInboundUser,
 		cmdInboundUserCount,
 		cmdAddRules,
