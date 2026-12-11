@@ -1,6 +1,6 @@
 //go:build linux
 
-package tcp
+package internet
 
 import (
 	"context"

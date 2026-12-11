@@ -1,6 +1,6 @@
-//go:build darwin
+//go:build freebsd
 
-package udp
+package internet
 
 import (
 	"bytes"
@@ -9,24 +9,23 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet"
 )
 
-// RetrieveOriginalDest from stored laddr, caddr
-func RetrieveOriginalDest(oob []byte) net.Destination {
+// retrieveOriginalDest from stored laddr, caddr
+func retrieveOriginalDest(oob []byte) net.Destination {
 	dec := gob.NewDecoder(bytes.NewBuffer(oob))
 	var la, ra net.UDPAddr
 	dec.Decode(&la)
 	dec.Decode(&ra)
-	ip, port, err := internet.OriginalDst(&la, &ra)
+	ip, port, err := OriginalDst(&la, &ra)
 	if err != nil {
 		return net.Destination{}
 	}
 	return net.UDPDestination(net.IPAddress(ip), net.Port(port))
 }
 
-// ReadUDPMsg stores laddr, caddr for later use
-func ReadUDPMsg(conn *net.UDPConn, payload []byte, oob []byte) (int, int, int, *net.UDPAddr, error) {
+// readUDPMsg stores laddr, caddr for later use
+func readUDPMsg(conn *net.UDPConn, payload []byte, oob []byte) (int, int, int, *net.UDPAddr, error) {
 	nBytes, addr, err := conn.ReadFromUDP(payload)
 	var buf bytes.Buffer
 	enc := gob.NewEncoder(&buf)
