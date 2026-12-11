@@ -269,7 +269,6 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 		KeepAlivePeriod:                cmp.Or(time.Duration(quicParams.KeepAlivePeriod)*time.Second, h3KeepAlive),
 		MaxIncomingStreams:             quicParams.MaxIncomingStreams,
 		DisablePathMTUDiscovery:        quicParams.DisablePathMtuDiscovery || (runtime.GOOS != "linux" && runtime.GOOS != "windows" && runtime.GOOS != "darwin"),
-		ChromeParrot:                   !quicParams.DisableChromeParrot,
 	}}
 
 	h3.Dial = func(ctx context.Context, addr string, _ *gotls.Config, cfg *quic.Config) (*quic.Conn, error) {
@@ -287,13 +286,10 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 				return nil, fmt.Errorf("unexpected UDP connection type %T", conn)
 			}
 
-			// Set SNI before pinning/ECH; ChromeParrot rejects the server-only certificate callback.
+			// Set SNI before pinning/ECH.
 			gotlsConfig := tlsConfig.GetTLSConfig(tls.WithDestination(host))
 			gotlsConfig.GetCertificate = nil
 			tr := &quic.Transport{Conn: packet.PacketConn, DisableGSO: quicParams.DisableGSO}
-			if !quicParams.DisableChromeParrot {
-				tr.ConnectionIDGenerator = quic.ZeroLengthConnectionIDGenerator{}
-			}
 			// Some packet connections ignore deadlines: close the socket before joining QUIC's receive loop.
 			closers := common.ChainedClosable{packet.PacketConn, tr}
 			qconn, err := tr.Dial(ctx, packet.RemoteAddr(), gotlsConfig, cfg)
