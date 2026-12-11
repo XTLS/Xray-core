@@ -33,6 +33,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet/finalmask/realm"
 	"github.com/xtls/xray-core/transport/internet/finalmask/salamander"
 	"github.com/xtls/xray-core/transport/internet/finalmask/sudoku"
+	"github.com/xtls/xray-core/transport/internet/finalmask/turn"
 	"github.com/xtls/xray-core/transport/internet/finalmask/udphop"
 	"github.com/xtls/xray-core/transport/internet/finalmask/xdns"
 	"github.com/xtls/xray-core/transport/internet/finalmask/xicmp"
@@ -99,6 +100,7 @@ var (
 		"xicmp":         func() interface{} { return new(Xicmp) },
 		"realm":         func() interface{} { return new(Realm) },
 		"udphop":        func() interface{} { return new(UDPHop) },
+		"turn":          func() interface{} { return new(Turn) },
 	}, "type", "settings")
 )
 
@@ -1492,4 +1494,40 @@ type FinalMask struct {
 	Tcp        []Mask            `json:"tcp"`
 	Udp        []Mask            `json:"udp"`
 	QuicParams *QuicParamsConfig `json:"quicParams"`
+}
+
+type Turn struct {
+	Servers       []string `json:"servers"`
+	Username      string   `json:"username"`
+	Password      string   `json:"password"`
+	Timeout       int64    `json:"timeout"`
+	Lifetime      int64    `json:"lifetime"`
+	Idle          int64    `json:"idle"`
+	NoChannelBind bool     `json:"noChannelBind"`
+}
+
+func (c *Turn) Build() (proto.Message, error) {
+	if len(c.Servers) == 0 {
+		return nil, errors.New(`"servers" cannot be empty`)
+	}
+	servers := make([]string, 0, len(c.Servers))
+	for _, s := range c.Servers {
+		v, err := turn.ParseServer(s)
+		if err != nil {
+			return nil, errors.New(`invalid "servers" entry: `, s).Base(err)
+		}
+		servers = append(servers, v)
+	}
+	if c.Username == "" || c.Password == "" {
+		return nil, errors.New(`"username" and "password" are required`)
+	}
+	return &turn.Config{
+		Servers:            servers,
+		Username:           c.Username,
+		Password:           c.Password,
+		Timeout:            c.Timeout,
+		Lifetime:           c.Lifetime,
+		Idle:               c.Idle,
+		DisableChannelBind: c.NoChannelBind,
+	}, nil
 }

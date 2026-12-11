@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package xray.transport.internet.finalmask.turn;
+option csharp_namespace = "Xray.Transport.Internet.Finalmask.Turn";
+option go_package = "github.com/xtls/xray-core/transport/internet/finalmask/turn";
+option java_package = "com.xray.transport.internet.finalmask.turn";
+option java_multiple_files = true;
+
+message Config {
+  repeated string servers = 1;
+  string username = 2;
+  string password = 3;
+  int64 timeout = 4;
+  int64 lifetime = 5;
+  int64 idle = 6;
+  bool disable_channel_bind = 7;
+}
