@@ -61,21 +61,18 @@ func TestStreamWorkerConnectionContext(t *testing.T) {
 			connCtx, cancel := context.WithCancel(context.WithValue(workerCtx, connectionContextKey{}, "connection"))
 			defer cancel()
 
-			var callback func(context.Context, stat.Connection)
-			if name == "TCP" {
-				w := &tcpWorker{ctx: workerCtx, address: net.LocalHostIP, proxy: p}
-				callback = w.callback
-			} else {
-				w := &dsWorker{ctx: workerCtx, address: net.DomainAddress("test.sock"), proxy: p}
-				callback = w.callback
+			address := net.TCPDestination(net.LocalHostIP, 12345)
+			if name == "Unix" {
+				address = net.UnixDestination(net.DomainAddress("test.sock"))
 			}
+			w := &inboundWorker{ctx: workerCtx, gateway: address, proxy: p}
 			conn, peer := stdnet.Pipe()
 			reading := make(chan struct{})
 			defer peer.Close()
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				callback(connCtx, pipeConnection{Conn: conn, reading: reading})
+				w.handle(connCtx, pipeConnection{Conn: conn, reading: reading})
 			}()
 
 			select {
@@ -105,10 +102,9 @@ func TestTCPWorkerCloseCancelsAcceptedConnection(t *testing.T) {
 	t.Cleanup(func() { internet.Transports = transports })
 
 	p := &readingInbound{started: make(chan context.Context, 1), result: make(chan error, 1)}
-	w := &tcpWorker{
+	w := &inboundWorker{
 		ctx:     context.WithValue(context.Background(), connectionContextKey{}, "listener"),
-		address: net.LocalHostIP,
-		port:    testtcp.PickPort(),
+		gateway: net.TCPDestination(net.LocalHostIP, testtcp.PickPort()),
 		proxy:   p,
 	}
 	require.NoError(t, w.Start())
@@ -119,7 +115,7 @@ func TestTCPWorkerCloseCancelsAcceptedConnection(t *testing.T) {
 		}
 	})
 
-	client, err := stdnet.DialTimeout("tcp", w.hub.Addr().String(), 2*time.Second)
+	client, err := stdnet.DialTimeout("tcp", w.listener.Addr().String(), 2*time.Second)
 	require.NoError(t, err)
 	defer client.Close()
 
