@@ -5,7 +5,6 @@ import (
 
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/signal"
-	"github.com/xtls/xray-core/transport"
 )
 
 type responseReader struct {
@@ -46,11 +45,11 @@ func (r *responseReader) Interrupt() {
 	r.activity.SetTimeout(0)
 }
 
-func OpenLink(ctx context.Context, cancel context.CancelFunc, writer buf.Writer, activity *signal.ActivityTimer, openResponse func() (buf.Reader, error)) (*transport.Link, error) {
+func OpenLink(ctx context.Context, cancel context.CancelFunc, writer buf.Writer, activity *signal.ActivityTimer, openResponse func() (buf.Reader, error)) (*buf.Link, error) {
 	if err := ctx.Err(); err != nil {
 		cancel()
 		activity.SetTimeout(0)
 		return nil, err
 	}
-	return &transport.Link{Reader: &responseReader{ctx: ctx, cancel: cancel, activity: activity, open: openResponse}, Writer: writer}, nil
+	return &buf.Link{Reader: &responseReader{ctx: ctx, cancel: cancel, activity: activity, open: openResponse}, Writer: writer}, nil
 }

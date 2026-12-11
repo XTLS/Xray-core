@@ -10,9 +10,7 @@ import (
 	"slices"
 	"sync"
 
-	"golang.zx2c4.com/wireguard/tun"
-
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/buf"
 	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
@@ -20,16 +18,15 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/proxy"
 	xtun "github.com/xtls/xray-core/proxy/tun"
 	"github.com/xtls/xray-core/proxy/wireguard"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/masque"
 	"github.com/xtls/xray-core/transport/internet/masque/connectip"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
+	"golang.zx2c4.com/wireguard/tun"
 )
 
 const (
@@ -121,7 +118,7 @@ func (t *serverTunnel) close() {
 }
 
 func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
-	v := core.MustFromContext(ctx)
+	deps := proxy.DependenciesFromContext(ctx)
 
 	streamSettings := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig)
 	if _, ok := streamSettings.ProtocolSettings.(*masque.Config); !ok {
@@ -169,8 +166,8 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	}
 	s := &Server{
 		validator:  users,
-		dispatcher: v.GetFeature(routing.DispatcherType()).(routing.Dispatcher),
-		ctx:        core.ToBackgroundDetachedContext(ctx),
+		dispatcher: deps.Dispatcher,
+		ctx:        session.DetachedContext(ctx),
 		mtu:        mtu,
 		pools:      pools,
 		local:      local,
@@ -538,17 +535,11 @@ func (s *Server) HandleConnection(conn net.Conn, dest net.Destination) {
 	if dest.Network == net.Network_TCP {
 		writer = &xtun.TCPWriter{Writer: writer}
 	}
-	link := &transport.Link{
+	link := &buf.Link{
 		Reader: &buf.TimeoutWrapperReader{Reader: buf.NewReader(conn)},
 		Writer: writer,
 	}
 	if err := s.dispatcher.DispatchLink(ctx, dest, link); err != nil {
 		errors.LogError(ctx, errors.New("connection closed").Base(err))
 	}
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*ServerConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewServer(ctx, config.(*ServerConfig))
-	}))
 }

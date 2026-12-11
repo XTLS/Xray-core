@@ -7,13 +7,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/utils"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 )
 
 // stackConn is a TCP connection as the stack hands it over: it is its own buf.Writer.
@@ -45,7 +44,7 @@ type closingDispatcher struct {
 	closed int32
 }
 
-func (d *closingDispatcher) DispatchLink(_ context.Context, _ net.Destination, link *transport.Link) error {
+func (d *closingDispatcher) DispatchLink(_ context.Context, _ net.Destination, link *buf.Link) error {
 	common.Close(link.Writer)
 	d.closed = d.conn.closed.Load()
 	return nil

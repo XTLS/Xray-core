@@ -6,11 +6,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/signal/done"
-	core "github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/transport/internet"
 	"google.golang.org/grpc"
 )
@@ -25,52 +23,28 @@ type Commander struct {
 	listen   string
 }
 
-// NewCommander creates a new Commander based on the given config.
-func NewCommander(ctx context.Context, config *Config) (*Commander, error) {
-	c := &Commander{
-		tag:    config.Tag,
-		listen: config.Listen,
+// New creates a Commander with the configured gRPC services.
+func New(config *Config, deps Dependencies, services []Service) *Commander {
+	return &Commander{
+		tag:      config.Tag,
+		ohm:      deps.Outbound,
+		listen:   config.Listen,
+		services: services,
 	}
-
-	common.Must(core.RequireFeatures(ctx, func(om outbound.Manager) {
-		c.ohm = om
-	}))
-
-	for _, rawConfig := range config.Service {
-		config, err := rawConfig.GetInstance()
-		if err != nil {
-			return nil, err
-		}
-		rawService, err := common.CreateObject(ctx, config)
-		if err != nil {
-			return nil, err
-		}
-		service, ok := rawService.(Service)
-		if !ok {
-			return nil, errors.New("not a Service.")
-		}
-		c.services = append(c.services, service)
-	}
-
-	return c, nil
-}
-
-// Type implements common.HasType.
-func (c *Commander) Type() interface{} {
-	return (*Commander)(nil)
 }
 
 // Start implements common.Runnable.
 func (c *Commander) Start() error {
 	c.Lock()
-	c.server = grpc.NewServer()
+	server := grpc.NewServer()
+	c.server = server
 	for _, service := range c.services {
-		service.Register(c.server)
+		service.Register(server)
 	}
 	c.Unlock()
 
 	listen := func(listener net.Listener) {
-		if err := c.server.Serve(listener); err != nil {
+		if err := server.Serve(listener); err != nil {
 			errors.LogErrorInner(context.Background(), err, "failed to start grpc server")
 		}
 	}
@@ -126,10 +100,4 @@ func (c *Commander) Close() error {
 	}
 
 	return nil
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, cfg interface{}) (interface{}, error) {
-		return NewCommander(ctx, cfg.(*Config))
-	}))
 }

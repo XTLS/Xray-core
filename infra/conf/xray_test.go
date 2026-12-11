@@ -16,7 +16,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
-	core "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/core/configpb"
 	. "github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vmess"
@@ -81,7 +81,7 @@ func TestXrayConfig(t *testing.T) {
 				}
 			}`,
 			Parser: createParser(),
-			Output: &core.Config{
+			Output: &configpb.Config{
 				App: []*serial.TypedMessage{
 					serial.ToTypedMessage(&log.Config{
 						ErrorLogType:  log.LogType_File,
@@ -113,7 +113,7 @@ func TestXrayConfig(t *testing.T) {
 					}),
 					serial.ToTypedMessage(&proxyman.InboundConfig{}),
 				},
-				Inbound: []*core.InboundHandlerConfig{
+				Inbound: []*configpb.InboundHandlerConfig{
 					{
 						ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
 							PortList: &net.PortList{Range: []*net.PortRange{{

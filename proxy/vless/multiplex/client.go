@@ -14,7 +14,6 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/vless"
-	"github.com/xtls/xray-core/transport"
 )
 
 // NormalizeConfig validates the pool settings and returns nil when both pools are off.
@@ -40,7 +39,7 @@ type Client struct {
 	udp    *Pool
 }
 
-func NewClient(ctx context.Context, config *vless.Multiplex, network string, open func(context.Context) (context.Context, *transport.Link, error)) *Client {
+func NewClient(ctx context.Context, config *vless.Multiplex, network string, open func(context.Context) (context.Context, *buf.Link, error)) *Client {
 	c := &Client{config: config}
 	maxReuseTimes := uint32(1024)
 	if network == "xdrive" {
@@ -59,7 +58,7 @@ func NewClient(ctx context.Context, config *vless.Multiplex, network string, ope
 	return c
 }
 
-func (c *Client) Dispatch(ctx context.Context, link *transport.Link) (bool, error) {
+func (c *Client) Dispatch(ctx context.Context, link *buf.Link) (bool, error) {
 	if c == nil {
 		return false, nil
 	}
@@ -90,7 +89,7 @@ func (deferredWriterClose) Error() string          { return "defer link writer c
 func (deferredWriterClose) DeferWriterClose() bool { return true }
 
 // Dispatch runs a logical child. The caller owns the application endpoints.
-func Dispatch(ctx context.Context, link *transport.Link, admit func(context.Context, *Session) error, finish ...func(context.Context)) error {
+func Dispatch(ctx context.Context, link *buf.Link, admit func(context.Context, *Session) error, finish ...func(context.Context)) error {
 	s := NewSession(ctx, link)
 	if err := admit(ctx, s); err != nil {
 		return err
@@ -127,11 +126,11 @@ type Pool struct {
 	opening  chan struct{}
 	workers  []*ClientWorker
 	strategy ClientStrategy
-	open     func(context.Context) (context.Context, *transport.Link, error)
+	open     func(context.Context) (context.Context, *buf.Link, error)
 }
 
 // NewPool borrows ctx; open must return a context derived from its input context.
-func NewPool(ctx context.Context, strategy ClientStrategy, open func(context.Context) (context.Context, *transport.Link, error)) *Pool {
+func NewPool(ctx context.Context, strategy ClientStrategy, open func(context.Context) (context.Context, *buf.Link, error)) *Pool {
 	return &Pool{ctx: ctx, strategy: strategy, open: open}
 }
 
@@ -223,7 +222,7 @@ type ClientWorker struct {
 	strategy ClientStrategy
 }
 
-func NewClientWorker(ctx context.Context, stream transport.Link, strategy ClientStrategy) *ClientWorker {
+func NewClientWorker(ctx context.Context, stream buf.Link, strategy ClientStrategy) *ClientWorker {
 	c := &ClientWorker{carrier: newCarrier(ctx, stream, 16*time.Second, true), strategy: strategy}
 	go c.run(context.Background(), nil)
 	return c

@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/xtls/xray-core/app/dispatcher"
 	commongeodata "github.com/xtls/xray-core/common/geodata"
 	xlua "github.com/xtls/xray-core/common/lua"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/core"
 	"github.com/yuin/gopher-lua/parse"
 	"google.golang.org/protobuf/proto"
 )
@@ -86,11 +86,6 @@ func TestProtobufConfigValidation(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "directory.dat"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	server, err := core.New(&core.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = server.Close() })
 	for _, tc := range []struct {
 		name      string
 		config    *Config
@@ -113,13 +108,13 @@ func TestProtobufConfigValidation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = core.CreateObject(server, config)
+			_, err = New(context.Background(), config.(*Config), new(dispatcher.DefaultDispatcher))
 			if tc.wantError == "" {
 				if err != nil {
 					t.Fatal(err)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
-				t.Fatalf("CreateObject() error = %v; want %q", err, tc.wantError)
+				t.Fatalf("New() error = %v; want %q", err, tc.wantError)
 			}
 		})
 	}

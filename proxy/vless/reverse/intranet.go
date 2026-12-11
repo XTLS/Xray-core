@@ -11,13 +11,12 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
-	"github.com/xtls/xray-core/transport"
 	"google.golang.org/protobuf/proto"
 )
 
 // StartIntranet maintains Reverse carriers until the returned cancellation function is called.
 // The opener derives each physical connection's context from the supplied context.
-func StartIntranet(ctx context.Context, dispatch func(context.Context, net.Destination, *transport.Link) error, open func(context.Context) (context.Context, *transport.Link, error)) func() {
+func StartIntranet(ctx context.Context, dispatch func(context.Context, net.Destination, *buf.Link) error, open func(context.Context) (context.Context, *buf.Link, error)) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	go func() {
 		const interval = 2 * time.Second
@@ -61,12 +60,12 @@ func StartIntranet(ctx context.Context, dispatch func(context.Context, net.Desti
 
 type intranetWorker struct {
 	worker   *multiplex.ServerWorker
-	dispatch func(context.Context, net.Destination, *transport.Link) error
+	dispatch func(context.Context, net.Destination, *buf.Link) error
 	state    atomic.Int32
 }
 
 // handle forwards user traffic or consumes the native Reverse control stream.
-func (w *intranetWorker) handle(ctx context.Context, dest net.Destination, link *transport.Link) error {
+func (w *intranetWorker) handle(ctx context.Context, dest net.Destination, link *buf.Link) error {
 	if !isInternalDomain(dest) {
 		return w.dispatch(ctx, dest, link)
 	}
