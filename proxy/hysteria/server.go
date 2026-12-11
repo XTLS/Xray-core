@@ -6,6 +6,7 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
@@ -95,7 +96,11 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 		user := v.User()
 		if user != nil {
 			inbound.User = user
-			inbound.VlessRoute = user.Account.(*account.MemoryAccount).VR
+			a := user.Account.(*account.MemoryAccount)
+			inbound.VlessRoute = a.VR
+			var cancel context.CancelFunc
+			ctx, cancel = c.ContextWithParents(ctx, a.Ctx)
+			defer cancel()
 		}
 	}
 

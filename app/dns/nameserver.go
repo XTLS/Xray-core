@@ -44,15 +44,30 @@ type Client struct {
 	policyID      uint32
 }
 
+func nameServerURL(dest net.Destination) (*url.URL, error) {
+	if dest.Address.Family().IsDomain() {
+		return url.Parse(dest.Address.Domain())
+	}
+	return nil, nil
+}
+
+func isLocalNameServerURL(u *url.URL) bool {
+	return u != nil && strings.EqualFold(u.String(), "localhost")
+}
+
 // NewServer creates a name server object according to the network destination url.
 func NewServer(ctx context.Context, dest net.Destination, dispatcher routing.Dispatcher, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (Server, error) {
-	if address := dest.Address; address.Family().IsDomain() {
-		u, err := url.Parse(address.Domain())
-		if err != nil {
-			return nil, err
-		}
+	u, err := nameServerURL(dest)
+	if err != nil {
+		return nil, err
+	}
+	return newServer(ctx, dest, u, dispatcher, disableCache, serveStale, serveExpiredTTL, clientIP)
+}
+
+func newServer(ctx context.Context, dest net.Destination, u *url.URL, dispatcher routing.Dispatcher, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (Server, error) {
+	if u != nil {
 		switch {
-		case strings.EqualFold(u.String(), "localhost"):
+		case isLocalNameServerURL(u):
 			return NewLocalNameServer(), nil
 		case strings.EqualFold(u.Scheme, "https"): // DNS-over-HTTPS Remote mode
 			return NewDoHNameServer(u, dispatcher, false, disableCache, serveStale, serveExpiredTTL, clientIP), nil
@@ -74,7 +89,7 @@ func NewServer(ctx context.Context, dest net.Destination, dispatcher routing.Dis
 			return NewUDPNameServer(u, dispatcher, true, disableCache, serveStale, serveExpiredTTL, clientIP)
 		case strings.EqualFold(u.String(), "fakedns"):
 			var fd dns.FakeDNSEngine
-			err = core.RequireFeatures(ctx, func(fdns dns.FakeDNSEngine) {
+			err := core.RequireFeatures(ctx, func(fdns dns.FakeDNSEngine) {
 				fd = fdns
 			})
 			if err != nil {
@@ -102,16 +117,21 @@ func NewClient(
 	ipOption dns.IPOption,
 	updateRules func(bool),
 ) (*Client, error) {
+	dest := ns.Address.AsDestination()
+	u, err := nameServerURL(dest)
+	if err != nil {
+		return nil, errors.New("failed to create nameserver").Base(err)
+	}
+	// New builds the domain matcher before a deferred dispatcher callback can run.
+	updateRules(isLocalNameServerURL(u))
+
 	client := &Client{id: ns.Id}
-	err := core.RequireFeatures(ctx, func(dispatcher routing.Dispatcher) error {
+	err = core.RequireFeatures(ctx, func(dispatcher routing.Dispatcher) error {
 		// Create a new server for each client for now
-		server, err := NewServer(ctx, ns.Address.AsDestination(), dispatcher, disableCache, serveStale, serveExpiredTTL, clientIP)
+		server, err := newServer(ctx, dest, u, dispatcher, disableCache, serveStale, serveExpiredTTL, clientIP)
 		if err != nil {
 			return errors.New("failed to create nameserver").Base(err)
 		}
-
-		_, isLocalDNS := server.(*LocalNameServer)
-		updateRules(isLocalDNS)
 
 		// Establish expected IPs
 		var expectedMatcher geodata.IPMatcher

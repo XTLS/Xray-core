@@ -1,6 +1,8 @@
 package vless
 
 import (
+	"context"
+
 	"google.golang.org/protobuf/proto"
 
 	"github.com/xtls/xray-core/common/errors"
@@ -43,6 +45,9 @@ type MemoryAccount struct {
 
 	Testpre  uint32
 	Testseed []uint32
+
+	Ctx    context.Context
+	Cancel context.CancelFunc
 }
 
 // Equals implements protocol.Account.Equals().

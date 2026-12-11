@@ -136,6 +136,7 @@ func (r *slowReader) Read(p []byte) (int, error) {
 // a request that keeps moving outlives the stall limit many times over, one
 // that stands still does not get much past it
 func TestServiceClientEndsOnlyStalledRequests(t *testing.T) {
+	t.Parallel()
 	const stall = 200 * time.Millisecond
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
@@ -218,6 +219,7 @@ func TestServiceClientEndsOnlyStalledRequests(t *testing.T) {
 // over TLS a request that stands still ends the same way, and says so, on h2
 // as on h1
 func TestServiceClientStallOverTLS(t *testing.T) {
+	t.Parallel()
 	const stall = 200 * time.Millisecond
 	for _, protos := range [][]string{chromeALPN, {"http/1.1"}} {
 		server := newTLSServer(t, &gotls.Config{NextProtos: protos}, func(w http.ResponseWriter, r *http.Request) {
@@ -739,6 +741,7 @@ func TestServiceClientH3SNI(t *testing.T) {
 
 // a request that stands still ends over h3 too, and says so
 func TestServiceClientStallOverH3(t *testing.T) {
+	t.Parallel()
 	const stall = 200 * time.Millisecond
 	server := newH3Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/stuck" {
@@ -827,6 +830,7 @@ func (r *recorder) dialUDP(ctx context.Context, dest xnet.Destination) (net.Pack
 // keepalive is off unless asked for, and so does one whose handshake failed,
 // and neither leaves anything on the context that closes the connections
 func TestServiceClientH3Closes(t *testing.T) {
+	t.Parallel()
 	server := newH3Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
