@@ -6,17 +6,16 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/common/buf"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
+	"github.com/xtls/xray-core/common/pipe"
 )
 
 func TestCarrierAdmission(t *testing.T) {
 	reader, writer := pipe.New(pipe.WithoutSizeLimit())
-	worker := NewClientWorker(context.Background(), transport.Link{Reader: reader, Writer: buf.Discard}, ClientStrategy{})
+	worker := NewClientWorker(context.Background(), buf.Link{Reader: reader, Writer: buf.Discard}, ClientStrategy{})
 	t.Cleanup(func() { worker.Close(); writer.Close() })
 	for id := uint16(1); id <= 2; id++ {
 		ctx := testOutboundContext()
-		s := NewSession(ctx, &transport.Link{Writer: buf.Discard})
+		s := NewSession(ctx, &buf.Link{Writer: buf.Discard})
 		if !worker.TryAdmit(ctx, s) || s.ID != id {
 			t.Fatalf("id%d: %v", id, s)
 		}
@@ -38,11 +37,11 @@ func TestCarrierAdmission(t *testing.T) {
 
 func TestCarrierIdleRetirement(t *testing.T) {
 	reader, writer := pipe.New(pipe.WithoutSizeLimit())
-	worker := &ClientWorker{carrier: newCarrier(context.Background(), transport.Link{Reader: reader, Writer: buf.Discard}, 20*time.Millisecond, true)}
+	worker := &ClientWorker{carrier: newCarrier(context.Background(), buf.Link{Reader: reader, Writer: buf.Discard}, 20*time.Millisecond, true)}
 	go worker.run(context.Background(), nil)
 	t.Cleanup(func() { worker.Close(); writer.Close() })
 	ctx := testOutboundContext()
-	s := NewSession(ctx, &transport.Link{Writer: buf.Discard})
+	s := NewSession(ctx, &buf.Link{Writer: buf.Discard})
 	if !worker.TryAdmit(ctx, s) {
 		t.Fatal("session not admitted")
 	}

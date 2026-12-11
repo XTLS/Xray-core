@@ -7,21 +7,14 @@ import (
 
 	. "github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/features/stats"
 )
 
-func TestInterface(t *testing.T) {
-	_ = stats.Manager(new(Manager))
-}
-
 func TestStatsChannelRunnable(t *testing.T) {
-	raw, err := common.CreateObject(context.Background(), &Config{})
+	m, err := NewManager(context.Background(), &Config{})
 	common.Must(err)
 
-	m := raw.(stats.Manager)
-
 	ch1, err := m.RegisterChannel("test.channel.1")
-	c1 := ch1.(*Channel)
+	c1 := ch1.(*ChannelImpl)
 	common.Must(err)
 
 	if c1.Running() {
@@ -35,7 +28,7 @@ func TestStatsChannelRunnable(t *testing.T) {
 	}
 
 	ch2, err := m.RegisterChannel("test.channel.2")
-	c2 := ch2.(*Channel)
+	c2 := ch2.(*ChannelImpl)
 	common.Must(err)
 
 	if !c2.Running() {
@@ -70,7 +63,7 @@ func TestStatsChannelRunnable(t *testing.T) {
 	}
 
 	ch3, err := m.RegisterChannel("test.channel.3")
-	c3 := ch3.(*Channel)
+	c3 := ch3.(*ChannelImpl)
 	common.Must(err)
 
 	if c3.Running() {
@@ -83,4 +76,28 @@ func TestStatsChannelRunnable(t *testing.T) {
 	if c3.Running() { // Test that unregistering will close the channel.
 		t.Fatalf("unexpected running channel: test.channel.%d", 3)
 	}
+}
+
+func TestDisabledStats(t *testing.T) {
+	m := new(Instance)
+	if counter, err := m.GetOrRegisterCounter("counter"); err == nil || counter != nil {
+		t.Fatalf("GetOrRegisterCounter() = %v, %v", counter, err)
+	}
+	if online, err := m.RegisterOnlineMap("online"); err == nil || online != nil {
+		t.Fatalf("RegisterOnlineMap() = %v, %v", online, err)
+	}
+	if ch, err := m.RegisterChannel("channel"); err == nil || ch != nil {
+		t.Fatalf("RegisterChannel() = %v, %v", ch, err)
+	}
+	if m.GetCounter("counter") != nil || m.GetOnlineMap("online") != nil || m.GetChannel("channel") != nil {
+		t.Fatal("disabled stats returned a registered object")
+	}
+	m.VisitCounters(func(string, Counter) bool {
+		t.Fatal("disabled stats visited a counter")
+		return false
+	})
+	m.VisitOnlineMaps(func(string, OnlineMap) bool {
+		t.Fatal("disabled stats visited an online map")
+		return false
+	})
 }
