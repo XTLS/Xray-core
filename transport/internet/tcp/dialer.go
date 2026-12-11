@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
@@ -100,19 +99,11 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 
 	tcpSettings := streamSettings.ProtocolSettings.(*Config)
 	if tcpSettings.HeaderSettings != nil {
-		headerConfig, err := tcpSettings.HeaderSettings.GetInstance()
-		if err != nil {
-			return nil, errors.New("failed to get header settings").Base(err)
-		}
-		auth, err := internet.CreateConnectionAuthenticator(headerConfig)
+		auth, err := internet.CreateHeader(tcpSettings.HeaderSettings)
 		if err != nil {
 			return nil, errors.New("failed to create header authenticator").Base(err)
 		}
 		conn = auth.Client(conn)
 	}
 	return stat.Connection(conn), nil
-}
-
-func init() {
-	common.Must(internet.RegisterTransportDialer(protocolName, Dial))
 }

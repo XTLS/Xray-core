@@ -46,13 +46,6 @@ type Runnable interface {
 	Closable
 }
 
-// HasType is the interface for objects that knows its type.
-type HasType interface {
-	// Type returns the type of the object.
-	// Usually it returns (*Type)(nil) of the object.
-	Type() interface{}
-}
-
 // ChainedClosable is a Closable that consists of multiple Closable objects.
 type ChainedClosable []Closable
 
