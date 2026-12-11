@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
 	proxymanConfig "github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -21,32 +22,22 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/common/xudp"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/encoding"
 	"github.com/xtls/xray-core/proxy/vless/encryption"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vless/reverse"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return New(ctx, config.(*Config))
-	}))
-}
-
 // Handler is an outbound connection handler for VLess protocol.
 type Handler struct {
 	server        *protocol.ServerSpec
-	policyManager policy.Manager
+	policyManager *policy.Instance
 	encryption    *encryption.ClientInstance
 	closeReverse  func()
 	ctx           context.Context
@@ -73,20 +64,16 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		return nil, errors.New("failed to get server spec").Base(err)
 	}
 
-	muxConfig, err := multiplex.NormalizeConfig(config.Multiplex)
-	if err != nil {
-		return nil, err
-	}
 	a := server.User.Account.(*vless.MemoryAccount)
 	dialer, _ := session.FullHandlerFromContext(ctx).(internet.Dialer)
-	if dialer == nil && (a.Reverse != nil || muxConfig != nil) {
+	if dialer == nil && (a.Reverse != nil || config.Multiplex != nil) {
 		return nil, errors.New("VLESS Reverse or multiplex requires an outbound dialer")
 	}
 
-	v := core.MustFromContext(ctx)
+	deps := proxy.DependenciesFromContext(ctx)
 	handler := &Handler{
 		server:        server,
-		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
+		policyManager: deps.Policy,
 	}
 
 	handler.ctx, handler.stop = context.WithCancel(context.Background())
@@ -123,19 +110,19 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 			})
 		}
 		handler.closeReverse = reverse.StartIntranet(rvsCtx,
-			v.GetFeature(routing.DispatcherType()).(routing.Dispatcher).DispatchLink,
-			func(ctx context.Context) (context.Context, *transport.Link, error) {
+			deps.Dispatcher.DispatchLink,
+			func(ctx context.Context) (context.Context, *buf.Link, error) {
 				return handler.process(ctx, nil, dialer, protocol.RequestCommandRvs)
 			})
 	}
 
-	if muxConfig != nil {
+	if config.Multiplex != nil {
 		network := ""
 		if settings, ok := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig); ok {
 			network = settings.ProtocolName
 		}
-		handler.multiplex = multiplex.NewClient(handler.ctx, muxConfig, network,
-			func(ctx context.Context) (context.Context, *transport.Link, error) {
+		handler.multiplex = multiplex.NewClient(handler.ctx, config.Multiplex, network,
+			func(ctx context.Context) (context.Context, *buf.Link, error) {
 				return handler.process(ctx, nil, dialer, protocol.RequestCommandMux)
 			})
 	}
@@ -153,7 +140,7 @@ func (h *Handler) Close() error {
 }
 
 // Process implements proxy.Outbound.Process().
-func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
 	if handled, err := h.multiplex.Dispatch(ctx, link); handled {
 		return err
 	}
@@ -161,7 +148,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	return err
 }
 
-func (h *Handler) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, command protocol.RequestCommand) (nativeCtx context.Context, nativeLink *transport.Link, err error) {
+func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.Dialer, command protocol.RequestCommand) (nativeCtx context.Context, nativeLink *buf.Link, err error) {
 	native := command != 0
 	if native {
 		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: h.server.Destination}})

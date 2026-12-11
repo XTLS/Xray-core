@@ -704,7 +704,7 @@ func TestVMessGCMMux(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&outbound.Config{
-					Multiplex: &vless.Multiplex{Concurrency: 4},
+					Multiplex: &vless.Multiplex{MaxInnerConns: 4},
 					Receiver: &protocol.ServerEndpoint{
 						Address: net.NewIPOrDomain(net.LocalHostIP),
 						Port:    uint32(carrierPort),
@@ -831,7 +831,7 @@ func TestVMessGCMMuxUDP(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&outbound.Config{
-					Multiplex: &vless.Multiplex{Concurrency: 16},
+					Multiplex: &vless.Multiplex{MaxInnerConns: 16},
 					Receiver: &protocol.ServerEndpoint{
 						Address: net.NewIPOrDomain(net.LocalHostIP),
 						Port:    uint32(carrierPort),

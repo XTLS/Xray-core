@@ -2,8 +2,6 @@ package policy
 
 import (
 	"time"
-
-	"github.com/xtls/xray-core/features/policy"
 )
 
 // Duration converts Second to time.Duration.
@@ -15,7 +13,7 @@ func (s *Second) Duration() time.Duration {
 }
 
 func defaultPolicy() *Policy {
-	p := policy.SessionDefault()
+	p := SessionDefault()
 
 	return &Policy{
 		Timeout: &Policy_Timeout{
@@ -60,9 +58,9 @@ func (p *Policy) overrideWith(another *Policy) {
 	}
 }
 
-// ToCorePolicy converts this Policy to policy.Session.
-func (p *Policy) ToCorePolicy() policy.Session {
-	cp := policy.SessionDefault()
+// ToCorePolicy converts this Policy to Session.
+func (p *Policy) ToCorePolicy() Session {
+	cp := SessionDefault()
 
 	if p.Timeout != nil {
 		cp.Timeouts.ConnectionIdle = p.Timeout.ConnectionIdle.Duration()
@@ -81,10 +79,10 @@ func (p *Policy) ToCorePolicy() policy.Session {
 	return cp
 }
 
-// ToCorePolicy converts this SystemPolicy to policy.System.
-func (p *SystemPolicy) ToCorePolicy() policy.System {
-	return policy.System{
-		Stats: policy.SystemStats{
+// ToCorePolicy converts this SystemPolicy to System.
+func (p *SystemPolicy) ToCorePolicy() System {
+	return System{
+		Stats: SystemStats{
 			InboundUplink:    p.Stats.InboundUplink,
 			InboundDownlink:  p.Stats.InboundDownlink,
 			OutboundUplink:   p.Stats.OutboundUplink,

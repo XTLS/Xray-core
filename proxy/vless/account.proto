@@ -31,7 +31,9 @@ message Account {
 }
 
 message Multiplex {
-  int32 concurrency = 1;
-  int32 xudpConcurrency = 2;
+  int32 maxInnerConns = 1;
+  int32 xudpMaxInnerConns = 2;
   string xudpProxyUDP443 = 3;
+  int32 maxReuseTimes = 4;
+  int32 xudpMaxReuseTimes = 5;
 }

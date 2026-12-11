@@ -12,13 +12,12 @@ type (
 	configFileLoader func(string) (io.Reader, error)
 )
 
-var EffectiveConfigFileLoader configFileLoader
+var EffectiveConfigFileLoader configFileLoader = ConfigLoader
 
-// LoadConfig reads from a path/url/stdin
-// actual work is in external module
+// LoadConfig reads from a path, URL, or stdin.
 func LoadConfig(file string) (io.Reader, error) {
 	if EffectiveConfigFileLoader == nil {
-		errors.LogInfo(context.Background(), "external config module not loaded, reading from stdin")
+		errors.LogInfo(context.Background(), "config file loader is unset, reading from stdin")
 		return os.Stdin, nil
 	}
 	return EffectiveConfigFileLoader(file)
