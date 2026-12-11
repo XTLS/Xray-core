@@ -1,7 +1,10 @@
 package xdrive
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"strconv"
@@ -15,10 +18,38 @@ import (
 const (
 	maxCoalescedTicks = 8
 
-	segSuffix = ".seg"
-	endSuffix = ".end"
-	errSuffix = ".err"
+	segSuffix      = ".seg"
+	endSuffix      = ".end"
+	errSuffix      = ".err"
+	commitSuffix   = ".commit"
+	walCommitMagic = "XDWALC01"
+	walCommitBytes = 8 + 8 + sha256.Size
 )
+
+func requiresWALCommit(storage Storage) bool {
+	_, ok := storage.(*templateStorage)
+	return ok
+}
+
+func encodeWALCommit(data []byte) []byte {
+	commit := make([]byte, walCommitBytes)
+	copy(commit, walCommitMagic)
+	binary.BigEndian.PutUint64(commit[8:16], uint64(len(data)))
+	sum := sha256.Sum256(data)
+	copy(commit[16:], sum[:])
+	return commit
+}
+
+func validWALCommit(commit, data []byte) bool {
+	if len(commit) != walCommitBytes || string(commit[:8]) != walCommitMagic || len(data) == 0 || len(data) > maxSegmentBytes {
+		return false
+	}
+	if binary.BigEndian.Uint64(commit[8:16]) != uint64(len(data)) {
+		return false
+	}
+	sum := sha256.Sum256(data)
+	return bytes.Equal(commit[16:], sum[:])
+}
 
 func objectName(prefix string, seq int64, suffix string) string {
 	return fmt.Sprintf("%s/%09d%s", prefix, seq, suffix)
@@ -46,8 +77,13 @@ type walWriter struct {
 	storage Storage
 	prefix  string
 	params
-	sem chan struct{}
-	wg  sync.WaitGroup
+	sem       chan struct{}
+	wg        sync.WaitGroup
+	flushDone chan struct{}
+	stop      chan struct{}
+	failed    chan struct{}
+	closeOnce sync.Once
+	closeErr  error
 
 	mu       sync.Mutex
 	buf      []byte
@@ -60,37 +96,59 @@ type walWriter struct {
 
 func newWALWriter(ctx context.Context, storage Storage, prefix string, p params) *walWriter {
 	w := &walWriter{
-		ctx:     ctx,
-		storage: storage,
-		prefix:  prefix,
-		params:  p,
-		sem:     make(chan struct{}, p.concurrency),
+		ctx:       ctx,
+		storage:   storage,
+		prefix:    prefix,
+		params:    p,
+		sem:       make(chan struct{}, p.concurrency),
+		flushDone: make(chan struct{}),
+		stop:      make(chan struct{}),
+		failed:    make(chan struct{}),
 	}
 	go w.flushLoop()
 	return w
 }
 
-func (w *walWriter) Write(p []byte) (int, error) {
+func (w *walWriter) writeUntil(p []byte, deadline, closing <-chan struct{}) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
 	if w.err != nil {
 		return 0, w.err
 	}
-	if w.closed {
+	if w.closed || w.ctx.Err() != nil {
 		return 0, io.ErrClosedPipe
 	}
+	if isClosedChan(deadline) || isClosedChan(closing) {
+		return 0, errWriteStopped
+	}
 
-	w.buf = append(w.buf, p...)
-	for len(w.buf) >= w.segmentBytes {
-		if err := w.flushLocked(); err != nil {
-			return 0, err
+	accepted := 0
+	for len(p) > 0 {
+		if w.err != nil {
+			return accepted, w.err
+		}
+		if w.closed || w.ctx.Err() != nil {
+			return accepted, io.ErrClosedPipe
+		}
+		if isClosedChan(deadline) || isClosedChan(closing) {
+			return accepted, errWriteStopped
+		}
+		n := min(len(p), w.segmentBytes-len(w.buf))
+		w.buf = append(w.buf, p[:n]...)
+		accepted += n
+		p = p[n:]
+		if len(w.buf) == w.segmentBytes {
+			if err := w.flushLocked(deadline, closing, false); err != nil {
+				return accepted, err
+			}
 		}
 	}
-	return len(p), nil
+	return accepted, nil
 }
 
 func (w *walWriter) flushLoop() {
+	defer close(w.flushDone)
 	ticker := time.NewTicker(w.flushInterval)
 	defer ticker.Stop()
 
@@ -98,10 +156,12 @@ func (w *walWriter) flushLoop() {
 		select {
 		case <-w.ctx.Done():
 			return
+		case <-w.stop:
+			return
 		case <-ticker.C:
 			w.mu.Lock()
 			if !w.closed && w.err == nil && len(w.buf) > 0 && w.readyToFlush() {
-				w.flushLocked()
+				w.flushLocked(nil, w.stop, false)
 			}
 			done := w.closed || w.err != nil
 			w.mu.Unlock()
@@ -124,31 +184,68 @@ func (w *walWriter) readyToFlush() bool {
 	return true
 }
 
-func (w *walWriter) flushLocked() error {
+// Wait for an upload permit outside w.mu so a slow store backs up writes
+// without accumulating segments or blocking other state changes.
+func (w *walWriter) flushLocked(deadline, closing <-chan struct{}, draining bool) error {
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
+	if w.closed && !draining {
+		return io.ErrClosedPipe
+	}
 	if len(w.buf) == 0 {
 		return nil
 	}
 	if w.err != nil {
 		return w.err
 	}
-
-	n := len(w.buf)
-	if n > w.segmentBytes {
-		n = w.segmentBytes
+	select {
+	case <-deadline:
+		return errWriteStopped
+	case <-closing:
+		return errWriteStopped
+	default:
+	}
+	w.mu.Unlock()
+	select {
+	case w.sem <- struct{}{}:
+	case <-w.failed:
+		w.mu.Lock()
+		return w.err
+	case <-w.ctx.Done():
+		w.mu.Lock()
+		return w.ctx.Err()
+	case <-deadline:
+		w.mu.Lock()
+		return errWriteStopped
+	case <-closing:
+		w.mu.Lock()
+		return errWriteStopped
+	}
+	w.mu.Lock()
+	if err := w.ctx.Err(); err != nil {
+		<-w.sem
+		return err
+	}
+	if w.closed && !draining {
+		<-w.sem
+		return io.ErrClosedPipe
+	}
+	if isClosedChan(deadline) || isClosedChan(closing) {
+		<-w.sem
+		return errWriteStopped
+	}
+	if w.err != nil || len(w.buf) == 0 {
+		<-w.sem
+		return w.err
 	}
 
-	chunk := make([]byte, n)
-	copy(chunk, w.buf[:n])
+	// writeUntil caps the buffer at one segment. The upload owns its copy.
+	chunk := bytes.Clone(w.buf)
 	seq := w.seq
 	w.seq++
-
-	if n == len(w.buf) {
-		w.buf = w.buf[:0]
-	} else {
-		w.buf = append(w.buf[:0], w.buf[n:]...)
-	}
-	w.lastSize = len(w.buf)
-	w.held = 0
+	w.buf = w.buf[:0]
+	w.lastSize, w.held = 0, 0
 
 	w.wg.Add(1)
 	go w.upload(seq, chunk)
@@ -157,18 +254,20 @@ func (w *walWriter) flushLocked() error {
 
 func (w *walWriter) upload(seq int64, chunk []byte) {
 	defer w.wg.Done()
-
-	select {
-	case w.sem <- struct{}{}:
-	case <-w.ctx.Done():
+	defer func() { <-w.sem }()
+	if w.ctx.Err() != nil {
 		return
 	}
-	defer func() { <-w.sem }()
 
-	if err := w.storage.Put(w.ctx, objectName(w.prefix, seq, segSuffix), chunk); err != nil {
+	err := w.storage.Put(w.ctx, objectName(w.prefix, seq, segSuffix), chunk)
+	if err == nil && requiresWALCommit(w.storage) {
+		err = w.storage.Put(w.ctx, objectName(w.prefix, seq, commitSuffix), encodeWALCommit(chunk))
+	}
+	if err != nil && w.ctx.Err() == nil {
 		w.mu.Lock()
 		if w.err == nil {
 			w.err = errors.New("failed to store segment").Base(err)
+			close(w.failed)
 		}
 		w.mu.Unlock()
 		w.storage.Put(w.ctx, objectName(w.prefix, seq, errSuffix), nil)
@@ -176,27 +275,31 @@ func (w *walWriter) upload(seq int64, chunk []byte) {
 }
 
 func (w *walWriter) Close() error {
-	w.mu.Lock()
-	if w.closed {
+	w.closeOnce.Do(func() {
+		w.mu.Lock()
+		w.closed = true
+		close(w.stop)
 		w.mu.Unlock()
-		return nil
-	}
-	w.closed = true
-	for len(w.buf) > 0 && w.err == nil {
-		w.flushLocked()
-	}
-	w.mu.Unlock()
+		<-w.flushDone
 
-	w.wg.Wait()
+		w.mu.Lock()
+		w.flushLocked(nil, nil, true)
+		w.mu.Unlock()
+		w.wg.Wait()
 
-	w.mu.Lock()
-	err, seq := w.err, w.seq
-	w.mu.Unlock()
-
-	if err != nil {
-		return err
-	}
-	return w.storage.Put(w.ctx, objectName(w.prefix, seq, endSuffix), nil)
+		w.mu.Lock()
+		err, seq := w.err, w.seq
+		w.mu.Unlock()
+		switch {
+		case err != nil:
+			w.closeErr = err
+		case w.ctx.Err() != nil:
+			w.closeErr = w.ctx.Err()
+		default:
+			w.closeErr = w.storage.Put(w.ctx, objectName(w.prefix, seq, endSuffix), nil)
+		}
+	})
+	return w.closeErr
 }
 
 type walReader struct {
@@ -213,20 +316,29 @@ type walReader struct {
 
 	errMu sync.Mutex
 	err   error
+	done  chan struct{}
+	work  sync.WaitGroup
 }
 
-func newWALReader(ctx context.Context, storage Storage, prefix string, p params) *walReader {
+func newWALReader(ctx context.Context, storage Storage, prefix string, p params, discard bool) *walReader {
 	r := &walReader{
-		ctx:      ctx,
-		storage:  storage,
-		prefix:   prefix,
-		params:   p,
-		ch:       make(chan []byte, p.concurrency),
-		discards: make(chan string, 4*p.concurrency),
-		wake:     make(chan struct{}, 1),
+		ctx:     ctx,
+		storage: storage,
+		prefix:  prefix,
+		params:  p,
+		ch:      make(chan []byte, p.concurrency),
+		wake:    make(chan struct{}, 1),
+		done:    make(chan struct{}),
+	}
+	if discard {
+		r.discards = make(chan string, 4*p.concurrency)
+		r.work.Add(1)
+		go func() {
+			defer r.work.Done()
+			r.discardLoop()
+		}()
 	}
 	go r.run()
-	go r.discardLoop()
 	return r
 }
 
@@ -241,7 +353,13 @@ func (r *walReader) Wake() {
 	}
 }
 
+func (r *walReader) wait() {
+	<-r.done
+	r.work.Wait()
+}
+
 func (r *walReader) run() {
+	defer close(r.done)
 	defer close(r.ch)
 
 	delay := r.minPollInterval
@@ -264,10 +382,7 @@ func (r *walReader) run() {
 		case time.Since(active) < r.eagerWindow:
 			delay = r.minPollInterval
 		default:
-			delay *= 2
-			if delay > r.maxPollInterval {
-				delay = r.maxPollInterval
-			}
+			delay = min(2*delay, r.maxPollInterval)
 		}
 
 		timer := time.NewTimer(delay)
@@ -297,36 +412,36 @@ func (r *walReader) poll() (advanced, eof bool, err error) {
 		return false, false, err
 	}
 	if len(listed) == 0 {
-		return false, false, nil
+		return false, false, r.pendingError(false)
 	}
 
 	pending := make(map[int64]Entry, len(listed))
-	ahead := false
+	observedThrough := int64(-1)
 	for _, entry := range listed {
 		seq, ok := parseEntry(entry.Name)
 		if !ok {
+			if requiresWALCommit(r.storage) && strings.HasSuffix(entry.Name, commitSuffix) {
+				seq, ok = parseEntry(strings.TrimSuffix(entry.Name, commitSuffix) + segSuffix)
+				if ok {
+					observedThrough = max(observedThrough, seq)
+				}
+			}
+			continue
+		}
+		observedThrough = max(observedThrough, seq)
+		if previous, exists := pending[seq]; exists && strings.HasSuffix(previous.Name, errSuffix) {
 			continue
 		}
 		pending[seq] = entry
-		if seq > r.seq {
-			ahead = true
-		}
-	}
-
-	if _, ok := pending[r.seq]; !ok && ahead {
-		if r.holeSince.IsZero() {
-			r.holeSince = time.Now()
-		} else if time.Since(r.holeSince) >= r.holeTimeout {
-			return false, false, errors.New("segment ", r.seq,
-				" never arrived while later ones did, the peer lost it")
-		}
-	} else {
-		r.holeSince = time.Time{}
 	}
 
 	for {
-		if entry, ok := pending[r.seq]; ok && strings.HasSuffix(entry.Name, errSuffix) {
-			r.discard(r.prefix + "/" + entry.Name)
+		entry, ok := pending[r.seq]
+		if !ok {
+			return advanced, false, r.pendingError(observedThrough >= r.seq)
+		}
+		if strings.HasSuffix(entry.Name, errSuffix) {
+			r.queueDiscard(r.prefix + "/" + entry.Name)
 			return advanced, false, errors.New("the peer could not store segment ", r.seq)
 		}
 
@@ -339,9 +454,9 @@ func (r *walReader) poll() (advanced, eof bool, err error) {
 		}
 
 		chunks, err := r.fetch(batch)
-		if err != nil {
+		if err != nil && (err != errNotFound || len(chunks) == 0) {
 			if err == errNotFound {
-				return advanced, false, nil
+				return advanced, false, r.pendingError(true)
 			}
 			return advanced, false, err
 		}
@@ -352,11 +467,32 @@ func (r *walReader) poll() (advanced, eof bool, err error) {
 			case <-r.ctx.Done():
 				return advanced, true, nil
 			}
+			seq := r.seq
 			r.seq++
+			r.holeSince = time.Time{}
 			advanced = true
-			r.discard(r.prefix + "/" + batch[i].Name)
+			r.queueDiscard(r.prefix + "/" + batch[i].Name)
+			if requiresWALCommit(r.storage) {
+				r.queueDiscard(objectName(r.prefix, seq, commitSuffix))
+			}
+		}
+		if err == errNotFound {
+			return advanced, false, r.pendingError(true)
 		}
 	}
+}
+
+func (r *walReader) pendingError(observed bool) error {
+	if r.holeSince.IsZero() {
+		if observed {
+			r.holeSince = time.Now()
+		}
+		return nil
+	}
+	if time.Since(r.holeSince) >= r.holeTimeout {
+		return errors.New("segment ", r.seq, " did not complete before the stream progress timeout")
+	}
+	return nil
 }
 
 func (r *walReader) nextBatch(pending map[int64]Entry) (batch []Entry, done bool) {
@@ -367,7 +503,7 @@ func (r *walReader) nextBatch(pending map[int64]Entry) (batch []Entry, done bool
 		}
 		if !strings.HasSuffix(entry.Name, segSuffix) {
 			if i == 0 && strings.HasSuffix(entry.Name, endSuffix) {
-				r.discard(r.prefix + "/" + entry.Name)
+				r.queueDiscard(r.prefix + "/" + entry.Name)
 				return nil, true
 			}
 			break
@@ -383,10 +519,6 @@ func (r *walReader) fetch(batch []Entry) ([][]byte, error) {
 
 	var wg sync.WaitGroup
 	for i, entry := range batch {
-		if entry.Inline != nil {
-			chunks[i] = entry.Inline
-			continue
-		}
 		wg.Add(1)
 		go func(i int, name string) {
 			defer wg.Done()
@@ -395,15 +527,49 @@ func (r *walReader) fetch(batch []Entry) ([][]byte, error) {
 	}
 	wg.Wait()
 
-	for i := range batch {
-		if failures[i] != nil {
-			return nil, failures[i]
+	for _, err := range failures {
+		if err != nil && err != errNotFound {
+			return nil, err
+		}
+	}
+	for _, chunk := range chunks {
+		if len(chunk) > maxSegmentBytes {
+			return nil, errors.New("segment exceeds the maximum size")
+		}
+	}
+	needCommit := requiresWALCommit(r.storage)
+	var commits [][]byte
+	var commitFailures []error
+	if needCommit {
+		commits = make([][]byte, len(batch))
+		commitFailures = make([]error, len(batch))
+		ctx := context.WithValue(r.ctx, maxBodyKey{}, int64(walCommitBytes))
+		for i := range batch {
+			wg.Go(func() {
+				seq := r.seq + int64(i) // nextBatch starts at r.seq and has no gaps.
+				commits[i], commitFailures[i] = r.storage.Get(ctx, objectName(r.prefix, seq, commitSuffix))
+			})
+		}
+		wg.Wait()
+		for _, err := range commitFailures {
+			if err != nil && err != errNotFound {
+				return nil, err
+			}
+		}
+	}
+	for i, err := range failures {
+		if err != nil || len(chunks[i]) == 0 {
+			return chunks[:i], errNotFound
+		}
+		if needCommit && (commitFailures[i] != nil || !validWALCommit(commits[i], chunks[i])) {
+			return chunks[:i], errNotFound
 		}
 	}
 	return chunks, nil
 }
 
-func (r *walReader) discard(name string) {
+func (r *walReader) queueDiscard(name string) {
+	// A nil channel leaves downlink segments for the server's idle-session collector.
 	select {
 	case r.discards <- name:
 	default:
@@ -420,7 +586,11 @@ func (r *walReader) discardLoop() {
 		case <-r.ctx.Done():
 			return
 		case name := <-r.discards:
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-r.ctx.Done():
+				return
+			}
 			wg.Add(1)
 			go func(name string) {
 				defer wg.Done()
@@ -433,10 +603,8 @@ func (r *walReader) discardLoop() {
 
 func (r *walReader) setErr(err error) {
 	r.errMu.Lock()
-	defer r.errMu.Unlock()
-	if r.err == nil {
-		r.err = err
-	}
+	r.err = err
+	r.errMu.Unlock()
 }
 
 func (r *walReader) Err() error {
