@@ -2339,3 +2339,41 @@ func TestChecksum(t *testing.T) {
 		}
 	}
 }
+
+// Packets to multicast and limited broadcast destinations are dropped rather than opening sessions
+// or receiving replies, while unicast traffic from the same host still passes.
+func TestNoSessionsForMulticastOrBroadcast(t *testing.T) {
+	for _, test := range []struct {
+		src, dst string
+		many     []string
+	}{
+		{"10.0.0.1:1234", "10.0.0.2:53", []string{"224.0.0.251:5353", "239.255.255.250:1900", "224.0.0.252:5355", "239.255.255.250:3702", "255.255.255.255:67"}},
+		{"[fd00::1]:1234", "[fd00::2]:53", []string{"[ff02::fb]:5353", "[ff02::c]:1900", "[ff02::1:3]:5355", "[ff05::c]:3702"}},
+	} {
+		conns := make(chan accepted, len(test.many)+1)
+		p, l := newPeer(t, test.src, test.dst)
+		newTestStack(t, l, accept(conns))
+		unicastDst := p.dst
+		for i, to := range test.many {
+			dst := netip.MustParseAddrPort(to)
+			l.in <- summed(udpPacket(netip.AddrPortFrom(p.src.Addr(), p.src.Port()+1+uint16(i)), dst, []byte("discovery")))
+			l.in <- summed(ping(p.src.Addr(), dst.Addr()))
+			p.dst = dst
+			p.send(p.seq, tcpSyn, nil, nil)
+		}
+		p.dst = unicastDst
+		l.in <- summed(udpPacket(p.src, unicastDst, []byte("query")))
+		a := take(t, conns)
+		a.conn.Close()
+		if a.dest.Address.IP().String() != unicastDst.Addr().String() || a.dest.Port.Value() != unicastDst.Port() {
+			t.Fatalf("unexpected session to %v", a.dest)
+		}
+		p.silent(50 * time.Millisecond)
+		select {
+		case a := <-conns:
+			a.conn.Close()
+			t.Fatalf("unexpected session to %v", a.dest)
+		default:
+		}
+	}
+}
