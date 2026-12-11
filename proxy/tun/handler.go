@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/xtls/xray-core/app/policy"
@@ -21,6 +22,22 @@ import (
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
+
+// FlowAdmission decides whether an incoming TUN flow may be dispatched.
+// Returning false closes the connection before routing.
+type FlowAdmission func(source, destination net.Destination) bool
+
+var flowAdmission atomic.Pointer[FlowAdmission]
+
+// RegisterFlowAdmission sets the admission callback for incoming TUN flows.
+// Pass nil to clear it.
+func RegisterFlowAdmission(f FlowAdmission) {
+	if f == nil {
+		flowAdmission.Store(nil)
+		return
+	}
+	flowAdmission.Store(&f)
+}
 
 // Handler is managing object that tie together tun interface, ip stack and dispatch connections to the routing
 type Handler struct {
@@ -217,11 +234,14 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 	// to close, send completion packets back to the network, and cleanup
 	defer conn.Close()
 
+	source := net.DestinationFromAddr(conn.RemoteAddr())
+	if admit := flowAdmission.Load(); admit != nil && !(*admit)(source, destination) {
+		return
+	}
+
 	ctx, cancel := context.WithCancel(t.ctx)
 	defer cancel()
 	ctx = c.ContextWithID(ctx, session.NewID())
-
-	source := net.DestinationFromAddr(conn.RemoteAddr())
 
 	inbound := session.Inbound{
 		Name:          "tun",

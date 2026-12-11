@@ -101,6 +101,45 @@ func (d *testDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination
 	return link.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(d.writePayload)})
 }
 
+func TestHandlerFlowAdmission(t *testing.T) {
+	t.Cleanup(func() { RegisterFlowAdmission(nil) })
+
+	dest := xnet.TCPDestination(xnet.LocalHostIP, 443)
+	run := func(wantDispatched bool) (xnet.Destination, xnet.Destination) {
+		t.Helper()
+		conn := &closableConn{testConn: newTestConn([]byte("hi"))}
+		dispatcher := &testDispatcher{writePayload: []byte("ok")}
+		h := &Handler{ctx: t.Context(), config: &Config{}, dispatcher: dispatcher}
+		h.HandleConnection(conn, dest)
+		if dispatched := atomic.LoadInt32(&dispatcher.readBytes) > 0; dispatched != wantDispatched {
+			t.Fatalf("dispatched=%v, want %v", dispatched, wantDispatched)
+		}
+		if got := atomic.LoadInt32(&conn.closed); got != 1 {
+			t.Fatalf("connection closed %d times, want 1", got)
+		}
+		return xnet.DestinationFromAddr(conn.RemoteAddr()), dest
+	}
+
+	run(true)
+
+	var allowed bool
+	var gotSrc, gotDst xnet.Destination
+	RegisterFlowAdmission(func(src, dst xnet.Destination) bool {
+		gotSrc, gotDst = src, dst
+		return allowed
+	})
+	for _, allow := range []bool{false, true} {
+		allowed = allow
+		wantSrc, wantDst := run(allow)
+		if gotSrc != wantSrc || gotDst != wantDst {
+			t.Fatalf("admit got (%v, %v), want (%v, %v)", gotSrc, gotDst, wantSrc, wantDst)
+		}
+	}
+
+	RegisterFlowAdmission(nil)
+	run(true)
+}
+
 // closableConn is a connection that is its own writer, as the ones of the stack are
 type closableConn struct {
 	*testConn
