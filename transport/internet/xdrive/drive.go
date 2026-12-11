@@ -502,7 +502,10 @@ func (s *driveStorage) requestAttempts(ctx context.Context, lane driveLane, meth
 				return false, errors.New("Drive metadata retry returned HTTP 401") // The next priority poll refreshes the token.
 			}
 			unauthorized++
-			return unauthorized == 1, authError("401")
+			if unauthorized == 1 {
+				return true, errors.New("Drive rejected the current access token (HTTP 401)")
+			}
+			return false, authError("401")
 		}
 		err = fmt.Errorf("Drive %s: HTTP %d: %s", method, status, detail)
 		if (method == http.MethodPost || method == http.MethodPatch) && (status == 400 || status == 413) {
