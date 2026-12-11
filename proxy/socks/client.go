@@ -118,7 +118,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 	var newCtx context.Context
 	var newCancel context.CancelFunc
 	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
+		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
 	}
 
 	ctx, cancel := context.WithCancel(ctx)

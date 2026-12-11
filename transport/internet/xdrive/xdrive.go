@@ -203,6 +203,9 @@ type announcementCleanup struct {
 }
 
 func Serve(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (internet.Listener, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	config, err := streamConfig(streamSettings)
 	if err != nil {
 		return nil, err
@@ -213,7 +216,7 @@ func Serve(ctx context.Context, address net.Address, port net.Port, streamSettin
 		return nil, err
 	}
 
-	listenerCtx, cancel := context.WithCancel(context.Background())
+	listenerCtx, cancel := context.WithCancel(ctx)
 	listener := &Listener{
 		ctx:           listenerCtx,
 		cancel:        cancel,
@@ -293,7 +296,7 @@ func (l *Listener) acceptPending(logCtx context.Context) (bool, error) {
 			}
 			if conn != nil {
 				accepted = true
-				l.addConn(conn)
+				l.addConn(l.ctx, conn)
 			}
 		}
 		l.announcements[listed.Name] = a

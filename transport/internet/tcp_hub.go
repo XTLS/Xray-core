@@ -8,7 +8,8 @@ import (
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
-type ConnHandler func(stat.Connection)
+// ConnHandler receives a connection and its context, derived from the listener context.
+type ConnHandler func(ctx context.Context, conn stat.Connection)
 
 type ListenFunc func(ctx context.Context, address net.Address, port net.Port, settings *MemoryStreamConfig, handler ConnHandler) (Listener, error)
 
