@@ -8,13 +8,13 @@ import (
 	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/dice"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -109,7 +109,7 @@ func redirect(ctx context.Context, dst net.Destination, obt string, h outbound.H
 	ur, uw := pipe.New(pipe.OptionsFromContext(ctx)...)
 	dr, dw := pipe.New(pipe.OptionsFromContext(ctx)...)
 
-	go h.Dispatch(context.WithoutCancel(ctx), &transport.Link{Reader: ur, Writer: dw})
+	go h.Dispatch(context.WithoutCancel(ctx), &buf.Link{Reader: ur, Writer: dw})
 	var readerOpt cnc.ConnectionOption
 	if dst.Network == net.Network_TCP {
 		readerOpt = cnc.ConnectionOutputMulti(dr)

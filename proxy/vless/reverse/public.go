@@ -16,7 +16,6 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
-	"github.com/xtls/xray-core/transport"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -35,7 +34,7 @@ func NewPublicEndpoint(tag string, observer observatory.Observatory) *PublicEndp
 func (p *PublicEndpoint) Tag() string                          { return p.tag }
 func (p *PublicEndpoint) SenderSettings() *serial.TypedMessage { return nil }
 func (p *PublicEndpoint) ProxySettings() *serial.TypedMessage  { return nil }
-func (p *PublicEndpoint) Dispatch(ctx context.Context, link *transport.Link) {
+func (p *PublicEndpoint) Dispatch(ctx context.Context, link *buf.Link) {
 	reader, writer := link.Reader, link.Writer
 	if err := p.HandleConnection(ctx, link); err != nil {
 		errors.LogInfoInner(ctx, err, "failed to process reverse connection")
@@ -44,11 +43,11 @@ func (p *PublicEndpoint) Dispatch(ctx context.Context, link *transport.Link) {
 	}
 }
 
-func (p *PublicEndpoint) Accept(ctx context.Context, link *transport.Link) error {
+func (p *PublicEndpoint) Accept(ctx context.Context, link *buf.Link) error {
 	client := multiplex.NewClientWorker(ctx, *link, multiplex.ClientStrategy{})
 	target := net.UDPDestination(net.DomainAddress(internalDomain), 0)
 	controlCtx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: target}})
-	s := multiplex.NewSession(controlCtx, &transport.Link{Writer: buf.Discard})
+	s := multiplex.NewSession(controlCtx, &buf.Link{Writer: buf.Discard})
 	if !client.TryAdmit(controlCtx, s) {
 		client.Close()
 		return errors.New("failed to admit reverse control session")
@@ -94,7 +93,7 @@ func (p *PublicEndpoint) Close() error {
 	return nil
 }
 
-func (p *PublicEndpoint) HandleConnection(ctx context.Context, link *transport.Link) error {
+func (p *PublicEndpoint) HandleConnection(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if ob == nil {

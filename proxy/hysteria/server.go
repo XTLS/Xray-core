@@ -16,7 +16,6 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/hysteria/account"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/hysteria"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -127,7 +126,7 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 			addr:   addr.NetAddr(),
 		}
 
-		return dispatcher.DispatchLink(ctx, *addr, &transport.Link{
+		return dispatcher.DispatchLink(ctx, *addr, &buf.Link{
 			Reader: reader,
 			Writer: writer,
 		})
@@ -169,7 +168,7 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 			return err
 		}
 
-		return dispatcher.DispatchLink(ctx, dest, &transport.Link{
+		return dispatcher.DispatchLink(ctx, dest, &buf.Link{
 			Reader: buf.NewReader(conn),
 			Writer: bufferedWriter,
 		})

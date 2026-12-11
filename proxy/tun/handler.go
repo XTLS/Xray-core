@@ -18,7 +18,6 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/proxy"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
@@ -257,7 +256,7 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 		writer = &tunUDPStatsWriter{writer: writer, counter: t.downlinkCounter}
 	}
 
-	link := &transport.Link{
+	link := &buf.Link{
 		Reader: reader,
 		Writer: writer,
 	}

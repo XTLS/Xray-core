@@ -14,7 +14,6 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/proxy"
-	"github.com/xtls/xray-core/transport"
 )
 
 type testCounter struct {
@@ -87,11 +86,11 @@ func (d *testDispatcher) Close() error {
 	return nil
 }
 
-func (d *testDispatcher) Dispatch(context.Context, xnet.Destination) (*transport.Link, error) {
+func (d *testDispatcher) Dispatch(context.Context, xnet.Destination) (*buf.Link, error) {
 	return nil, nil
 }
 
-func (d *testDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *transport.Link) error {
+func (d *testDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *buf.Link) error {
 	mb, err := link.Reader.ReadMultiBuffer()
 	if err != nil {
 		return err
@@ -125,7 +124,7 @@ type closingDispatcher struct {
 	closed int32
 }
 
-func (d *closingDispatcher) DispatchLink(_ context.Context, _ xnet.Destination, link *transport.Link) error {
+func (d *closingDispatcher) DispatchLink(_ context.Context, _ xnet.Destination, link *buf.Link) error {
 	common.Close(link.Writer)
 	d.closed = atomic.LoadInt32(&d.conn.closed)
 	return nil
@@ -184,7 +183,7 @@ type blockingDispatcher struct {
 	entered chan struct{}
 }
 
-func (d *blockingDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *transport.Link) error {
+func (d *blockingDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *buf.Link) error {
 	close(d.entered)
 	<-ctx.Done()
 	return ctx.Err()

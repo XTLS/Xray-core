@@ -18,7 +18,6 @@ import (
 	"github.com/xtls/xray-core/common/protocol/dns"
 	udp_proto "github.com/xtls/xray-core/common/protocol/udp"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/udp"
 	"golang.org/x/net/dns/dnsmessage"
@@ -90,12 +89,12 @@ type localUDPDispatcher struct {
 	routing.Dispatcher
 }
 
-func (*localUDPDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (*localUDPDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	conn, err := internet.DialSystem(ctx, dest, nil)
 	if err != nil {
 		return nil, err
 	}
-	return &transport.Link{
+	return &buf.Link{
 		Reader: &struct {
 			buf.Reader
 			io.Closer

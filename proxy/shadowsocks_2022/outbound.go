@@ -14,7 +14,6 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/proxy"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 )
 
@@ -63,7 +62,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
 	}, nil
 }
 
-func (o *Outbound) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+func (o *Outbound) Process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {

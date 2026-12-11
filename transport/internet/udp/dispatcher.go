@@ -16,13 +16,12 @@ import (
 	"github.com/xtls/xray-core/common/protocol/udp"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/signal/done"
-	"github.com/xtls/xray-core/transport"
 )
 
 type ResponseCallback func(ctx context.Context, packet *udp.Packet)
 
 type connEntry struct {
-	link   *transport.Link
+	link   *buf.Link
 	timer  *signal.ActivityTimer
 	cancel context.CancelFunc
 	closed atomic.Bool

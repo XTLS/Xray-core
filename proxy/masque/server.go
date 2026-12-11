@@ -21,7 +21,6 @@ import (
 	"github.com/xtls/xray-core/proxy"
 	xtun "github.com/xtls/xray-core/proxy/tun"
 	"github.com/xtls/xray-core/proxy/wireguard"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/masque"
 	"github.com/xtls/xray-core/transport/internet/masque/connectip"
@@ -536,7 +535,7 @@ func (s *Server) HandleConnection(conn net.Conn, dest net.Destination) {
 	if dest.Network == net.Network_TCP {
 		writer = &xtun.TCPWriter{Writer: writer}
 	}
-	link := &transport.Link{
+	link := &buf.Link{
 		Reader: &buf.TimeoutWrapperReader{Reader: buf.NewReader(conn)},
 		Writer: writer,
 	}

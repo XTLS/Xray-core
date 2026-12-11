@@ -22,7 +22,6 @@ import (
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vmess"
 	"github.com/xtls/xray-core/proxy/vmess/encoding"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -251,7 +250,7 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		return errors.New("failed to start decoding response").Base(err)
 	}
 	writer.SetFlushNext()
-	link := &transport.Link{Reader: bodyReader, Writer: bodyWriter}
+	link := &buf.Link{Reader: bodyReader, Writer: bodyWriter}
 
 	if request.Command == protocol.RequestCommandMux {
 		worker := multiplex.NewServerWorker(ctx, dispatcher.DispatchLink, link)

@@ -28,7 +28,6 @@ import (
 	"github.com/xtls/xray-core/proxy/vless/encryption"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vless/reverse"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -116,7 +115,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		}
 		handler.closeReverse = reverse.StartIntranet(rvsCtx,
 			deps.Dispatcher.DispatchLink,
-			func(ctx context.Context) (context.Context, *transport.Link, error) {
+			func(ctx context.Context) (context.Context, *buf.Link, error) {
 				return handler.process(ctx, nil, dialer, protocol.RequestCommandRvs)
 			})
 	}
@@ -127,7 +126,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 			network = settings.ProtocolName
 		}
 		handler.multiplex = multiplex.NewClient(handler.ctx, muxConfig, network,
-			func(ctx context.Context) (context.Context, *transport.Link, error) {
+			func(ctx context.Context) (context.Context, *buf.Link, error) {
 				return handler.process(ctx, nil, dialer, protocol.RequestCommandMux)
 			})
 	}
@@ -145,7 +144,7 @@ func (h *Handler) Close() error {
 }
 
 // Process implements proxy.Outbound.Process().
-func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
 	if handled, err := h.multiplex.Dispatch(ctx, link); handled {
 		return err
 	}
@@ -153,7 +152,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	return err
 }
 
-func (h *Handler) process(ctx context.Context, link *transport.Link, dialer internet.Dialer, command protocol.RequestCommand) (nativeCtx context.Context, nativeLink *transport.Link, err error) {
+func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.Dialer, command protocol.RequestCommand) (nativeCtx context.Context, nativeLink *buf.Link, err error) {
 	native := command != 0
 	if native {
 		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: h.server.Destination}})
