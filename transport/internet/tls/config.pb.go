@@ -207,8 +207,17 @@ type Config struct {
 	EchSocketSettings    *internet.SocketConfig `protobuf:"bytes,21,opt,name=ech_socket_settings,json=echSocketSettings,proto3" json:"ech_socket_settings,omitempty"`
 	PinnedPeerCertSha256 [][]byte               `protobuf:"bytes,22,rep,name=pinned_peer_cert_sha256,json=pinnedPeerCertSha256,proto3" json:"pinned_peer_cert_sha256,omitempty"`
 	UseSystemCa          bool                   `protobuf:"varint,23,opt,name=use_system_ca,json=useSystemCa,proto3" json:"use_system_ca,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// SNI to forge in the spoofed ClientHello sent via raw sockets before
+	// the real TLS handshake (sing-box style TLS spoofing).
+	Spoof string `protobuf:"bytes,24,opt,name=spoof,proto3" json:"spoof,omitempty"`
+	// How the spoofed ClientHello is corrupted to evade DPI: "wrong-sequence"
+	// (default), "wrong-checksum", "wrong-ack", "wrong-md5" or
+	// "wrong-timestamp".
+	SpoofMethod string `protobuf:"bytes,25,opt,name=spoof_method,json=spoofMethod,proto3" json:"spoof_method,omitempty"`
+	// Number of times to inject the fake ClientHello (0 or 1 = single-shot).
+	SpoofCount    int32 `protobuf:"varint,26,opt,name=spoof_count,json=spoofCount,proto3" json:"spoof_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Config) Reset() {
@@ -367,6 +376,27 @@ func (x *Config) GetUseSystemCa() bool {
 	return false
 }
 
+func (x *Config) GetSpoof() string {
+	if x != nil {
+		return x.Spoof
+	}
+	return ""
+}
+
+func (x *Config) GetSpoofMethod() string {
+	if x != nil {
+		return x.SpoofMethod
+	}
+	return ""
+}
+
+func (x *Config) GetSpoofCount() int32 {
+	if x != nil {
+		return x.SpoofCount
+	}
+	return 0
+}
+
 var File_transport_internet_tls_config_proto protoreflect.FileDescriptor
 
 const file_transport_internet_tls_config_proto_rawDesc = "" +
@@ -385,7 +415,7 @@ const file_transport_internet_tls_config_proto_rawDesc = "" +
 	"\x05Usage\x12\x10\n" +
 	"\fENCIPHERMENT\x10\x00\x12\x14\n" +
 	"\x10AUTHORITY_VERIFY\x10\x01\x12\x13\n" +
-	"\x0fAUTHORITY_ISSUE\x10\x02\"\xca\x06\n" +
+	"\x0fAUTHORITY_ISSUE\x10\x02\"\xa4\a\n" +
 	"\x06Config\x12J\n" +
 	"\vcertificate\x18\x02 \x03(\v2(.xray.transport.internet.tls.CertificateR\vcertificate\x12\x1f\n" +
 	"\vserver_name\x18\x03 \x01(\tR\n" +
@@ -407,7 +437,11 @@ const file_transport_internet_tls_config_proto_rawDesc = "" +
 	"\x0fech_config_list\x18\x13 \x01(\tR\rechConfigList\x12U\n" +
 	"\x13ech_socket_settings\x18\x15 \x01(\v2%.xray.transport.internet.SocketConfigR\x11echSocketSettings\x125\n" +
 	"\x17pinned_peer_cert_sha256\x18\x16 \x03(\fR\x14pinnedPeerCertSha256\x12\"\n" +
-	"\ruse_system_ca\x18\x17 \x01(\bR\vuseSystemCaBs\n" +
+	"\ruse_system_ca\x18\x17 \x01(\bR\vuseSystemCa\x12\x14\n" +
+	"\x05spoof\x18\x18 \x01(\tR\x05spoof\x12!\n" +
+	"\fspoof_method\x18\x19 \x01(\tR\vspoofMethod\x12\x1f\n" +
+	"\vspoof_count\x18\x1a \x01(\x05R\n" +
+	"spoofCountBs\n" +
 	"\x1fcom.xray.transport.internet.tlsP\x01Z0github.com/xtls/xray-core/transport/internet/tls\xaa\x02\x1bXray.Transport.Internet.Tlsb\x06proto3"
 
 var (
