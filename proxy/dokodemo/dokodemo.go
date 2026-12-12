@@ -68,6 +68,7 @@ func (d *DokodemoDoor) policy() policy.Session {
 // Process implements proxy.Inbound.
 func (d *DokodemoDoor) Process(ctx context.Context, network net.Network, conn stat.Connection, dispatcher routing.Dispatcher) error {
 	errors.LogDebug(ctx, "processing connection from: ", conn.RemoteAddr())
+	inbound := session.InboundFromContext(ctx)
 	// forward to TCP if from UNIX
 	if network == net.Network_UNIX {
 		network = net.Network_TCP
@@ -80,6 +81,11 @@ func (d *DokodemoDoor) Process(ctx context.Context, network net.Network, conn st
 
 	if !d.config.FollowRedirect {
 		host, port, err := net.SplitHostPort(conn.LocalAddr().String())
+		// UDP transports can report a synthetic local address. Use the configured
+		// port when set and keep the bound port for listeners configured with port 0.
+		if network == net.Network_UDP && inbound.Gateway.Port != 0 {
+			port = inbound.Gateway.Port.String()
+		}
 		if dest.Address == nil {
 			if err != nil {
 				dest.Address = net.DomainAddress("localhost")
@@ -131,7 +137,6 @@ func (d *DokodemoDoor) Process(ctx context.Context, network net.Network, conn st
 		return errors.New("unable to get destination")
 	}
 
-	inbound := session.InboundFromContext(ctx)
 	inbound.Name = "dokodemo-door"
 	inbound.CanSpliceCopy = 1
 	inbound.User = &protocol.MemoryUser{
