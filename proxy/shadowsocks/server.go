@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -17,7 +18,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/udp"
 )
@@ -29,7 +30,8 @@ type Server struct {
 }
 
 // NewServer create a new Shadowsocks server.
-func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
+func NewServer(ctx context.Context, config *ServerConfig, _ *proxyman.AlwaysOnInboundHandler) (*Server, error) {
+	instance := runtime.MustFromContext(ctx)
 	validator := new(Validator)
 	for _, user := range config.Users {
 		u, err := user.ToMemoryUser()
@@ -42,11 +44,10 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 		}
 	}
 
-	deps := proxy.DependenciesFromContext(ctx)
 	s := &Server{
 		config:        config,
 		validator:     validator,
-		policyManager: deps.Policy,
+		policyManager: instance.Policy,
 	}
 
 	return s, nil

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -15,14 +16,15 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
-func New(ctx context.Context, config *Config) (*DokodemoDoor, error) {
+func New(ctx context.Context, config *Config, parent *proxyman.AlwaysOnInboundHandler) (*DokodemoDoor, error) {
+	instance := runtime.MustFromContext(ctx)
 	d := new(DokodemoDoor)
-	return d, d.Init(config, proxy.DependenciesFromContext(ctx).Policy, session.SockoptFromContext(ctx))
+	return d, d.Init(config, instance.Policy, parent.StreamSettings().SocketSettings.GetMark())
 }
 
 type DokodemoDoor struct {
@@ -31,11 +33,11 @@ type DokodemoDoor struct {
 	rewriteAddress net.Address
 	rewritePort    net.Port
 	portMap        map[string]string
-	sockopt        *session.Sockopt
+	mark           int32
 }
 
 // Init initializes the DokodemoDoor instance with necessary parameters.
-func (d *DokodemoDoor) Init(config *Config, pm *policy.Instance, sockopt *session.Sockopt) error {
+func (d *DokodemoDoor) Init(config *Config, pm *policy.Instance, mark int32) error {
 	if len(config.AllowedNetworks) == 0 {
 		return errors.New("no network specified")
 	}
@@ -44,7 +46,7 @@ func (d *DokodemoDoor) Init(config *Config, pm *policy.Instance, sockopt *sessio
 	d.rewritePort = net.Port(config.RewritePort)
 	d.portMap = config.PortMap
 	d.policyManager = pm
-	d.sockopt = sockopt
+	d.mark = mark
 
 	return nil
 }
@@ -171,10 +173,7 @@ func (d *DokodemoDoor) Process(ctx context.Context, network net.Network, conn st
 				IP:   dest.Address.IP(),
 				Port: int(dest.Port),
 			}
-			var mark int
-			if d.sockopt != nil {
-				mark = int(d.sockopt.Mark)
-			}
+			mark := int(d.mark)
 			pConn, err := FakeUDP(addr, mark)
 			if err != nil {
 				return err

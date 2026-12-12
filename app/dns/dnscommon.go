@@ -254,7 +254,7 @@ L:
 	return ipRecord, nil
 }
 
-// toDnsContext create a new background context with parent inbound, session and dns log
+// toDnsContext starts a DNS session at the instance root with the caller's inbound and content.
 func toDnsContext(ctx context.Context, addr string) context.Context {
 	dnsCtx := session.DetachedContext(ctx)
 	if inbound := session.InboundFromContext(ctx); inbound != nil {

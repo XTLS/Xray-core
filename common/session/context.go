@@ -4,7 +4,6 @@ import (
 	"context"
 	_ "unsafe"
 
-	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/net"
@@ -18,16 +17,12 @@ const (
 	outboundSessionKey        ctx.SessionKey = 2
 	contentSessionKey         ctx.SessionKey = 3
 	isReverseMuxKey           ctx.SessionKey = 4  // is reverse mux
-	sockoptSessionKey         ctx.SessionKey = 5  // used by dokodemo to only receive sockopt.Mark
 	trackedConnectionErrorKey ctx.SessionKey = 6  // used by observer to get outbound error
 	dispatcherKey             ctx.SessionKey = 7  // used by ss2022 inbounds to get dispatcher
 	timeoutOnlyKey            ctx.SessionKey = 8  // mux context's child contexts to only cancel when its own traffic times out
 	allowedNetworkKey         ctx.SessionKey = 9  // muxcool server control incoming request tcp/udp
-	fullHandlerKey            ctx.SessionKey = 10 // outbound gets full handler
 	mitmAlpn11Key             ctx.SessionKey = 11 // used by TLS dialer
 	mitmServerNameKey         ctx.SessionKey = 12 // used by TLS dialer
-
-	streamSettingsKey ctx.SessionKey = 13
 )
 
 func ContextWithInbound(ctx context.Context, inbound *Inbound) context.Context {
@@ -93,17 +88,6 @@ func IsReverseMuxFromContext(ctx context.Context) bool {
 	return false
 }
 
-func ContextWithSockopt(ctx context.Context, s *Sockopt) context.Context {
-	return context.WithValue(ctx, sockoptSessionKey, s)
-}
-
-func SockoptFromContext(ctx context.Context) *Sockopt {
-	if sockopt, ok := ctx.Value(sockoptSessionKey).(*Sockopt); ok {
-		return sockopt
-	}
-	return nil
-}
-
 func GetForcedOutboundTagFromContext(ctx context.Context) string {
 	if ContentFromContext(ctx) == nil {
 		return ""
@@ -167,17 +151,6 @@ func AllowedNetworkFromContext(ctx context.Context) net.Network {
 	return net.Network_Unknown
 }
 
-func ContextWithFullHandler(ctx context.Context, handler outbound.Handler) context.Context {
-	return context.WithValue(ctx, fullHandlerKey, handler)
-}
-
-func FullHandlerFromContext(ctx context.Context) outbound.Handler {
-	if val, ok := ctx.Value(fullHandlerKey).(outbound.Handler); ok {
-		return val
-	}
-	return nil
-}
-
 func ContextWithMitmAlpn11(ctx context.Context, alpn11 bool) context.Context {
 	return context.WithValue(ctx, mitmAlpn11Key, alpn11)
 }
@@ -198,12 +171,4 @@ func MitmServerNameFromContext(ctx context.Context) string {
 		return val
 	}
 	return ""
-}
-
-func ContextWithStreamSettings(ctx context.Context, streamSettings any) context.Context {
-	return context.WithValue(ctx, streamSettingsKey, streamSettings)
-}
-
-func StreamSettingsFromContext(ctx context.Context) any {
-	return ctx.Value(streamSettingsKey)
 }

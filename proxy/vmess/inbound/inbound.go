@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -18,7 +19,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/uuid"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vmess"
 	"github.com/xtls/xray-core/proxy/vmess/encoding"
@@ -108,10 +109,10 @@ type Handler struct {
 }
 
 // New creates a new VMess inbound handler.
-func New(ctx context.Context, config *Config) (*Handler, error) {
-	deps := proxy.DependenciesFromContext(ctx)
+func New(ctx context.Context, config *Config, _ *proxyman.AlwaysOnInboundHandler) (*Handler, error) {
+	instance := runtime.MustFromContext(ctx)
 	handler := &Handler{
-		policyManager:  deps.Policy,
+		policyManager:  instance.Policy,
 		clients:        vmess.NewTimedUserValidator(),
 		usersByEmail:   newUserByEmail(config.GetDefaultValue()),
 		sessionHistory: encoding.NewSessionHistory(),

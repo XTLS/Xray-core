@@ -8,8 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xtls/xray-core/app/dns/types"
+	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -19,17 +20,17 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-func New(ctx context.Context, config *Config) (*Handler, error) {
+func New(ctx context.Context, config *Config, _ *proxyman.Handler) (*Handler, error) {
+	instance := runtime.MustFromContext(ctx)
 	h := new(Handler)
-	deps := proxy.DependenciesFromContext(ctx)
-	h.fdns = deps.FakeDNS
-	if err := h.Init(config, deps.DNS, deps.Policy); err != nil {
+	h.fdns = instance.FakeDNS
+	if err := h.Init(config, instance.DNSClient, instance.Policy); err != nil {
 		return nil, err
 	}
 	return h, nil
