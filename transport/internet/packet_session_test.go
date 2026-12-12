@@ -123,6 +123,14 @@ func TestListenPacketSessions(t *testing.T) {
 
 	require.NoError(t, a.conn.Close())
 	require.ErrorIs(t, a.ctx.Err(), context.Canceled)
+	// A protocol session can still receive a reply after its receive queue closes.
+	_, err = a.conn.Write([]byte("late"))
+	require.NoError(t, err)
+	n, err = first.Read(reply[:])
+	require.NoError(t, err)
+	require.Equal(t, "late", string(reply[:n]))
+	require.EqualValues(t, len("replylate"), downlink.Value())
+
 	sendSessionPacket(t, first, "replacement")
 	replacement := acceptPacketSession(t, accepted)
 	require.NotSame(t, a.conn, replacement.conn)
@@ -137,6 +145,8 @@ func TestListenPacketSessions(t *testing.T) {
 		blockedRead <- err
 	}()
 	require.NoError(t, listener.Close())
+	_, err = a.conn.Write([]byte("closed"))
+	require.Error(t, err)
 	require.ErrorIs(t, b.ctx.Err(), context.Canceled)
 	require.ErrorIs(t, replacement.ctx.Err(), context.Canceled)
 	select {

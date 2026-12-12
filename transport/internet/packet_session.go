@@ -2,7 +2,6 @@ package internet
 
 import (
 	"context"
-	"io"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -245,9 +244,7 @@ func (c *packetConn) recordRead(size int32) {
 }
 
 func (c *packetConn) Write(b []byte) (int, error) {
-	if c.ctx.Err() != nil {
-		return 0, io.ErrClosedPipe
-	}
+	// Protocol sessions may outlive the receive queue and reply through the shared socket.
 	n, err := c.listener.hub.WriteTo(b, c.source)
 	if c.listener.downlink != nil {
 		c.listener.downlink.Add(int64(n))
