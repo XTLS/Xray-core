@@ -63,7 +63,10 @@ func configFromTransport(h2 *Transport) http2Config {
 
 	if h2.t1 != nil {
 		fillNetHTTPConfig(&conf, h2.t1.HTTP2)
+	} else {
+		fillNetHTTPConfig(&conf, h2.HTTP2)
 	}
+
 	setConfigDefaults(&conf, false)
 	return conf
 }

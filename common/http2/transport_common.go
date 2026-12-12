@@ -46,6 +46,9 @@ func ConfigureTransports(t1 *http.Transport) (*Transport, error) {
 //
 // Deprecated: Use [http.Transport] instead.
 type Transport struct {
+	// HTTP2 configures a standalone HTTP/2 transport.
+	HTTP2 *http.HTTP2Config
+
 	// DialTLSContext specifies an optional dial function with context for
 	// creating TLS connections for requests.
 	//

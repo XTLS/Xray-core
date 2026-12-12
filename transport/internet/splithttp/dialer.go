@@ -95,8 +95,17 @@ func (d *dialer) getHTTPClient(ctx context.Context, dest net.Destination, stream
 			xmuxConfig = *transportConfig.Xmux
 		}
 
+		var h2Config *http.HTTP2Config
+		if decideHTTPVersion(tls.ConfigFromStreamSettings(streamSettings), realityConfig) == "2" {
+			var err error
+			h2Config, err = transportConfig.parseH2Params()
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+
 		xmuxManager = NewXmuxManager(xmuxConfig, func() XmuxConn {
-			return createHTTPClient(d.ctx, dest, streamSettings)
+			return createHTTPClient(d.ctx, dest, streamSettings, h2Config)
 		})
 		d.xmux[key] = xmuxManager
 	}
@@ -124,7 +133,7 @@ func decideHTTPVersion(tlsConfig *tls.Config, realityConfig *reality.Config) str
 	return "2"
 }
 
-func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) DialerClient {
+func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig, h2Config *http.HTTP2Config) DialerClient {
 	tlsConfig := tls.ConfigFromStreamSettings(streamSettings)
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 
@@ -255,6 +264,7 @@ func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSet
 			keepAlivePeriod = 0
 		}
 		transport = &http2.Transport{
+			HTTP2: h2Config,
 			DialTLSContext: func(ctxInner context.Context, network string, addr string, cfg *gotls.Config) (net.Conn, error) {
 				return dialContext(ctxInner)
 			},
