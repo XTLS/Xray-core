@@ -575,6 +575,7 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 		if config := reality.ConfigFromStreamSettings(streamSettings); config != nil {
 			l.listener = reality.NewListener(l.ctx, l.listener, config.GetREALITYConfig())
 		}
+		l.listener = internet.NewOnceCloseListener(l.listener)
 
 		handler.localAddr = l.listener.Addr()
 
@@ -628,10 +629,15 @@ func (ln *Listener) Addr() net.Addr {
 func (ln *Listener) Close() error {
 	if ln.h3server != nil {
 		return ln.h3server.Close()
-	} else if ln.listener != nil {
-		return ln.server.Close()
 	}
-	return errors.New("listener does not have an HTTP/3 server or a net.listener")
+	if ln.listener == nil {
+		return errors.New("listener does not have an HTTP/3 server or a net.listener")
+	}
+	if err := ln.server.Close(); err != nil {
+		return err
+	}
+	// Serve may not have registered the listener with the server yet.
+	return ln.listener.Close()
 }
 
 func getTLSConfig(streamSettings *internet.MemoryStreamConfig) *gotls.Config {

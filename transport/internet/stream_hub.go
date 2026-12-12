@@ -2,6 +2,7 @@ package internet
 
 import (
 	"context"
+	"sync"
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -16,6 +17,19 @@ type ListenFunc func(ctx context.Context, address net.Address, port net.Port, se
 type Listener interface {
 	Close() error
 	Addr() net.Addr
+}
+
+type onceCloseListener struct {
+	net.Listener
+	close func() error
+}
+
+func (l *onceCloseListener) Close() error { return l.close() }
+
+// NewOnceCloseListener lets the transport and its server close the same
+// listener without running the underlying Close more than once.
+func NewOnceCloseListener(listener net.Listener) net.Listener {
+	return &onceCloseListener{Listener: listener, close: sync.OnceValue(listener.Close)}
 }
 
 // ListenStream listens for stream connections on an IP address or Unix socket.
