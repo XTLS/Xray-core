@@ -81,20 +81,29 @@ func (d *DokodemoDoor) Process(ctx context.Context, network net.Network, conn st
 
 	if !d.config.FollowRedirect {
 		host, port, err := net.SplitHostPort(conn.LocalAddr().String())
-		// UDP transports can report a synthetic local address. Use the configured
-		// port when set and keep the bound port for listeners configured with port 0.
-		if network == net.Network_UDP && inbound.Gateway.Port != 0 {
-			port = inbound.Gateway.Port.String()
-		}
-		if dest.Address == nil {
-			if err != nil {
-				dest.Address = net.DomainAddress("localhost")
-			} else {
-				if strings.Contains(host, ".") {
+		// UDP transports can report a synthetic local address. Prefer the
+		// configured IP family and port, keeping the bound port for port 0.
+		if network == net.Network_UDP {
+			if addr := inbound.Gateway.Address; dest.Address == nil && addr != nil {
+				switch addr.Family() {
+				case net.AddressFamilyIPv4:
 					dest.Address = net.LocalHostIP
-				} else {
+				case net.AddressFamilyIPv6:
 					dest.Address = net.LocalHostIPv6
 				}
+			}
+			if inbound.Gateway.Port != 0 {
+				port = inbound.Gateway.Port.String()
+			}
+		}
+		if dest.Address == nil {
+			switch {
+			case err != nil:
+				dest.Address = net.LocalHostDomain
+			case strings.Contains(host, "."):
+				dest.Address = net.LocalHostIP
+			default:
+				dest.Address = net.LocalHostIPv6
 			}
 		}
 		if dest.Port == 0 && port != "" {

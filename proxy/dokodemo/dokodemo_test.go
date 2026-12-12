@@ -34,35 +34,47 @@ func (d packetDispatcher) DispatchLink(ctx context.Context, dest net.Destination
 	return d.dispatchLink(ctx, dest, link)
 }
 
-func TestUDPConfiguredPort(t *testing.T) {
+func TestUDPConfiguredDestination(t *testing.T) {
 	const configuredPort net.Port = 12345
 	for _, test := range []struct {
 		name           string
+		configuredAddr net.Address
 		configuredPort net.Port
 		syntheticPort  bool
+		rewriteAddr    *net.IPOrDomain
 		rewritePort    uint32
 		mapPort        bool
+		wantAddr       net.Address
 		wantPort       net.Port
 	}{
+		{name: "IPv6 listener with synthetic IPv4 local address", configuredAddr: net.LocalHostIPv6, configuredPort: configuredPort, syntheticPort: true, wantAddr: net.LocalHostIPv6, wantPort: configuredPort},
+		{name: "IPv6 wildcard with assigned port", configuredAddr: net.AnyIPv6, wantAddr: net.LocalHostIPv6},
+		{name: "explicit rewrite address", configuredAddr: net.LocalHostIPv6, configuredPort: configuredPort, syntheticPort: true, rewriteAddr: net.NewIPOrDomain(net.LocalHostIP), wantPort: configuredPort},
+		{name: "localhost falls back to local family", configuredAddr: net.LocalHostDomain, configuredPort: configuredPort, syntheticPort: true, wantPort: configuredPort},
 		{name: "inherit configured port", configuredPort: configuredPort, syntheticPort: true, wantPort: configuredPort},
-		{name: "map configured port", configuredPort: configuredPort, syntheticPort: true, rewritePort: 9000, mapPort: true, wantPort: 8080},
+		{name: "map configured port", configuredAddr: net.LocalHostIPv6, configuredPort: configuredPort, syntheticPort: true, rewritePort: 9000, mapPort: true, wantPort: 8080},
 		{name: "explicit rewrite port", configuredPort: configuredPort, syntheticPort: true, rewritePort: 9000, wantPort: 9000},
 		{name: "prefer configured over different bound port", configuredPort: configuredPort, wantPort: configuredPort},
 		{name: "inherit assigned port"},
 		{name: "map assigned port", mapPort: true, rewritePort: 9000, wantPort: 8080},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			if test.configuredAddr == nil {
+				test.configuredAddr = net.LocalHostIP
+			}
+			if test.wantAddr == nil {
+				test.wantAddr = net.LocalHostIP
+			}
 			socket, err := stdnet.ListenUDP("udp4", &net.UDPAddr{IP: stdnet.IPv4(127, 0, 0, 1)})
 			require.NoError(t, err)
 			defer socket.Close()
 
 			socketAddr := socket.LocalAddr().(*net.UDPAddr)
-			wantLocalPort := net.Port(socketAddr.Port)
 			var packetConn net.PacketConn = socket
 			if test.syntheticPort {
 				packetConn = syntheticPortPacketConn{socket}
-				wantLocalPort = 0
 			}
+			wantLocal := net.DestinationFromAddr(packetConn.LocalAddr())
 			stream := &internet.MemoryStreamConfig{
 				FinalMask: finalmask.NewFinalMask(nil, nil, nil, nil, nil, func(context.Context, net.Addr) (net.PacketConn, error) {
 					return packetConn, nil
@@ -78,23 +90,23 @@ func TestUDPConfiguredPort(t *testing.T) {
 			}
 			door := new(DokodemoDoor)
 			require.NoError(t, door.Init(&Config{
-				RewriteAddress:  net.NewIPOrDomain(net.LocalHostIP),
+				RewriteAddress:  test.rewriteAddr,
 				RewritePort:     test.rewritePort,
 				PortMap:         portMap,
 				AllowedNetworks: []net.Network{net.Network_UDP},
 			}, new(policy.Instance), 0))
 
 			type dispatchResult struct {
-				localPort net.Port
-				dest      net.Destination
-				payload   string
-				err       error
+				local   net.Destination
+				dest    net.Destination
+				payload string
+				err     error
 			}
 			results := make(chan dispatchResult, 1)
-			listener, err := internet.ListenPacketSessions(context.Background(), net.LocalHostIP, test.configuredPort, stream, func(ctx context.Context, conn stat.Connection) {
+			listener, err := internet.ListenPacketSessions(context.Background(), test.configuredAddr, test.configuredPort, stream, func(ctx context.Context, conn stat.Connection) {
 				defer conn.Close()
 				ctx = session.ContextWithInbound(ctx, &session.Inbound{
-					Gateway: net.UDPDestination(net.LocalHostIP, test.configuredPort),
+					Gateway: net.UDPDestination(test.configuredAddr, test.configuredPort),
 					Local:   net.DestinationFromAddr(conn.LocalAddr()),
 					Source:  net.DestinationFromAddr(conn.RemoteAddr()),
 				})
@@ -102,7 +114,7 @@ func TestUDPConfiguredPort(t *testing.T) {
 				dispatcher := packetDispatcher{dispatchLink: func(ctx context.Context, dest net.Destination, link *buf.Link) error {
 					mb, err := link.Reader.ReadMultiBuffer()
 					defer buf.ReleaseMulti(mb)
-					result = dispatchResult{localPort: session.InboundFromContext(ctx).Local.Port, dest: dest, payload: mb.String()}
+					result = dispatchResult{local: session.InboundFromContext(ctx).Local, dest: dest, payload: mb.String()}
 					return err
 				}}
 				result.err = door.Process(ctx, net.Network_UDP, conn, dispatcher)
@@ -124,8 +136,8 @@ func TestUDPConfiguredPort(t *testing.T) {
 			select {
 			case result := <-results:
 				require.NoError(t, result.err)
-				require.Equal(t, wantLocalPort, result.localPort)
-				require.Equal(t, net.UDPDestination(net.LocalHostIP, wantPort), result.dest)
+				require.Equal(t, wantLocal, result.local)
+				require.Equal(t, net.UDPDestination(test.wantAddr, wantPort), result.dest)
 				require.Equal(t, "packet", result.payload)
 			case <-time.After(2 * time.Second):
 				t.Fatal("UDP packet was not dispatched")
