@@ -9,7 +9,7 @@ package command
 import (
 	protocol "github.com/xtls/xray-core/common/protocol"
 	serial "github.com/xtls/xray-core/common/serial"
-	core "github.com/xtls/xray-core/core"
+	configpb "github.com/xtls/xray-core/core/configpb"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -113,8 +113,8 @@ func (x *RemoveUserOperation) GetEmail() string {
 }
 
 type AddInboundRequest struct {
-	state         protoimpl.MessageState     `protogen:"open.v1"`
-	Inbound       *core.InboundHandlerConfig `protobuf:"bytes,1,opt,name=inbound,proto3" json:"inbound,omitempty"`
+	state         protoimpl.MessageState         `protogen:"open.v1"`
+	Inbound       *configpb.InboundHandlerConfig `protobuf:"bytes,1,opt,name=inbound,proto3" json:"inbound,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -149,7 +149,7 @@ func (*AddInboundRequest) Descriptor() ([]byte, []int) {
 	return file_app_proxyman_command_command_proto_rawDescGZIP(), []int{2}
 }
 
-func (x *AddInboundRequest) GetInbound() *core.InboundHandlerConfig {
+func (x *AddInboundRequest) GetInbound() *configpb.InboundHandlerConfig {
 	if x != nil {
 		return x.Inbound
 	}
@@ -405,8 +405,8 @@ func (x *ListInboundsRequest) GetIsOnlyTags() bool {
 }
 
 type ListInboundsResponse struct {
-	state         protoimpl.MessageState       `protogen:"open.v1"`
-	Inbounds      []*core.InboundHandlerConfig `protobuf:"bytes,1,rep,name=inbounds,proto3" json:"inbounds,omitempty"`
+	state         protoimpl.MessageState           `protogen:"open.v1"`
+	Inbounds      []*configpb.InboundHandlerConfig `protobuf:"bytes,1,rep,name=inbounds,proto3" json:"inbounds,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -441,7 +441,7 @@ func (*ListInboundsResponse) Descriptor() ([]byte, []int) {
 	return file_app_proxyman_command_command_proto_rawDescGZIP(), []int{9}
 }
 
-func (x *ListInboundsResponse) GetInbounds() []*core.InboundHandlerConfig {
+func (x *ListInboundsResponse) GetInbounds() []*configpb.InboundHandlerConfig {
 	if x != nil {
 		return x.Inbounds
 	}
@@ -589,8 +589,8 @@ func (x *GetInboundUsersCountResponse) GetCount() int64 {
 }
 
 type AddOutboundRequest struct {
-	state         protoimpl.MessageState      `protogen:"open.v1"`
-	Outbound      *core.OutboundHandlerConfig `protobuf:"bytes,1,opt,name=outbound,proto3" json:"outbound,omitempty"`
+	state         protoimpl.MessageState          `protogen:"open.v1"`
+	Outbound      *configpb.OutboundHandlerConfig `protobuf:"bytes,1,opt,name=outbound,proto3" json:"outbound,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -625,7 +625,7 @@ func (*AddOutboundRequest) Descriptor() ([]byte, []int) {
 	return file_app_proxyman_command_command_proto_rawDescGZIP(), []int{13}
 }
 
-func (x *AddOutboundRequest) GetOutbound() *core.OutboundHandlerConfig {
+func (x *AddOutboundRequest) GetOutbound() *configpb.OutboundHandlerConfig {
 	if x != nil {
 		return x.Outbound
 	}
@@ -873,8 +873,8 @@ func (*ListOutboundsRequest) Descriptor() ([]byte, []int) {
 }
 
 type ListOutboundsResponse struct {
-	state         protoimpl.MessageState        `protogen:"open.v1"`
-	Outbounds     []*core.OutboundHandlerConfig `protobuf:"bytes,1,rep,name=outbounds,proto3" json:"outbounds,omitempty"`
+	state         protoimpl.MessageState            `protogen:"open.v1"`
+	Outbounds     []*configpb.OutboundHandlerConfig `protobuf:"bytes,1,rep,name=outbounds,proto3" json:"outbounds,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -909,7 +909,7 @@ func (*ListOutboundsResponse) Descriptor() ([]byte, []int) {
 	return file_app_proxyman_command_command_proto_rawDescGZIP(), []int{20}
 }
 
-func (x *ListOutboundsResponse) GetOutbounds() []*core.OutboundHandlerConfig {
+func (x *ListOutboundsResponse) GetOutbounds() []*configpb.OutboundHandlerConfig {
 	if x != nil {
 		return x.Outbounds
 	}
@@ -956,7 +956,7 @@ var File_app_proxyman_command_command_proto protoreflect.FileDescriptor
 
 const file_app_proxyman_command_command_proto_rawDesc = "" +
 	"\n" +
-	"\"app/proxyman/command/command.proto\x12\x19xray.app.proxyman.command\x1a\x1acommon/protocol/user.proto\x1a!common/serial/typed_message.proto\x1a\x11core/config.proto\"B\n" +
+	"\"app/proxyman/command/command.proto\x12\x19xray.app.proxyman.command\x1a\x1acommon/protocol/user.proto\x1a!common/serial/typed_message.proto\x1a\x1acore/configpb/config.proto\"B\n" +
 	"\x10AddUserOperation\x12.\n" +
 	"\x04user\x18\x01 \x01(\v2\x1a.xray.common.protocol.UserR\x04user\"+\n" +
 	"\x13RemoveUserOperation\x12\x14\n" +
@@ -1026,32 +1026,32 @@ func file_app_proxyman_command_command_proto_rawDescGZIP() []byte {
 
 var file_app_proxyman_command_command_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_app_proxyman_command_command_proto_goTypes = []any{
-	(*AddUserOperation)(nil),             // 0: xray.app.proxyman.command.AddUserOperation
-	(*RemoveUserOperation)(nil),          // 1: xray.app.proxyman.command.RemoveUserOperation
-	(*AddInboundRequest)(nil),            // 2: xray.app.proxyman.command.AddInboundRequest
-	(*AddInboundResponse)(nil),           // 3: xray.app.proxyman.command.AddInboundResponse
-	(*RemoveInboundRequest)(nil),         // 4: xray.app.proxyman.command.RemoveInboundRequest
-	(*RemoveInboundResponse)(nil),        // 5: xray.app.proxyman.command.RemoveInboundResponse
-	(*AlterInboundRequest)(nil),          // 6: xray.app.proxyman.command.AlterInboundRequest
-	(*AlterInboundResponse)(nil),         // 7: xray.app.proxyman.command.AlterInboundResponse
-	(*ListInboundsRequest)(nil),          // 8: xray.app.proxyman.command.ListInboundsRequest
-	(*ListInboundsResponse)(nil),         // 9: xray.app.proxyman.command.ListInboundsResponse
-	(*GetInboundUserRequest)(nil),        // 10: xray.app.proxyman.command.GetInboundUserRequest
-	(*GetInboundUserResponse)(nil),       // 11: xray.app.proxyman.command.GetInboundUserResponse
-	(*GetInboundUsersCountResponse)(nil), // 12: xray.app.proxyman.command.GetInboundUsersCountResponse
-	(*AddOutboundRequest)(nil),           // 13: xray.app.proxyman.command.AddOutboundRequest
-	(*AddOutboundResponse)(nil),          // 14: xray.app.proxyman.command.AddOutboundResponse
-	(*RemoveOutboundRequest)(nil),        // 15: xray.app.proxyman.command.RemoveOutboundRequest
-	(*RemoveOutboundResponse)(nil),       // 16: xray.app.proxyman.command.RemoveOutboundResponse
-	(*AlterOutboundRequest)(nil),         // 17: xray.app.proxyman.command.AlterOutboundRequest
-	(*AlterOutboundResponse)(nil),        // 18: xray.app.proxyman.command.AlterOutboundResponse
-	(*ListOutboundsRequest)(nil),         // 19: xray.app.proxyman.command.ListOutboundsRequest
-	(*ListOutboundsResponse)(nil),        // 20: xray.app.proxyman.command.ListOutboundsResponse
-	(*Config)(nil),                       // 21: xray.app.proxyman.command.Config
-	(*protocol.User)(nil),                // 22: xray.common.protocol.User
-	(*core.InboundHandlerConfig)(nil),    // 23: xray.core.InboundHandlerConfig
-	(*serial.TypedMessage)(nil),          // 24: xray.common.serial.TypedMessage
-	(*core.OutboundHandlerConfig)(nil),   // 25: xray.core.OutboundHandlerConfig
+	(*AddUserOperation)(nil),               // 0: xray.app.proxyman.command.AddUserOperation
+	(*RemoveUserOperation)(nil),            // 1: xray.app.proxyman.command.RemoveUserOperation
+	(*AddInboundRequest)(nil),              // 2: xray.app.proxyman.command.AddInboundRequest
+	(*AddInboundResponse)(nil),             // 3: xray.app.proxyman.command.AddInboundResponse
+	(*RemoveInboundRequest)(nil),           // 4: xray.app.proxyman.command.RemoveInboundRequest
+	(*RemoveInboundResponse)(nil),          // 5: xray.app.proxyman.command.RemoveInboundResponse
+	(*AlterInboundRequest)(nil),            // 6: xray.app.proxyman.command.AlterInboundRequest
+	(*AlterInboundResponse)(nil),           // 7: xray.app.proxyman.command.AlterInboundResponse
+	(*ListInboundsRequest)(nil),            // 8: xray.app.proxyman.command.ListInboundsRequest
+	(*ListInboundsResponse)(nil),           // 9: xray.app.proxyman.command.ListInboundsResponse
+	(*GetInboundUserRequest)(nil),          // 10: xray.app.proxyman.command.GetInboundUserRequest
+	(*GetInboundUserResponse)(nil),         // 11: xray.app.proxyman.command.GetInboundUserResponse
+	(*GetInboundUsersCountResponse)(nil),   // 12: xray.app.proxyman.command.GetInboundUsersCountResponse
+	(*AddOutboundRequest)(nil),             // 13: xray.app.proxyman.command.AddOutboundRequest
+	(*AddOutboundResponse)(nil),            // 14: xray.app.proxyman.command.AddOutboundResponse
+	(*RemoveOutboundRequest)(nil),          // 15: xray.app.proxyman.command.RemoveOutboundRequest
+	(*RemoveOutboundResponse)(nil),         // 16: xray.app.proxyman.command.RemoveOutboundResponse
+	(*AlterOutboundRequest)(nil),           // 17: xray.app.proxyman.command.AlterOutboundRequest
+	(*AlterOutboundResponse)(nil),          // 18: xray.app.proxyman.command.AlterOutboundResponse
+	(*ListOutboundsRequest)(nil),           // 19: xray.app.proxyman.command.ListOutboundsRequest
+	(*ListOutboundsResponse)(nil),          // 20: xray.app.proxyman.command.ListOutboundsResponse
+	(*Config)(nil),                         // 21: xray.app.proxyman.command.Config
+	(*protocol.User)(nil),                  // 22: xray.common.protocol.User
+	(*configpb.InboundHandlerConfig)(nil),  // 23: xray.core.InboundHandlerConfig
+	(*serial.TypedMessage)(nil),            // 24: xray.common.serial.TypedMessage
+	(*configpb.OutboundHandlerConfig)(nil), // 25: xray.core.OutboundHandlerConfig
 }
 var file_app_proxyman_command_command_proto_depIdxs = []int32{
 	22, // 0: xray.app.proxyman.command.AddUserOperation.user:type_name -> xray.common.protocol.User

@@ -17,7 +17,6 @@ import (
 	"github.com/xtls/xray-core/common/uuid"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/inbound"
-	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vless/outbound"
 	"google.golang.org/protobuf/proto"
 )
@@ -197,9 +196,11 @@ func (c *VLessReverseConfig) Build() (*vless.Reverse, error) {
 }
 
 type MultiplexConfig struct {
-	Concurrency     int16  `json:"concurrency"`
-	XudpConcurrency int16  `json:"xudpConcurrency"`
-	XudpProxyUDP443 string `json:"xudpProxyUDP443"`
+	MaxInnerConns     int16  `json:"maxInnerConns"`
+	XudpMaxInnerConns int16  `json:"xudpMaxInnerConns"`
+	XudpProxyUDP443   string `json:"xudpProxyUDP443"`
+	MaxReuseTimes     int32  `json:"maxReuseTimes"`
+	XudpMaxReuseTimes int32  `json:"xudpMaxReuseTimes"`
 }
 
 func (c *MultiplexConfig) Build() (*vless.Multiplex, error) {
@@ -210,9 +211,13 @@ func (c *MultiplexConfig) Build() (*vless.Multiplex, error) {
 	if udp443 == "" {
 		udp443 = "reject"
 	}
-	return multiplex.NormalizeConfig(&vless.Multiplex{
-		Concurrency: int32(c.Concurrency), XudpConcurrency: int32(c.XudpConcurrency), XudpProxyUDP443: udp443,
-	})
+	return (&vless.Multiplex{
+		MaxInnerConns:     int32(c.MaxInnerConns),
+		XudpMaxInnerConns: int32(c.XudpMaxInnerConns),
+		XudpProxyUDP443:   udp443,
+		MaxReuseTimes:     c.MaxReuseTimes,
+		XudpMaxReuseTimes: c.XudpMaxReuseTimes,
+	}).NormalizeConfig()
 }
 
 type VLessOutboundConfig struct {

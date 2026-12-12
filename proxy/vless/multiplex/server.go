@@ -9,15 +9,14 @@ import (
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/transport"
 )
 
 type ServerWorker struct {
 	*carrier
-	dispatch func(context.Context, net.Destination, *transport.Link) error
+	dispatch func(context.Context, net.Destination, *buf.Link) error
 }
 
-func NewServerWorker(ctx context.Context, dispatch func(context.Context, net.Destination, *transport.Link) error, link *transport.Link) *ServerWorker {
+func NewServerWorker(ctx context.Context, dispatch func(context.Context, net.Destination, *buf.Link) error, link *buf.Link) *ServerWorker {
 	w := &ServerWorker{carrier: newCarrier(ctx, *link, 60*time.Second, false), dispatch: dispatch}
 	go w.run(ctx, w.handleStatusNew)
 	return w
@@ -25,7 +24,7 @@ func NewServerWorker(ctx context.Context, dispatch func(context.Context, net.Des
 
 // A non-nil dispatch return rejects admission; accepted backend failures use the link.
 func (w *ServerWorker) dispatchFlow(ctx context.Context, dest net.Destination, flow *inboundFlow, output buf.Writer) {
-	if err := w.dispatch(ctx, dest, &transport.Link{Reader: flow, Writer: output}); err != nil {
+	if err := w.dispatch(ctx, dest, &buf.Link{Reader: flow, Writer: output}); err != nil {
 		if flow.GlobalID != [8]byte{} {
 			XUDPManager.Lock()
 			if XUDPManager.Map[flow.GlobalID] == flow {

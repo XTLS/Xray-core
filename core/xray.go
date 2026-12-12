@@ -2,22 +2,40 @@ package core
 
 import (
 	"context"
-	"reflect"
 	"sync"
+	"sync/atomic"
 
+	"github.com/xtls/xray-core/app/commander"
+	"github.com/xtls/xray-core/app/dispatcher"
+	"github.com/xtls/xray-core/app/dns"
+	"github.com/xtls/xray-core/app/dns/fakedns"
+	"github.com/xtls/xray-core/app/dns/localdns"
+	dnstypes "github.com/xtls/xray-core/app/dns/types"
+	"github.com/xtls/xray-core/app/geodata"
+	"github.com/xtls/xray-core/app/log"
+	"github.com/xtls/xray-core/app/metrics"
+	"github.com/xtls/xray-core/app/observatory"
+	"github.com/xtls/xray-core/app/observatory/burst"
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/proxyman"
+	"github.com/xtls/xray-core/app/proxyman/inbound"
+	"github.com/xtls/xray-core/app/proxyman/outbound"
+	"github.com/xtls/xray-core/app/router"
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/stats"
+	"github.com/xtls/xray-core/app/version"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/platform"
-	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/features"
-	"github.com/xtls/xray-core/features/dns"
-	"github.com/xtls/xray-core/features/dns/localdns"
-	"github.com/xtls/xray-core/features/inbound"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/features/stats"
+	"github.com/xtls/xray-core/core/configpb"
+	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet"
+)
+
+type (
+	Config                = configpb.Config
+	InboundHandlerConfig  = configpb.InboundHandlerConfig
+	OutboundHandlerConfig = configpb.OutboundHandlerConfig
 )
 
 // Server is an instance of Xray. At any time, there must be at most one Server instance running.
@@ -25,377 +43,337 @@ type Server interface {
 	common.Runnable
 }
 
-// ServerType returns the type of the server.
-func ServerType() interface{} {
-	return (*Instance)(nil)
-}
-
-type resolution struct {
-	deps     []reflect.Type
-	callback interface{}
-}
-
-func getFeature(allFeatures []features.Feature, t reflect.Type) features.Feature {
-	for _, f := range allFeatures {
-		if reflect.TypeOf(f.Type()) == t {
-			return f
-		}
-	}
-	return nil
-}
-
-func (r *resolution) callbackResolution(allFeatures []features.Feature) error {
-	callback := reflect.ValueOf(r.callback)
-	var input []reflect.Value
-	callbackType := callback.Type()
-	for i := 0; i < callbackType.NumIn(); i++ {
-		pt := callbackType.In(i)
-		for _, f := range allFeatures {
-			if reflect.TypeOf(f).AssignableTo(pt) {
-				input = append(input, reflect.ValueOf(f))
-				break
-			}
-		}
-	}
-
-	if len(input) != callbackType.NumIn() {
-		panic("Can't get all input parameters")
-	}
-
-	var err error
-	ret := callback.Call(input)
-	errInterface := reflect.TypeOf((*error)(nil)).Elem()
-	for i := len(ret) - 1; i >= 0; i-- {
-		if ret[i].Type() == errInterface {
-			v := ret[i].Interface()
-			if v != nil {
-				err = v.(error)
-			}
-			break
-		}
-	}
-
-	return err
-}
-
-// Instance combines all Xray features.
+// Instance owns the application components of an Xray server.
 type Instance struct {
-	statusLock                 sync.Mutex
-	features                   []features.Feature
-	pendingResolutions         []resolution
-	pendingOptionalResolutions []resolution
-	running                    bool
-	resolveLock                sync.Mutex
+	ctx        context.Context
+	statusLock sync.Mutex
+	running    atomic.Bool
+	components []common.Runnable
 
-	ctx context.Context
+	inbound    *inbound.Manager
+	outbound   *outbound.Manager
+	dispatcher *dispatcher.DefaultDispatcher
+	router     *router.Router
+	policy     *policy.Instance
+	stats      *stats.Instance
+	dns        dnstypes.Client
+	fakeDNS    dnstypes.FakeDNSEngine
+	observer   observatory.Observatory
+	logger     *log.Instance
 }
 
-// Instance state
-func (server *Instance) IsRunning() bool {
-	server.statusLock.Lock()
-	defer server.statusLock.Unlock()
-	return server.running
+func (s *Instance) IsRunning() bool { return s.running.Load() }
+
+func (s *Instance) DNS() dnstypes.Client               { return s.dns }
+func (s *Instance) Router() *router.Router             { return s.router }
+func (s *Instance) OutboundManager() *outbound.Manager { return s.outbound }
+func (s *Instance) Logger() *log.Instance              { return s.logger }
+
+func (s *Instance) proxyDependencies() proxy.Dependencies {
+	var dispatch routing.Dispatcher
+	if s.dispatcher != nil {
+		dispatch = s.dispatcher
+	}
+	return proxy.Dependencies{
+		Policy: s.policy, Stats: s.stats, DNS: s.dns, FakeDNS: s.fakeDNS,
+		Router: s.router, Dispatcher: dispatch, Outbound: s.outbound, Observatory: s.observer,
+	}
 }
 
 func AddInboundHandler(server *Instance, config *InboundHandlerConfig) error {
-	inboundManager := server.GetFeature(inbound.ManagerType()).(inbound.Manager)
-	rawHandler, err := CreateObject(server, config)
+	if server.dispatcher == nil {
+		return errors.New("inbound handler requires a dispatcher")
+	}
+	handler, err := inbound.NewHandler(server.ctx, config, server.proxyDependencies(), NewInboundProxy)
 	if err != nil {
 		return err
 	}
-	handler, ok := rawHandler.(inbound.Handler)
-	if !ok {
-		return errors.New("not an InboundHandler")
-	}
-	if err := inboundManager.AddHandler(server.ctx, handler); err != nil {
-		return err
-	}
-	return nil
-}
-
-func addInboundHandlers(server *Instance, configs []*InboundHandlerConfig) error {
-	for _, inboundConfig := range configs {
-		if err := AddInboundHandler(server, inboundConfig); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return server.inbound.AddHandler(server.ctx, handler)
 }
 
 func AddOutboundHandler(server *Instance, config *OutboundHandlerConfig) error {
-	outboundManager := server.GetFeature(outbound.ManagerType()).(outbound.Manager)
-	rawHandler, err := CreateObject(server, config)
+	handler, err := outbound.NewHandler(server.ctx, config, server.proxyDependencies(), NewOutboundProxy)
 	if err != nil {
 		return err
 	}
-	handler, ok := rawHandler.(outbound.Handler)
-	if !ok {
-		return errors.New("not an OutboundHandler")
-	}
-	if err := outboundManager.AddHandler(server.ctx, handler); err != nil {
-		return err
-	}
-	return nil
+	return server.outbound.AddHandler(server.ctx, handler)
 }
 
-func addOutboundHandlers(server *Instance, configs []*OutboundHandlerConfig) error {
-	for _, outboundConfig := range configs {
-		if err := AddOutboundHandler(server, outboundConfig); err != nil {
-			return err
+type appConfig struct {
+	log         *log.Config
+	version     *version.Config
+	policy      *policy.Config
+	stats       *stats.Config
+	inbound     *proxyman.InboundConfig
+	outbound    *proxyman.OutboundConfig
+	dispatcher  *dispatcher.Config
+	dns         *dns.Config
+	fakeDNS     *fakedns.FakeDnsPool
+	fakePools   *fakedns.FakeDnsPoolMulti
+	router      *router.Config
+	observer    *observatory.Config
+	burst       *burst.Config
+	preferBurst bool
+	geodata     *geodata.Config
+	commander   *commander.Config
+	metrics     *metrics.Config
+}
+
+func decodeApps(config *Config) (appConfig, error) {
+	var apps appConfig
+	seen := make(map[string]bool, len(config.App))
+	for _, message := range config.App {
+		cfg, err := message.GetInstance()
+		if err != nil {
+			return apps, err
+		}
+		if seen[message.Type] {
+			return apps, errors.New("duplicate app configuration: ", message.Type)
+		}
+		seen[message.Type] = true
+		switch cfg := cfg.(type) {
+		case *log.Config:
+			apps.log = cfg
+		case *version.Config:
+			apps.version = cfg
+		case *policy.Config:
+			apps.policy = cfg
+		case *stats.Config:
+			apps.stats = cfg
+		case *proxyman.InboundConfig:
+			apps.inbound = cfg
+		case *proxyman.OutboundConfig:
+			apps.outbound = cfg
+		case *dispatcher.Config:
+			apps.dispatcher = cfg
+		case *dns.Config:
+			apps.dns = cfg
+		case *fakedns.FakeDnsPool:
+			apps.fakeDNS = cfg
+		case *fakedns.FakeDnsPoolMulti:
+			apps.fakePools = cfg
+		case *router.Config:
+			apps.router = cfg
+		case *observatory.Config:
+			apps.observer = cfg
+		case *burst.Config:
+			apps.preferBurst = apps.observer == nil
+			apps.burst = cfg
+		case *geodata.Config:
+			apps.geodata = cfg
+		case *commander.Config:
+			apps.commander = cfg
+		case *metrics.Config:
+			apps.metrics = cfg
+		default:
+			return apps, errors.New("unsupported app configuration: ", message.Type)
 		}
 	}
-
-	return nil
-}
-
-// RequireFeatures is a helper function to require features from Instance in context.
-// See Instance.RequireFeatures for more information.
-func RequireFeatures(ctx context.Context, callback interface{}) error {
-	v := MustFromContext(ctx)
-	return v.RequireFeatures(callback, false)
-}
-
-// OptionalFeatures is a helper function to aquire features from Instance in context.
-// See Instance.RequireFeatures for more information.
-func OptionalFeatures(ctx context.Context, callback interface{}) error {
-	v := MustFromContext(ctx)
-	return v.RequireFeatures(callback, true)
-}
-
-// New returns a new Xray instance based on given configuration.
-// The instance is not started at this point.
-// To ensure Xray instance works properly, the config must contain one Dispatcher, one InboundHandlerManager and one OutboundHandlerManager. Other features are optional.
-func New(config *Config) (*Instance, error) {
-	server := &Instance{ctx: context.Background()}
-
-	done, err := initInstanceWithConfig(config, server)
-	if done {
-		return nil, err
+	if apps.fakeDNS != nil && apps.fakePools != nil {
+		return apps, errors.New("duplicate FakeDNS configuration")
 	}
+	return apps, nil
+}
 
-	return server, nil
+// New creates an Xray instance from config. Call Start to begin serving traffic.
+func New(config *Config) (*Instance, error) {
+	return NewWithContext(context.Background(), config)
 }
 
 func NewWithContext(ctx context.Context, config *Config) (*Instance, error) {
-	server := &Instance{ctx: ctx}
-
-	done, err := initInstanceWithConfig(config, server)
-	if done {
+	if err := platform.ReloadEnvSettings(); err != nil {
+		return nil, errors.New("failed to reload environment settings").Base(err)
+	}
+	apps, err := decodeApps(config)
+	if err != nil {
 		return nil, err
 	}
-
-	return server, nil
+	s := new(Instance)
+	s.ctx = s.withContext(ctx)
+	if err := s.initInstanceWithConfig(apps, config); err != nil {
+		if closeErr := s.Close(); closeErr != nil {
+			return nil, errors.Combine(err, closeErr)
+		}
+		return nil, err
+	}
+	return s, nil
 }
 
-func initInstanceWithConfig(config *Config, server *Instance) (bool, error) {
-	if err := platform.ReloadEnvSettings(); err != nil {
-		return true, errors.New("failed to reload environment settings").Base(err)
+func (s *Instance) initInstanceWithConfig(apps appConfig, config *Config) error {
+	ctx := s.ctx
+	var err error
+	if apps.version != nil {
+		if _, err := version.New(ctx, apps.version); err != nil {
+			return err
+		}
 	}
-
-	for _, appSettings := range config.App {
-		settings, err := appSettings.GetInstance()
+	if apps.log != nil {
+		s.logger, err = log.New(ctx, apps.log)
 		if err != nil {
-			return true, err
+			return err
 		}
-		obj, err := CreateObject(server, settings)
+		s.components = append(s.components, s.logger)
+	}
+	s.policy = new(policy.Instance)
+	if apps.policy != nil {
+		s.policy, err = policy.New(ctx, apps.policy)
 		if err != nil {
-			return true, err
+			return err
 		}
-		if feature, ok := obj.(features.Feature); ok {
-			if err := server.AddFeature(feature); err != nil {
-				return true, err
+	}
+	s.stats = new(stats.Instance)
+	if apps.stats != nil {
+		s.stats, err = stats.NewManager(ctx, apps.stats)
+		if err != nil {
+			return err
+		}
+	}
+	s.components = append(s.components, s.policy, s.stats)
+
+	switch {
+	case apps.fakeDNS != nil:
+		holder, err := fakedns.NewFakeDNSHolderConfigOnly(apps.fakeDNS)
+		if err != nil {
+			return err
+		}
+		s.fakeDNS = holder
+		s.components = append(s.components, holder)
+	case apps.fakePools != nil:
+		holder, err := fakedns.NewFakeDNSHolderMulti(apps.fakePools)
+		if err != nil {
+			return err
+		}
+		s.fakeDNS = holder
+		s.components = append(s.components, holder)
+	}
+
+	s.inbound, err = inbound.New(ctx, apps.inbound)
+	if err != nil {
+		return err
+	}
+	s.outbound, err = outbound.New(ctx, apps.outbound)
+	if err != nil {
+		return err
+	}
+	var dispatch routing.Dispatcher
+	if apps.dispatcher != nil {
+		s.dispatcher = new(dispatcher.DefaultDispatcher)
+		dispatch = s.dispatcher
+	}
+	if dispatch == nil && (apps.router != nil || apps.observer != nil || apps.burst != nil) {
+		return errors.New("routing and observatory configuration require a dispatcher")
+	}
+
+	if apps.dns != nil {
+		client, err := dns.New(ctx, apps.dns, dispatch, s.fakeDNS)
+		if err != nil {
+			return err
+		}
+		s.dns = client
+		s.components = append(s.components, client)
+	} else {
+		s.dns = localdns.New()
+	}
+
+	var observers []common.Runnable
+	if apps.observer != nil {
+		component := observatory.New(ctx, apps.observer, s.outbound, dispatch)
+		s.observer = component
+		observers = append(observers, component)
+	}
+	if apps.burst != nil {
+		component := burst.New(ctx, apps.burst, s.outbound, dispatch)
+		observers = append(observers, component)
+		// When both are configured, the first supplies observations to consumers.
+		if apps.preferBurst {
+			s.observer = component
+		}
+	}
+
+	s.router = new(router.Router)
+	s.components = append(s.components, s.router)
+	if apps.router != nil {
+		if err := s.router.Init(ctx, apps.router, s.dns, s.outbound, s.observer); err != nil {
+			return err
+		}
+	}
+	if s.dispatcher != nil {
+		s.dispatcher.Init(s.outbound, s.router, s.policy, s.stats, s.fakeDNS)
+		s.components = append(s.components, s.dispatcher)
+	}
+
+	s.components = append(s.components, s.outbound)
+	if apps.commander != nil {
+		deps := commander.Dependencies{
+			Logger: s.logger, Observatory: s.observer, Router: s.router, Stats: s.stats,
+			Inbound: s.inbound, Outbound: s.outbound,
+			AddInbound:  func(c *InboundHandlerConfig) error { return AddInboundHandler(s, c) },
+			AddOutbound: func(c *OutboundHandlerConfig) error { return AddOutboundHandler(s, c) },
+		}
+		services := make([]commander.Service, 0, len(apps.commander.Service))
+		for _, message := range apps.commander.Service {
+			service, _, err := buildFromConfig(ctx, message, deps, CommandServices, "command service")
+			if err != nil {
+				return err
 			}
+			services = append(services, service)
+		}
+		s.components = append(s.components, commander.New(apps.commander, deps, services))
+	}
+	if apps.metrics != nil {
+		handler := metrics.NewMetricsHandler(apps.metrics, s.outbound, s.stats, s.observer)
+		s.components = append(s.components, handler)
+	}
+	s.components = append(s.components, observers...)
+	if apps.geodata != nil {
+		g, err := geodata.New(ctx, apps.geodata, dispatch)
+		if err != nil {
+			return err
+		}
+		s.components = append(s.components, g)
+	}
+	s.components = append(s.components, s.inbound)
+
+	internet.InitSystemDialer(s.dns, s.outbound)
+	for _, cfg := range config.Inbound {
+		if err := AddInboundHandler(s, cfg); err != nil {
+			return err
 		}
 	}
-
-	essentialFeatures := []struct {
-		Type     interface{}
-		Instance features.Feature
-	}{
-		{dns.ClientType(), localdns.New()},
-		{policy.ManagerType(), policy.DefaultManager{}},
-		{routing.RouterType(), routing.DefaultRouter{}},
-		{stats.ManagerType(), stats.NoopManager{}},
-	}
-
-	for _, f := range essentialFeatures {
-		if server.GetFeature(f.Type) == nil {
-			if err := server.AddFeature(f.Instance); err != nil {
-				return true, err
-			}
+	for _, cfg := range config.Outbound {
+		if err := AddOutboundHandler(s, cfg); err != nil {
+			return err
 		}
 	}
-
-	internet.InitSystemDialer(
-		server.GetFeature(dns.ClientType()).(dns.Client),
-		func() outbound.Manager {
-			obm, _ := server.GetFeature(outbound.ManagerType()).(outbound.Manager)
-			return obm
-		}(),
-	)
-
-	server.resolveLock.Lock()
-	if server.pendingResolutions != nil {
-		server.resolveLock.Unlock()
-		return true, errors.New("not all dependencies are resolved.")
-	}
-	server.resolveLock.Unlock()
-
-	if err := addInboundHandlers(server, config.Inbound); err != nil {
-		return true, err
-	}
-
-	if err := addOutboundHandlers(server, config.Outbound); err != nil {
-		return true, err
-	}
-	return false, nil
-}
-
-// Type implements common.HasType.
-func (s *Instance) Type() interface{} {
-	return ServerType()
-}
-
-// Close shutdown the Xray instance.
-func (s *Instance) Close() error {
-	s.statusLock.Lock()
-	defer s.statusLock.Unlock()
-
-	s.running = false
-
-	var errs []interface{}
-	for _, f := range s.features {
-		if err := f.Close(); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if len(errs) > 0 {
-		return errors.New("failed to close all features").Base(errors.New(serial.Concat(errs...)))
-	}
-
 	return nil
 }
 
-// RequireFeatures registers a callback, which will be called when all dependent features are registered.
-// The callback must be a func(). All its parameters must be features.Feature.
-func (s *Instance) RequireFeatures(callback interface{}, optional bool) error {
-	callbackType := reflect.TypeOf(callback)
-	if callbackType.Kind() != reflect.Func {
-		panic("not a function")
-	}
-
-	var featureTypes []reflect.Type
-	for i := 0; i < callbackType.NumIn(); i++ {
-		featureTypes = append(featureTypes, reflect.PtrTo(callbackType.In(i)))
-	}
-
-	r := resolution{
-		deps:     featureTypes,
-		callback: callback,
-	}
-
-	s.resolveLock.Lock()
-	foundAll := true
-	for _, d := range r.deps {
-		f := getFeature(s.features, d)
-		if f == nil {
-			foundAll = false
-			break
-		}
-	}
-	if foundAll {
-		s.resolveLock.Unlock()
-		return r.callbackResolution(s.features)
-	} else {
-		if optional {
-			s.pendingOptionalResolutions = append(s.pendingOptionalResolutions, r)
-		} else {
-			s.pendingResolutions = append(s.pendingResolutions, r)
-		}
-		s.resolveLock.Unlock()
-		return nil
-	}
-}
-
-// AddFeature registers a feature into current Instance.
-func (s *Instance) AddFeature(feature features.Feature) error {
-	if s.IsRunning() {
-		if err := feature.Start(); err != nil {
-			errors.LogInfoInner(s.ctx, err, "failed to start feature")
-		}
-		return nil
-	}
-
-	s.resolveLock.Lock()
-	s.features = append(s.features, feature)
-
-	var availableResolution []resolution
-	var pending []resolution
-	for _, r := range s.pendingResolutions {
-		foundAll := true
-		for _, d := range r.deps {
-			f := getFeature(s.features, d)
-			if f == nil {
-				foundAll = false
-				break
-			}
-		}
-		if foundAll {
-			availableResolution = append(availableResolution, r)
-		} else {
-			pending = append(pending, r)
-		}
-	}
-	s.pendingResolutions = pending
-
-	var pendingOptional []resolution
-	for _, r := range s.pendingOptionalResolutions {
-		foundAll := true
-		for _, d := range r.deps {
-			f := getFeature(s.features, d)
-			if f == nil {
-				foundAll = false
-				break
-			}
-		}
-		if foundAll {
-			availableResolution = append(availableResolution, r)
-		} else {
-			pendingOptional = append(pendingOptional, r)
-		}
-	}
-	s.pendingOptionalResolutions = pendingOptional
-	s.resolveLock.Unlock()
-
-	var err error
-	for _, r := range availableResolution {
-		err = r.callbackResolution(s.features) // only return the last error for now
-	}
-	return err
-}
-
-// GetFeature returns a feature of the given type, or nil if such feature is not registered.
-func (s *Instance) GetFeature(featureType interface{}) features.Feature {
-	return getFeature(s.features, reflect.TypeOf(featureType))
-}
-
-// Start starts the Xray instance, including all registered features. When Start returns error, the state of the instance is unknown.
-// A Xray instance can be started only once. Upon closing, the instance is not guaranteed to start again.
+// Start starts the instance and its components. An instance can be started only once.
 //
 // xray:api:stable
 func (s *Instance) Start() error {
 	s.statusLock.Lock()
 	defer s.statusLock.Unlock()
 
-	s.running = true
-	for _, f := range s.features {
-		if err := f.Start(); err != nil {
+	s.running.Store(true)
+	for _, component := range s.components {
+		if err := component.Start(); err != nil {
 			return err
 		}
 	}
-
 	errors.LogWarning(s.ctx, "Xray ", Version(), " started")
-
 	return nil
+}
+
+// Close shuts down the instance in reverse startup order.
+func (s *Instance) Close() error {
+	s.statusLock.Lock()
+	defer s.statusLock.Unlock()
+
+	s.running.Store(false)
+	var errs []error
+	for i := len(s.components) - 1; i >= 0; i-- {
+		errs = append(errs, s.components[i].Close())
+	}
+	return errors.Combine(errs...)
 }
