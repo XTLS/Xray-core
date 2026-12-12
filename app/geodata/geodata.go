@@ -8,12 +8,10 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/errors"
 	commongeodata "github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/platform/filesystem"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/routing"
 )
 
 type Instance struct {
@@ -25,7 +23,7 @@ type Instance struct {
 	running bool
 }
 
-func New(ctx context.Context, config *Config) (*Instance, error) {
+func New(ctx context.Context, config *Config, dispatcher routing.Dispatcher) (*Instance, error) {
 	if config.Cron == "" {
 		return &Instance{}, nil
 	}
@@ -53,11 +51,8 @@ func New(ctx context.Context, config *Config) (*Instance, error) {
 	}
 
 	if len(g.assets) > 0 {
-		var dispatcher routing.Dispatcher
-		if err := core.RequireFeatures(ctx, func(d routing.Dispatcher) {
-			dispatcher = d
-		}); err != nil {
-			return nil, errors.New("failed to get dispatcher for geodata downloader").Base(err)
+		if dispatcher == nil {
+			return nil, errors.New("geodata download requires a dispatcher")
 		}
 		g.downloader = newDownloader(ctx, dispatcher, config.Outbound)
 	}
@@ -109,10 +104,6 @@ func reload() error {
 	return errors.Combine(commongeodata.IPReg.Reload(), commongeodata.DomainReg.Reload())
 }
 
-func (g *Instance) Type() interface{} {
-	return (*Instance)(nil)
-}
-
 func (g *Instance) Start() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -145,10 +136,4 @@ func (g *Instance) Close() error {
 	g.running = false
 
 	return nil
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, cfg interface{}) (interface{}, error) {
-		return New(ctx, cfg.(*Config))
-	}))
 }

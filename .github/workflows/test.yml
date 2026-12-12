@@ -72,6 +72,9 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
+          cache-dependency-path: |
+            go.mod
+            .github/workflows/test.yml
       - name: Restore Geodat Cache
         uses: actions/cache/restore@v6
         with:
@@ -79,4 +82,4 @@ jobs:
           key: xray-geodat-
           enableCrossOsArchive: true
       - name: Test
-        run: go test -timeout 1h -v ./...
+        run: go tool gotestsum --format testname -- -timeout 1h ./...

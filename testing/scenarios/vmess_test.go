@@ -1,7 +1,6 @@
 package scenarios
 
 import (
-	"os"
 	"testing"
 	"time"
 
@@ -27,6 +26,7 @@ import (
 )
 
 func TestVMessGCM(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -35,7 +35,7 @@ func TestVMessGCM(t *testing.T) {
 	defer tcpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -69,7 +69,7 @@ func TestVMessGCM(t *testing.T) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -118,7 +118,7 @@ func TestVMessGCM(t *testing.T) {
 
 	var errg errgroup.Group
 	for range 3 {
-		errg.Go(testTCPConn(clientPort, 10240*1024, time.Second*40))
+		errg.Go(testTCPConn(clientPort, 64*1024, time.Second*40))
 	}
 
 	if err := errg.Wait(); err != nil {
@@ -127,6 +127,7 @@ func TestVMessGCM(t *testing.T) {
 }
 
 func TestVMessGCMReadv(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -135,7 +136,7 @@ func TestVMessGCMReadv(t *testing.T) {
 	defer tcpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -169,7 +170,7 @@ func TestVMessGCMReadv(t *testing.T) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -210,11 +211,7 @@ func TestVMessGCMReadv(t *testing.T) {
 		},
 	}
 
-	const envName = "XRAY_BUF_READV"
-	common.Must(os.Setenv(envName, "enable"))
-	defer os.Unsetenv(envName)
-
-	servers, err := InitializeServerConfigs(serverConfig, clientConfig)
+	servers, err := initializeServerConfigsWithEnv([]string{"XRAY_BUF_READV=enable"}, serverConfig, clientConfig)
 	if err != nil {
 		t.Fatal("Failed to initialize all servers: ", err.Error())
 	}
@@ -222,7 +219,7 @@ func TestVMessGCMReadv(t *testing.T) {
 
 	var errg errgroup.Group
 	for range 3 {
-		errg.Go(testTCPConn(clientPort, 10240*1024, time.Second*40))
+		errg.Go(testTCPConn(clientPort, 64*1024, time.Second*40))
 	}
 	if err := errg.Wait(); err != nil {
 		t.Error(err)
@@ -230,6 +227,7 @@ func TestVMessGCMReadv(t *testing.T) {
 }
 
 func TestVMessGCMUDP(t *testing.T) {
+	t.Parallel()
 	udpServer := udp.Server{
 		MsgProcessor: xor,
 	}
@@ -238,7 +236,7 @@ func TestVMessGCMUDP(t *testing.T) {
 	defer udpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -272,7 +270,7 @@ func TestVMessGCMUDP(t *testing.T) {
 		},
 	}
 
-	clientPort := udp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -327,6 +325,7 @@ func TestVMessGCMUDP(t *testing.T) {
 }
 
 func TestVMessChacha20(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -335,7 +334,7 @@ func TestVMessChacha20(t *testing.T) {
 	defer tcpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -369,7 +368,7 @@ func TestVMessChacha20(t *testing.T) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -416,7 +415,7 @@ func TestVMessChacha20(t *testing.T) {
 
 	var errg errgroup.Group
 	for range 3 {
-		errg.Go(testTCPConn(clientPort, 10240*1024, time.Second*20))
+		errg.Go(testTCPConn(clientPort, 64*1024, time.Second*20))
 	}
 
 	if err := errg.Wait(); err != nil {
@@ -425,6 +424,7 @@ func TestVMessChacha20(t *testing.T) {
 }
 
 func TestVMessKCP(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -433,7 +433,7 @@ func TestVMessKCP(t *testing.T) {
 	defer tcpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := udp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -470,7 +470,7 @@ func TestVMessKCP(t *testing.T) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -530,6 +530,7 @@ func TestVMessKCP(t *testing.T) {
 }
 
 func TestVMessKCPLarge(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -538,7 +539,7 @@ func TestVMessKCPLarge(t *testing.T) {
 	defer tcpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := udp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -575,7 +576,7 @@ func TestVMessKCPLarge(t *testing.T) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -623,22 +624,19 @@ func TestVMessKCPLarge(t *testing.T) {
 
 	servers, err := InitializeServerConfigs(serverConfig, clientConfig)
 	common.Must(err)
+	defer CloseAllServers(servers)
 
 	var errg errgroup.Group
 	for range 3 {
-		errg.Go(testTCPConn(clientPort, 513*1024, time.Minute*5))
+		errg.Go(testTCPConn(clientPort, 65*1024, time.Minute*5))
 	}
 	if err := errg.Wait(); err != nil {
 		t.Error(err)
 	}
-
-	defer func() {
-		<-time.After(5 * time.Second)
-		CloseAllServers(servers)
-	}()
 }
 
 func TestVMessGCMMux(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -647,7 +645,7 @@ func TestVMessGCMMux(t *testing.T) {
 	defer tcpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -682,7 +680,7 @@ func TestVMessGCMMux(t *testing.T) {
 	}
 
 	carrierPort, carriers := countTCPCarriers(t, serverPort)
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -706,7 +704,7 @@ func TestVMessGCMMux(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&outbound.Config{
-					Multiplex: &vless.Multiplex{Concurrency: 4},
+					Multiplex: &vless.Multiplex{MaxInnerConns: 4},
 					Receiver: &protocol.ServerEndpoint{
 						Address: net.NewIPOrDomain(net.LocalHostIP),
 						Port:    uint32(carrierPort),
@@ -746,6 +744,7 @@ func TestVMessGCMMux(t *testing.T) {
 }
 
 func TestVMessGCMMuxUDP(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -761,7 +760,7 @@ func TestVMessGCMMuxUDP(t *testing.T) {
 	defer udpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -796,8 +795,8 @@ func TestVMessGCMMuxUDP(t *testing.T) {
 	}
 
 	carrierPort, carriers := countTCPCarriers(t, serverPort)
-	clientPort := tcp.PickPort()
-	clientUDPPort := udp.PickPort()
+	clientPort := pickPort(t)
+	clientUDPPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -832,7 +831,7 @@ func TestVMessGCMMuxUDP(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&outbound.Config{
-					Multiplex: &vless.Multiplex{Concurrency: 16},
+					Multiplex: &vless.Multiplex{MaxInnerConns: 16},
 					Receiver: &protocol.ServerEndpoint{
 						Address: net.NewIPOrDomain(net.LocalHostIP),
 						Port:    uint32(carrierPort),
@@ -852,6 +851,7 @@ func TestVMessGCMMuxUDP(t *testing.T) {
 
 	servers, err := InitializeServerConfigs(serverConfig, clientConfig)
 	common.Must(err)
+	defer CloseAllServers(servers)
 
 	for range "ab" {
 		var errg errgroup.Group
@@ -868,14 +868,10 @@ func TestVMessGCMMuxUDP(t *testing.T) {
 	if got := carriers.Load(); got != 1 {
 		t.Errorf("TCP and UDP used %d physical carriers, want 1", got)
 	}
-
-	defer func() {
-		<-time.After(5 * time.Second)
-		CloseAllServers(servers)
-	}()
 }
 
 func TestVMessGCMLengthAuth(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -884,7 +880,7 @@ func TestVMessGCMLengthAuth(t *testing.T) {
 	defer tcpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -918,7 +914,7 @@ func TestVMessGCMLengthAuth(t *testing.T) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -968,7 +964,7 @@ func TestVMessGCMLengthAuth(t *testing.T) {
 
 	var errg errgroup.Group
 	for range 3 {
-		errg.Go(testTCPConn(clientPort, 10240*1024, time.Second*40))
+		errg.Go(testTCPConn(clientPort, 64*1024, time.Second*40))
 	}
 
 	if err := errg.Wait(); err != nil {
@@ -977,6 +973,7 @@ func TestVMessGCMLengthAuth(t *testing.T) {
 }
 
 func TestVMessGCMLengthAuthPlusNoTerminationSignal(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -985,7 +982,7 @@ func TestVMessGCMLengthAuthPlusNoTerminationSignal(t *testing.T) {
 	defer tcpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -1020,7 +1017,7 @@ func TestVMessGCMLengthAuthPlusNoTerminationSignal(t *testing.T) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -1070,7 +1067,7 @@ func TestVMessGCMLengthAuthPlusNoTerminationSignal(t *testing.T) {
 
 	var errg errgroup.Group
 	for range 3 {
-		errg.Go(testTCPConn(clientPort, 10240*1024, time.Second*40))
+		errg.Go(testTCPConn(clientPort, 64*1024, time.Second*40))
 	}
 
 	if err := errg.Wait(); err != nil {

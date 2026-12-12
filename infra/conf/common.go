@@ -47,6 +47,9 @@ type Address struct {
 
 // MarshalJSON implements encoding/json.Marshaler.MarshalJSON
 func (v *Address) MarshalJSON() ([]byte, error) {
+	if v.Address == nil {
+		return json.Marshal(net.AnyIP.String())
+	}
 	return json.Marshal(v.Address.String())
 }
 
@@ -67,6 +70,9 @@ func (v *Address) UnmarshalJSON(data []byte) error {
 func (v *Address) Build() *net.IPOrDomain {
 	if v == nil {
 		return nil
+	}
+	if v.Address == nil {
+		return net.NewIPOrDomain(net.AnyIP)
 	}
 	return net.NewIPOrDomain(v.Address)
 }

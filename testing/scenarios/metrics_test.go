@@ -22,6 +22,7 @@ import (
 const expectedMessage = "goroutine profile: total"
 
 func TestMetrics(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -29,7 +30,7 @@ func TestMetrics(t *testing.T) {
 	common.Must(err)
 	defer tcpServer.Close()
 
-	metricsPort := tcp.PickPort()
+	metricsPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&metrics.Config{

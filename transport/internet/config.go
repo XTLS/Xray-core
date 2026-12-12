@@ -8,7 +8,16 @@ import (
 
 type ConfigCreator func() interface{}
 
-var globalTransportConfigCreatorCache = make(map[string]ConfigCreator)
+// Transport groups the configuration, dialer, and optional listener for a protocol.
+type Transport struct {
+	NewConfig ConfigCreator
+	Dial      DialFunc
+	Listen    ListenFunc
+}
+
+// Transports maps protocol names to their implementations. Core installs the built-in transports.
+// Update entries before building transport configurations or starting connections.
+var Transports = map[string]Transport{}
 
 var strategy = [11][3]byte{
 	//              name        strategy,   prefer, fallback
@@ -25,19 +34,9 @@ var strategy = [11][3]byte{
 	{2, 6, 4}, //   ForceIPv6v4 force,      6,      4
 }
 
-func RegisterProtocolConfigCreator(name string, creator ConfigCreator) error {
-	if _, found := globalTransportConfigCreatorCache[name]; found {
-		return errors.New("protocol ", name, " is already registered")
-	}
-	globalTransportConfigCreatorCache[name] = creator
-	return nil
-}
-
-// Note: Each new transport needs to add init() func in transport/internet/xxx/config.go
-// Otherwise, it will cause #3244
 func CreateTransportConfig(name string) (interface{}, error) {
-	creator, ok := globalTransportConfigCreatorCache[name]
-	if !ok {
+	creator := Transports[name].NewConfig
+	if creator == nil {
 		return nil, errors.New("unknown transport protocol: ", name)
 	}
 	return creator(), nil

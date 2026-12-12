@@ -5,9 +5,10 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/xtls/xray-core/app/observatory"
+	"github.com/xtls/xray-core/app/outbound"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/routing"
 )
 
 type Rule struct {
@@ -122,19 +123,29 @@ func (rr *RoutingRule) BuildCondition() (Condition, error) {
 }
 
 // Build builds the balancing rule
-func (br *BalancingRule) Build(ohm outbound.Manager, dispatcher routing.Dispatcher) (*Balancer, error) {
-	switch strings.ToLower(br.Strategy) {
+func (br *BalancingRule) Build(ctx context.Context, ohm outbound.Manager, observer observatory.Observatory) (*Balancer, error) {
+	strategy := strings.ToLower(br.Strategy)
+	needsObserver := strategy == "leastping" || strategy == "leastload" ||
+		(br.FallbackTag != "" && (strategy == "" || strategy == "random" || strategy == "roundrobin"))
+	if needsObserver && observer == nil {
+		return nil, errors.New("balancing strategy ", br.Strategy, " requires an observatory")
+	}
+	var fallbackObserver observatory.Observatory
+	if br.FallbackTag != "" {
+		fallbackObserver = observer
+	}
+	switch strategy {
 	case "leastping":
 		return &Balancer{
 			selectors:   br.OutboundSelector,
-			strategy:    &LeastPingStrategy{},
+			strategy:    &LeastPingStrategy{ctx: ctx, observatory: observer},
 			fallbackTag: br.FallbackTag,
 			ohm:         ohm,
 		}, nil
 	case "roundrobin":
 		return &Balancer{
 			selectors:   br.OutboundSelector,
-			strategy:    &RoundRobinStrategy{FallbackTag: br.FallbackTag},
+			strategy:    &RoundRobinStrategy{ctx: ctx, observatory: fallbackObserver},
 			fallbackTag: br.FallbackTag,
 			ohm:         ohm,
 		}, nil
@@ -148,6 +159,8 @@ func (br *BalancingRule) Build(ohm outbound.Manager, dispatcher routing.Dispatch
 			return nil, errors.New("not a StrategyLeastLoadConfig")
 		}
 		leastLoadStrategy := NewLeastLoadStrategy(s)
+		leastLoadStrategy.ctx = ctx
+		leastLoadStrategy.observer = observer
 		return &Balancer{
 			selectors:   br.OutboundSelector,
 			ohm:         ohm,
@@ -161,7 +174,7 @@ func (br *BalancingRule) Build(ohm outbound.Manager, dispatcher routing.Dispatch
 			selectors:   br.OutboundSelector,
 			ohm:         ohm,
 			fallbackTag: br.FallbackTag,
-			strategy:    &RandomStrategy{FallbackTag: br.FallbackTag},
+			strategy:    &RandomStrategy{ctx: ctx, observatory: fallbackObserver},
 		}, nil
 	default:
 		return nil, errors.New("unrecognized balancer type")

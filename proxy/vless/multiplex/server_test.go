@@ -8,24 +8,23 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
-func newLinkPair() (*transport.Link, *transport.Link) {
+func newLinkPair() (*buf.Link, *buf.Link) {
 	opt := pipe.WithoutSizeLimit()
 	uplinkReader, uplinkWriter := pipe.New(opt)
 	downlinkReader, downlinkWriter := pipe.New(opt)
 
-	uplink := &transport.Link{
+	uplink := &buf.Link{
 		Reader: uplinkReader,
 		Writer: downlinkWriter,
 	}
 
-	downlink := &transport.Link{
+	downlink := &buf.Link{
 		Reader: downlinkReader,
 		Writer: uplinkWriter,
 	}
@@ -39,7 +38,7 @@ func TestRegressionOutboundLeak(t *testing.T) {
 
 	websiteUplink, websiteDownlink := newLinkPair()
 
-	dispatch := func(ctx context.Context, dest net.Destination, link *transport.Link) error {
+	dispatch := func(ctx context.Context, dest net.Destination, link *buf.Link) error {
 		// Emulate DefaultDispatcher's context mutation while forwarding real data.
 		ob := session.OutboundsFromContext(ctx)[0]
 		ob.Target = dest

@@ -3,17 +3,17 @@ package shadowsocks_2022
 import (
 	"context"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -50,9 +50,9 @@ func (s *ServerUDPSession) EnsureLink(
 	conn stat.Connection,
 	dest net.Destination,
 	dispatcher routing.Dispatcher,
-	policyManager policy.Manager,
+	policyManager *policy.Instance,
 	responseEncoder func(dest net.Destination, payload []byte) ([]byte, error),
-) (*transport.Link, error) {
+) (*buf.Link, error) {
 	s.Lock()
 	defer s.Unlock()
 
@@ -65,7 +65,13 @@ func (s *ServerUDPSession) EnsureLink(
 
 	// UDP Session might travel across multiple connections
 	// don't bind its lifetime to a parent context
-	sessCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	var sessCtx context.Context
+	var cancel context.CancelFunc
+	if s.User != nil && s.User.Account != nil {
+		sessCtx, cancel = c.ContextWithParents(context.WithoutCancel(ctx), s.User.Account.(*MemoryAccount).Ctx)
+	} else {
+		sessCtx, cancel = context.WithCancel(context.WithoutCancel(ctx))
+	}
 	inbound := session.InboundFromContext(sessCtx)
 	if inbound != nil {
 		newInbound := *inbound
@@ -116,7 +122,7 @@ func ResetTCPConn(conn net.Conn) {
 	}
 }
 
-func handleUDPResponse(s *ServerUDPSession, link *transport.Link, fallbackDest net.Destination, encode func(dest net.Destination, payload []byte) ([]byte, error)) {
+func handleUDPResponse(s *ServerUDPSession, link *buf.Link, fallbackDest net.Destination, encode func(dest net.Destination, payload []byte) ([]byte, error)) {
 	defer s.timer.SetTimeout(0)
 	for {
 		resMb, err := link.Reader.ReadMultiBuffer()

@@ -12,12 +12,11 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 	"golang.zx2c4.com/wireguard/tun"
 )
 
@@ -360,7 +359,7 @@ type closingDispatcher struct {
 	closed int32
 }
 
-func (d *closingDispatcher) DispatchLink(_ context.Context, _ net.Destination, link *transport.Link) error {
+func (d *closingDispatcher) DispatchLink(_ context.Context, _ net.Destination, link *buf.Link) error {
 	common.Close(link.Writer)
 	d.closed = d.conn.closed.Load()
 	return nil
@@ -369,10 +368,12 @@ func (d *closingDispatcher) DispatchLink(_ context.Context, _ net.Destination, l
 func TestServerKeepsConnectionOpenWhenWriterCloses(t *testing.T) {
 	conn := &stackConn{}
 	dispatcher := &closingDispatcher{conn: conn}
+	userCtx, userCancel := context.WithCancel(context.Background())
+	defer userCancel()
 	s := &Server{
 		ctx:        context.Background(),
 		dispatcher: dispatcher,
-		tunnels:    map[netip.Addr]*serverTunnel{netip.MustParseAddr("10.13.0.2"): newServerTunnel(nil, &protocol.MemoryUser{})},
+		tunnels:    map[netip.Addr]*serverTunnel{netip.MustParseAddr("10.13.0.2"): newServerTunnel(nil, &protocol.MemoryUser{Account: &MemoryAccount{Ctx: userCtx, Cancel: userCancel}})},
 	}
 	s.HandleConnection(conn, net.TCPDestination(net.ParseAddress("192.0.2.1"), 443))
 
