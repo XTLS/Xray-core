@@ -129,7 +129,7 @@ func ListenWS(ctx context.Context, address net.Address, port net.Port, streamSet
 		}
 	}
 
-	l.listener = listener
+	l.listener = internet.NewOnceCloseListener(listener)
 
 	l.server = http.Server{
 		Handler: &requestHandler{
@@ -158,5 +158,9 @@ func (ln *Listener) Addr() net.Addr {
 
 // Close implements net.Listener.Close().
 func (ln *Listener) Close() error {
-	return ln.server.Close()
+	if err := ln.server.Close(); err != nil {
+		return err
+	}
+	// Serve may not have registered the listener with the server yet.
+	return ln.listener.Close()
 }

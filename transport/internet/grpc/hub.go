@@ -19,7 +19,7 @@ type Listener struct {
 	encoding.UnimplementedGRPCServiceServer
 	ctx                  context.Context
 	handler              internet.ConnHandler
-	local                net.Addr
+	listener             net.Listener
 	trustedXForwardedFor []string
 
 	s *grpc.Server
@@ -47,11 +47,12 @@ func (l Listener) TunMulti(server encoding.GRPCService_TunMultiServer) error {
 
 func (l Listener) Close() error {
 	l.s.Stop()
-	return nil
+	// Serve may not have registered the listener with the server yet.
+	return l.listener.Close()
 }
 
 func (l Listener) Addr() net.Addr {
-	return l.local
+	return l.listener.Addr()
 }
 
 func Listen(ctx context.Context, address net.Address, port net.Port, settings *internet.MemoryStreamConfig, handler internet.ConnHandler) (internet.Listener, error) {
@@ -75,7 +76,14 @@ func Listen(ctx context.Context, address net.Address, port net.Port, settings *i
 	if err != nil {
 		return nil, err
 	}
-	listener := &Listener{handler: handler, ctx: ctx, local: streamListener.Addr()}
+	if config := reality.ConfigFromStreamSettings(settings); config != nil {
+		streamListener = reality.NewListener(ctx, streamListener, config.GetREALITYConfig())
+	}
+	listener := &Listener{
+		handler:  handler,
+		ctx:      ctx,
+		listener: internet.NewOnceCloseListener(streamListener),
+	}
 	if settings.SocketSettings != nil {
 		listener.trustedXForwardedFor = settings.SocketSettings.TrustedXForwardedFor
 	}
@@ -103,11 +111,8 @@ func Listen(ctx context.Context, address net.Address, port net.Port, settings *i
 
 	errors.LogDebug(ctx, "gRPC listen for service name `"+grpcSettings.getServiceName()+"` tun `"+grpcSettings.getTunStreamName()+"` multi tun `"+grpcSettings.getTunMultiStreamName()+"`")
 	encoding.RegisterGRPCServiceServerX(s, listener, grpcSettings.getServiceName(), grpcSettings.getTunStreamName(), grpcSettings.getTunMultiStreamName())
-	if config := reality.ConfigFromStreamSettings(settings); config != nil {
-		streamListener = reality.NewListener(ctx, streamListener, config.GetREALITYConfig())
-	}
 	go func() {
-		if err := s.Serve(streamListener); err != nil {
+		if err := s.Serve(listener.listener); err != nil {
 			errors.LogInfoInner(ctx, err, "Listener for gRPC ended")
 		}
 	}()
