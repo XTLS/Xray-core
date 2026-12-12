@@ -123,32 +123,31 @@ func (l *packetSessionListener) handlePacket(packet *udp.Packet) {
 		return
 	}
 
-	conn := l.activeConn[packet.Source]
-	if conn != nil {
-		conn.updateActivity()
-		_ = conn.writer.WriteMultiBuffer(buf.MultiBuffer{packet.Payload})
-		return
+	conn, exists := l.activeConn[packet.Source]
+	if !exists {
+		reader, writer := pipe.New(pipe.DiscardOverflow(), pipe.WithSizeLimit(16*1024))
+		ctx, cancel := context.WithCancel(l.ctx)
+		if packet.Target.IsValid() {
+			ctx = ContextWithOriginalDestination(ctx, packet.Target)
+		}
+		conn = &packetConn{
+			listener: l,
+			source:   packet.Source,
+			remote:   packet.Source.RawNetAddr(),
+			local:    l.localAddr(packet.Source),
+			reader:   reader,
+			writer:   writer,
+			ctx:      ctx,
+			cancel:   cancel,
+		}
+		l.activeConn[packet.Source] = conn
 	}
 
-	reader, writer := pipe.New(pipe.DiscardOverflow(), pipe.WithSizeLimit(16*1024))
-	ctx, cancel := context.WithCancel(l.ctx)
-	if packet.Target.IsValid() {
-		ctx = ContextWithOriginalDestination(ctx, packet.Target)
-	}
-	conn = &packetConn{
-		listener: l,
-		source:   packet.Source,
-		remote:   packet.Source.RawNetAddr(),
-		local:    l.localAddr(packet.Source),
-		reader:   reader,
-		writer:   writer,
-		ctx:      ctx,
-		cancel:   cancel,
-	}
 	conn.updateActivity()
-	l.activeConn[packet.Source] = conn
-	_ = writer.WriteMultiBuffer(buf.MultiBuffer{packet.Payload})
-	go l.handler(ctx, conn)
+	_ = conn.writer.WriteMultiBuffer(buf.MultiBuffer{packet.Payload})
+	if !exists {
+		go l.handler(conn.ctx, conn)
+	}
 }
 
 func (l *packetSessionListener) clean(now time.Time) {
