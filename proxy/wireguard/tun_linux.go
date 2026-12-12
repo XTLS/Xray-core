@@ -269,13 +269,6 @@ func KernelTunSupported() (bool, error) {
 	hdr.Version = unix.LINUX_CAPABILITY_VERSION_3
 	hdr.Pid = 0 // 0 means current process
 
-	// LINUX_CAPABILITY_VERSION_3 makes the kernel copy TWO
-	// __user_cap_data_struct (capabilities 0-31 and 32-63) into data, 24
-	// bytes in all. A single CapUserData is 12, so the second half overran
-	// the variable and corrupted the stack: on 32-bit ARM it overwrote a
-	// saved return address and the process died at start-up
-	// (fatal error: unknown caller pc / traceback did not unwind completely).
-	// CAP_NET_ADMIN (12) lives in the first element.
 	var data [2]unix.CapUserData
 	if err := unix.Capget(&hdr, &data[0]); err != nil {
 		return false, fmt.Errorf("failed to get capabilities: %v", err)
