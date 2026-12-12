@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -17,6 +18,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	udp_proto "github.com/xtls/xray-core/common/protocol/udp"
 	"github.com/xtls/xray-core/common/session"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/http"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -31,11 +33,11 @@ type Server struct {
 }
 
 // NewServer creates a new Server object.
-func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
-	deps := proxy.DependenciesFromContext(ctx)
+func NewServer(ctx context.Context, config *ServerConfig, parent *proxyman.AlwaysOnInboundHandler) (*Server, error) {
+	instance := runtime.MustFromContext(ctx)
 	s := &Server{
 		config:        config,
-		policyManager: deps.Policy,
+		policyManager: instance.Policy,
 	}
 	httpConfig := &http.ServerConfig{
 		UserLevel: config.UserLevel,
@@ -43,7 +45,7 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	if config.AuthType == AuthType_PASSWORD {
 		httpConfig.Accounts = config.Accounts
 	}
-	s.httpServer, _ = http.NewServer(ctx, httpConfig)
+	s.httpServer, _ = http.NewServer(ctx, httpConfig, parent)
 	return s, nil
 }
 

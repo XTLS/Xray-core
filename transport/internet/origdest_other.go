@@ -1,6 +1,6 @@
 //go:build !linux && !freebsd && !darwin
 
-package tcp
+package internet
 
 import (
 	"github.com/xtls/xray-core/common/net"

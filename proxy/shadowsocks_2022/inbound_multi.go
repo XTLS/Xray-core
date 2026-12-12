@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/antireplay"
 	"github.com/xtls/xray-core/common/buf"
@@ -20,7 +21,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/common/uuid"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -37,7 +38,8 @@ type MultiUserInbound struct {
 	policyManager *policy.Instance
 }
 
-func NewMultiServer(ctx context.Context, config *MultiUserServerConfig) (*MultiUserInbound, error) {
+func NewMultiServer(ctx context.Context, config *MultiUserServerConfig, _ *proxyman.AlwaysOnInboundHandler) (*MultiUserInbound, error) {
+	instance := runtime.MustFromContext(ctx)
 	networks := config.Network
 	if len(networks) == 0 {
 		networks = []net.Network{
@@ -64,7 +66,6 @@ func NewMultiServer(ctx context.Context, config *MultiUserServerConfig) (*MultiU
 		return nil, err
 	}
 
-	deps := proxy.DependenciesFromContext(ctx)
 	i := &MultiUserInbound{
 		networks:      networks,
 		method:        method,
@@ -73,7 +74,7 @@ func NewMultiServer(ctx context.Context, config *MultiUserServerConfig) (*MultiU
 		usersByEmail:  &utils.TypedSyncMap[string, *protocol.MemoryUser]{},
 		saltFilter:    antireplay.NewMapFilter[[32]byte](60),
 		udpCodec:      udpCodec,
-		policyManager: deps.Policy,
+		policyManager: instance.Policy,
 	}
 
 	for idx, user := range config.Users {

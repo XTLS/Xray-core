@@ -1,4 +1,4 @@
-package udp
+package internet
 
 import (
 	"context"
@@ -7,24 +7,17 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol/udp"
-	"github.com/xtls/xray-core/transport/internet"
 )
 
-type HubOption func(h *Hub)
+type PacketHubOption func(h *PacketHub)
 
-func HubCapacity(capacity int) HubOption {
-	return func(h *Hub) {
+func PacketHubCapacity(capacity int) PacketHubOption {
+	return func(h *PacketHub) {
 		h.capacity = capacity
 	}
 }
 
-func HubReceiveOriginalDestination(r bool) HubOption {
-	return func(h *Hub) {
-		h.recvOrigDest = r
-	}
-}
-
-type Hub struct {
+type PacketHub struct {
 	conn         net.PacketConn
 	udpConn      *net.UDPConn
 	cache        chan *udp.Packet
@@ -32,8 +25,8 @@ type Hub struct {
 	recvOrigDest bool
 }
 
-func ListenUDP(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, options ...HubOption) (*Hub, error) {
-	hub := &Hub{
+func ListenPacket(ctx context.Context, address net.Address, port net.Port, streamSettings *MemoryStreamConfig, options ...PacketHubOption) (*PacketHub, error) {
+	hub := &PacketHub{
 		capacity:     256,
 		recvOrigDest: false,
 	}
@@ -49,7 +42,7 @@ func ListenUDP(ctx context.Context, address net.Address, port net.Port, streamSe
 		return nil, errors.New("domain address is not allowed for listening: ", address.Domain())
 	}
 
-	var sockopt *internet.SocketConfig
+	var sockopt *SocketConfig
 	if streamSettings != nil {
 		sockopt = streamSettings.SocketSettings
 	}
@@ -58,10 +51,10 @@ func ListenUDP(ctx context.Context, address net.Address, port net.Port, streamSe
 	}
 
 	var err error
-	if streamSettings.FinalMask != nil {
+	if streamSettings != nil && streamSettings.FinalMask != nil {
 		hub.conn, err = streamSettings.FinalMask.ListenPacket(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)})
 	} else {
-		hub.conn, err = internet.ListenSystemPacket(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)}, streamSettings.SocketSettings)
+		hub.conn, err = ListenSystemPacket(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)}, sockopt)
 	}
 	if err != nil {
 		return nil, err
@@ -76,19 +69,18 @@ func ListenUDP(ctx context.Context, address net.Address, port net.Port, streamSe
 }
 
 // Close implements net.Listener.
-func (h *Hub) Close() error {
-	h.conn.Close()
-	return nil
+func (h *PacketHub) Close() error {
+	return h.conn.Close()
 }
 
-func (h *Hub) WriteTo(payload []byte, dest net.Destination) (int, error) {
+func (h *PacketHub) WriteTo(payload []byte, dest net.Destination) (int, error) {
 	return h.conn.WriteTo(payload, &net.UDPAddr{
 		IP:   dest.Address.IP(),
 		Port: int(dest.Port),
 	})
 }
 
-func (h *Hub) start() {
+func (h *PacketHub) start() {
 	c := h.cache
 	defer close(c)
 
@@ -103,7 +95,7 @@ func (h *Hub) start() {
 		var n int
 		var err error
 		if h.udpConn != nil {
-			n, noob, _, udpAddr, err = ReadUDPMsg(h.udpConn, rawBytes, oobBytes)
+			n, noob, _, udpAddr, err = readUDPMsg(h.udpConn, rawBytes, oobBytes)
 		} else {
 			var addr net.Addr
 			n, addr, err = h.conn.ReadFrom(rawBytes)
@@ -129,7 +121,7 @@ func (h *Hub) start() {
 			Source:  net.UDPDestination(net.IPAddress(udpAddr.IP), net.Port(udpAddr.Port)),
 		}
 		if h.recvOrigDest && noob > 0 {
-			payload.Target = RetrieveOriginalDest(oobBytes[:noob])
+			payload.Target = retrieveOriginalDest(oobBytes[:noob])
 			if payload.Target.IsValid() {
 				errors.LogDebug(context.Background(), "UDP original destination: ", payload.Target)
 			} else {
@@ -147,10 +139,10 @@ func (h *Hub) start() {
 }
 
 // Addr implements net.Listener.
-func (h *Hub) Addr() net.Addr {
+func (h *PacketHub) Addr() net.Addr {
 	return h.conn.LocalAddr()
 }
 
-func (h *Hub) Receive() <-chan *udp.Packet {
+func (h *PacketHub) Receive() <-chan *udp.Packet {
 	return h.cache
 }

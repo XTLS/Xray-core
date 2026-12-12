@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -26,6 +27,7 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/common/utils"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -60,13 +62,15 @@ func reloadEnvSettings() error {
 	return nil
 }
 
-func New(ctx context.Context, config *Config) (*Handler, error) {
+func New(ctx context.Context, config *Config, parent *proxyman.Handler) (*Handler, error) {
+	instance := runtime.MustFromContext(ctx)
+	streamSettings := parent.StreamSettings()
 	h := new(Handler)
-	if streamSettings, ok := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig); ok && streamSettings.SocketSettings != nil {
+	if streamSettings != nil && streamSettings.SocketSettings != nil {
 		h.resolveStrategy = streamSettings.SocketSettings.DomainStrategy
 		h.usesDialerProxy = len(streamSettings.SocketSettings.DialerProxy) > 0
 	}
-	if err := h.Init(config, proxy.DependenciesFromContext(ctx).Policy); err != nil {
+	if err := h.Init(config, instance.Policy); err != nil {
 		return nil, err
 	}
 	return h, nil
@@ -432,7 +436,7 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.D
 	var newCtx context.Context
 	var newCancel context.CancelFunc
 	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
+		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
 	}
 
 	plcy := h.policy()

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -13,7 +14,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
@@ -25,7 +26,8 @@ type Client struct {
 }
 
 // NewClient create a new Socks5 client based on the given config.
-func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
+func NewClient(ctx context.Context, config *ClientConfig, _ *proxyman.Handler) (*Client, error) {
+	instance := runtime.MustFromContext(ctx)
 	if config.Server == nil {
 		return nil, errors.New(`no target server found`)
 	}
@@ -34,10 +36,9 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 		return nil, errors.New("failed to get server spec").Base(err)
 	}
 
-	deps := proxy.DependenciesFromContext(ctx)
 	c := &Client{
 		server:        server,
-		policyManager: deps.Policy,
+		policyManager: instance.Policy,
 	}
 
 	return c, nil
@@ -118,7 +119,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 	var newCtx context.Context
 	var newCancel context.CancelFunc
 	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
+		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
 	}
 
 	ctx, cancel := context.WithCancel(ctx)

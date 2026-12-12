@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/dispatcher"
-	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
@@ -28,37 +28,21 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/encoding"
 	"github.com/xtls/xray-core/proxy/vless/encryption"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vless/reverse"
-	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
-func NewFromConfig(ctx context.Context, config *Config) (*Handler, error) {
-	dc := proxy.DependenciesFromContext(ctx).DNS
-
-	validator := new(vless.MemoryValidator)
-	for _, user := range config.Users {
-		u, err := user.ToMemoryUser()
-		if err != nil {
-			return nil, errors.New("failed to get VLESS user").Base(err)
-		}
-		if err := validator.Add(u); err != nil {
-			return nil, errors.New("failed to initiate user").Base(err)
-		}
-	}
-
-	return New(ctx, config, dc, validator)
-}
-
 // Handler is an inbound connection handler that handles messages in VLess protocol.
 type Handler struct {
+	xdrive                 bool
 	policyManager          *policy.Instance
 	stats                  *stats.Instance
 	validator              vless.Validator
@@ -70,16 +54,28 @@ type Handler struct {
 	// regexps               map[string]*regexp.Regexp       // or nil
 }
 
-// New creates a new VLess inbound handler.
-func New(ctx context.Context, config *Config, dc dns.Client, validator vless.Validator) (*Handler, error) {
-	deps := proxy.DependenciesFromContext(ctx)
+// New creates a VLESS inbound handler.
+func New(ctx context.Context, config *Config, parent *proxyman.AlwaysOnInboundHandler) (*Handler, error) {
+	instance := runtime.MustFromContext(ctx)
+	validator := new(vless.MemoryValidator)
+	for _, user := range config.Users {
+		u, err := user.ToMemoryUser()
+		if err != nil {
+			return nil, errors.New("failed to get VLESS user").Base(err)
+		}
+		if err := validator.Add(u); err != nil {
+			return nil, errors.New("failed to initiate user").Base(err)
+		}
+	}
+
 	handler := &Handler{
-		policyManager:          deps.Policy,
-		stats:                  deps.Stats,
+		policyManager:          instance.Policy,
+		stats:                  instance.Stats,
 		validator:              validator,
-		outboundHandlerManager: deps.Outbound,
-		observer:               deps.Observatory,
+		outboundHandlerManager: instance.Outbound,
+		observer:               instance.Observatory,
 		ctx:                    ctx,
+		xdrive:                 parent.StreamSettings().ProtocolName == "xdrive",
 	}
 
 	if config.Decryption != "" && config.Decryption != "none" {
@@ -513,7 +509,7 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	}
 	errors.LogInfo(ctx, "received request for ", request.Destination())
 
-	if stream, ok := session.StreamSettingsFromContext(h.ctx).(*internet.MemoryStreamConfig); ok && stream.ProtocolName == "xdrive" {
+	if h.xdrive {
 		if request.Command != protocol.RequestCommandMux && request.Command != protocol.RequestCommandRvs {
 			return errors.New("VLESS over XDRIVE: inbound received a non-Mux/Rvs request")
 		}

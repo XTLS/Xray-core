@@ -27,7 +27,7 @@ import (
 
 type client struct {
 	lock         chan struct{}
-	isRunning    func() bool
+	instance     session.Instance
 	forced       bool
 	dest         net.Destination
 	config       *Config
@@ -223,6 +223,7 @@ func (c *client) dial(ctx context.Context) error {
 	c.tr = tr
 	c.conn = conn
 	c.udpSM = &udpSessionManager{
+		ctx:  conn.Context(),
 		conn: conn,
 		m:    make(map[uint32]*InterConn),
 		next: 1,
@@ -311,7 +312,7 @@ func (m *clientManager) clean() {
 		}
 		m.RUnlock()
 		for k, c := range entries {
-			force := c.isRunning != nil && !c.isRunning()
+			force := c.instance != nil && !c.instance.IsRunning()
 			c.clean(force)
 			if force {
 				m.Lock()
@@ -355,7 +356,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		if c == nil {
 			c = &client{
 				lock:         make(chan struct{}, 1),
-				isRunning:    session.RunningCheckFromContext(ctx),
+				instance:     session.InstanceFromContext(ctx),
 				dest:         dest,
 				config:       streamSettings.ProtocolSettings.(*Config),
 				tlsConfig:    tlsConfig.GetTLSConfig(tls.WithDestination(dest)),

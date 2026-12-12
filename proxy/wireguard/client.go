@@ -10,8 +10,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/xtls/xray-core/app/dns/types"
+	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -23,7 +24,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun"
@@ -40,27 +41,25 @@ type Handler struct {
 	mu    sync.Mutex
 }
 
-func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
-	deps := proxy.DependenciesFromContext(ctx)
-	p := deps.Policy
-	d := deps.DNS
-
-	streamSettings := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig)
-	tag := session.FullHandlerFromContext(ctx).Tag()
+func NewClient(ctx context.Context, conf *DeviceConfig, parent *proxyman.Handler) (*Handler, error) {
+	instance := runtime.MustFromContext(ctx)
+	streamSettings := parent.StreamSettings()
+	tag := parent.Tag()
+	if streamSettings == nil {
+		return nil, errors.New("missing WireGuard transport settings")
+	}
 	var uplinkCounter stats.Counter
 	var downlinkCounter stats.Counter
-	if len(tag) > 0 && p.ForSystem().Stats.OutboundUplink {
-		statsManager := deps.Stats
+	if len(tag) > 0 && instance.Policy.ForSystem().Stats.OutboundUplink {
 		name := "outbound>>>" + tag + ">>>traffic>>>uplink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
+		c, _ := instance.Stats.GetOrRegisterCounter(name)
 		if c != nil {
 			uplinkCounter = c
 		}
 	}
-	if len(tag) > 0 && p.ForSystem().Stats.OutboundDownlink {
-		statsManager := deps.Stats
+	if len(tag) > 0 && instance.Policy.ForSystem().Stats.OutboundDownlink {
 		name := "outbound>>>" + tag + ">>>traffic>>>downlink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
+		c, _ := instance.Stats.GetOrRegisterCounter(name)
 		if c != nil {
 			downlinkCounter = c
 		}
@@ -137,7 +136,7 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 	}
 	dev := device.NewDevice(blockup, bind, logger)
 	bind.ctx = context.Background()
-	bind.resolveFunc = MakeResolveLocal(d, streamSettings)
+	bind.resolveFunc = MakeResolveLocal(instance.DNSClient, streamSettings)
 	bind.listenFunc = func(ctx context.Context) (net.PacketConn, error) {
 		dest, err := net.ParseDestination("udp:" + conf.Peers[0].Endpoint)
 		if err != nil {
@@ -192,7 +191,7 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 	}
 
 	return &Handler{
-		p: p,
+		p: instance.Policy,
 
 		canup: blockup.canup,
 		tnet:  tnet,
@@ -220,7 +219,7 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.D
 	var newCtx context.Context
 	var newCancel context.CancelFunc
 	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
+		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
 	}
 
 	sessionPolicy := h.p.ForLevel(0)

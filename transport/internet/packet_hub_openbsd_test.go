@@ -1,6 +1,6 @@
 //go:build openbsd
 
-package udp
+package internet
 
 import (
 	"testing"

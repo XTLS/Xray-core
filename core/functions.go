@@ -36,9 +36,9 @@ func StartInstance(configFormat string, configBytes []byte) (*Instance, error) {
 //
 // xray:api:stable
 func Dial(ctx context.Context, v *Instance, dest net.Destination) (net.Conn, error) {
-	ctx = v.withContext(ctx)
+	ctx = withInstance(ctx, v)
 
-	dispatcher := v.dispatcher
+	dispatcher := v.Dispatcher
 	if dispatcher == nil {
 		return nil, errors.New("routing.Dispatcher is not registered in Xray core")
 	}
@@ -63,9 +63,9 @@ func Dial(ctx context.Context, v *Instance, dest net.Destination) (net.Conn, err
 //
 // xray:api:beta
 func DialUDP(ctx context.Context, v *Instance) (net.PacketConn, error) {
-	ctx = v.withContext(ctx)
+	ctx = withInstance(ctx, v)
 
-	dispatcher := v.dispatcher
+	dispatcher := v.Dispatcher
 	if dispatcher == nil {
 		return nil, errors.New("routing.Dispatcher is not registered in Xray core")
 	}

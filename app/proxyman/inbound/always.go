@@ -2,9 +2,11 @@ package inbound
 
 import (
 	"context"
+	"sync"
 
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
@@ -41,15 +43,19 @@ func getStatCounter(policyManager *policy.Instance, statsManager *stats.Instance
 type AlwaysOnInboundHandler struct {
 	proxyConfig    proto.Message
 	receiverConfig *proxyman.ReceiverConfig
+	streamSettings *internet.MemoryStreamConfig
+	source         net.Destination
+	sniffing       session.SniffingRequest
 	proxy          proxy.Inbound
-	workers        []worker
+	workers        []*inboundWorker
 	tag            string
+	closeOnce      func() error
 }
 
 // CreateProxy builds an inbound proxy and returns the decoded proxy config.
-type CreateProxy func(context.Context, *serial.TypedMessage, proxy.Dependencies) (proxy.Inbound, proto.Message, error)
+type CreateProxy func(context.Context, *serial.TypedMessage, *AlwaysOnInboundHandler) (proxy.Inbound, proto.Message, error)
 
-func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *proxyman.ReceiverConfig, settings *serial.TypedMessage, deps proxy.Dependencies, create CreateProxy) (*AlwaysOnInboundHandler, error) {
+func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *proxyman.ReceiverConfig, settings *serial.TypedMessage, pm *policy.Instance, sm *stats.Instance, dispatcher routing.Dispatcher, create CreateProxy) (*AlwaysOnInboundHandler, error) {
 	sniffingRequest, err := proxyman.BuildSniffingRequest(receiverConfig.SniffingSettings)
 	if err != nil {
 		return nil, err
@@ -66,24 +72,21 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 		return nil, errors.New("failed to parse stream config").Base(err)
 	}
 
-	newCtx := session.ContextWithInbound(ctx, &session.Inbound{Tag: tag, Source: src})
-	newCtx = session.ContextWithContent(newCtx, &session.Content{SniffingRequest: sniffingRequest})
-	newCtx = session.ContextWithStreamSettings(newCtx, mss)
-
-	p, proxyConfig, err := create(newCtx, settings, deps)
+	h := &AlwaysOnInboundHandler{
+		receiverConfig: receiverConfig,
+		streamSettings: mss,
+		source:         src,
+		sniffing:       sniffingRequest,
+		tag:            tag,
+	}
+	p, proxyConfig, err := create(ctx, settings, h)
 	if err != nil {
 		return nil, err
 	}
+	h.proxy = p
+	h.proxyConfig = proxyConfig
 
-	dispatcher := deps.Dispatcher
-	h := &AlwaysOnInboundHandler{
-		receiverConfig: receiverConfig,
-		proxyConfig:    proxyConfig,
-		proxy:          p,
-		tag:            tag,
-	}
-
-	uplinkCounter, downlinkCounter := getStatCounter(deps.Policy, deps.Stats, tag)
+	uplinkCounter, downlinkCounter := getStatCounter(pm, sm, tag)
 
 	nl := p.Network()
 	pl := receiverConfig.PortList
@@ -101,79 +104,60 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 		}
 		mss.SocketSettings.ReceiveOriginalDestAddress = true
 	}
-	if pl == nil {
-		if net.HasNetwork(nl, net.Network_UNIX) {
-			errors.LogDebug(ctx, "creating unix domain socket worker on ", address)
-
-			worker := &dsWorker{
-				address:         address,
-				proxy:           p,
-				stream:          mss,
-				tag:             tag,
-				dispatcher:      dispatcher,
-				sniffingRequest: sniffingRequest,
-				uplinkCounter:   uplinkCounter,
-				downlinkCounter: downlinkCounter,
-				ctx:             ctx,
-			}
-			h.workers = append(h.workers, worker)
-		}
+	addWorker := func(network net.Network, port net.Port) {
+		h.workers = append(h.workers, &inboundWorker{
+			gateway:         net.Destination{Network: network, Address: address, Port: port},
+			proxy:           p,
+			stream:          mss,
+			tag:             tag,
+			dispatcher:      dispatcher,
+			sniffingRequest: sniffingRequest,
+			uplinkCounter:   uplinkCounter,
+			downlinkCounter: downlinkCounter,
+			ctx:             ctx,
+		})
+	}
+	if pl == nil && net.HasNetwork(nl, net.Network_UNIX) {
+		addWorker(net.Network_UNIX, 0)
 	}
 	if pl != nil {
 		for _, pr := range pl.Range {
 			for port := pr.From; port <= pr.To; port++ {
-				if net.HasNetwork(nl, net.Network_TCP) {
-					errors.LogDebug(ctx, "creating stream worker on ", address, ":", port)
-
-					worker := &tcpWorker{
-						address:         address,
-						port:            net.Port(port),
-						proxy:           p,
-						stream:          mss,
-						recvOrigDest:    receiverConfig.ReceiveOriginalDestination,
-						tag:             tag,
-						dispatcher:      dispatcher,
-						sniffingRequest: sniffingRequest,
-						uplinkCounter:   uplinkCounter,
-						downlinkCounter: downlinkCounter,
-						ctx:             ctx,
+				for _, network := range []net.Network{net.Network_TCP, net.Network_UDP} {
+					if net.HasNetwork(nl, network) {
+						addWorker(network, net.Port(port))
 					}
-					h.workers = append(h.workers, worker)
-				}
-
-				if net.HasNetwork(nl, net.Network_UDP) {
-					worker := &udpWorker{
-						tag:             tag,
-						proxy:           p,
-						address:         address,
-						port:            net.Port(port),
-						dispatcher:      dispatcher,
-						sniffingRequest: sniffingRequest,
-						uplinkCounter:   uplinkCounter,
-						downlinkCounter: downlinkCounter,
-						stream:          mss,
-						ctx:             ctx,
-					}
-					h.workers = append(h.workers, worker)
 				}
 			}
 		}
 	}
 
+	h.closeOnce = sync.OnceValue(h.closeResources)
 	return h, nil
 }
 
+// StreamSettings returns the transport settings shared with the listeners.
+func (h *AlwaysOnInboundHandler) StreamSettings() *internet.MemoryStreamConfig {
+	return h.streamSettings
+}
+
+// Source returns the configured listen address and first port.
+func (h *AlwaysOnInboundHandler) Source() net.Destination { return h.source }
+
+// SniffingRequest returns the handler's sniffing configuration.
+func (h *AlwaysOnInboundHandler) SniffingRequest() session.SniffingRequest { return h.sniffing }
+
 // Start implements common.Runnable.
 func (h *AlwaysOnInboundHandler) Start() error {
-	// for inbound without worker (TUN)
+	// Some inbounds, such as TUN, start their own listeners.
 	if run, ok := h.proxy.(common.Runnable); ok {
 		if err := run.Start(); err != nil {
-			return errors.New("failed to start proxy").Base(err)
+			return errors.Combine(errors.New("failed to start proxy").Base(err), h.Close())
 		}
 	}
 	for _, worker := range h.workers {
 		if err := worker.Start(); err != nil {
-			return err
+			return errors.Combine(err, h.Close())
 		}
 	}
 	return nil
@@ -181,6 +165,10 @@ func (h *AlwaysOnInboundHandler) Start() error {
 
 // Close implements common.Closable.
 func (h *AlwaysOnInboundHandler) Close() error {
+	return h.closeOnce()
+}
+
+func (h *AlwaysOnInboundHandler) closeResources() error {
 	var errs []error
 	for _, worker := range h.workers {
 		errs = append(errs, worker.Close())

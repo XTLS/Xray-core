@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -13,7 +14,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 )
 
@@ -26,7 +27,8 @@ type Outbound struct {
 	policyManager *policy.Instance
 }
 
-func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
+func NewClient(ctx context.Context, config *ClientConfig, _ *proxyman.Handler) (*Outbound, error) {
+	instance := runtime.MustFromContext(ctx)
 	method, err := GetCipherMethod(config.Method)
 	if err != nil {
 		return nil, errors.New("unsupported method: ", config.Method).Base(err)
@@ -47,7 +49,6 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
 		return nil, errors.New("failed to create udp client codec").Base(err)
 	}
 
-	deps := proxy.DependenciesFromContext(ctx)
 	return &Outbound{
 		server: net.Destination{
 			Address: config.Address.AsAddress(),
@@ -58,7 +59,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
 		pskList:       pskList,
 		finalPSK:      finalPSK,
 		udpCodec:      udpCodec,
-		policyManager: deps.Policy,
+		policyManager: instance.Policy,
 	}, nil
 }
 
@@ -94,7 +95,7 @@ func (o *Outbound) Process(ctx context.Context, link *buf.Link, dialer internet.
 	var newCtx context.Context
 	var newCancel context.CancelFunc
 	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
+		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
 	}
 
 	sessionPolicy := o.policyManager.ForLevel(0)

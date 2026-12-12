@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -18,7 +19,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy/wireguard"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/masque"
@@ -52,11 +53,12 @@ type Client struct {
 	tunnels   map[*tunnel]struct{}
 }
 
-func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
-	deps := proxy.DependenciesFromContext(ctx)
-	p := deps.Policy
-
-	streamSettings := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig)
+func NewClient(ctx context.Context, config *ClientConfig, parent *proxyman.Handler) (*Client, error) {
+	instance := runtime.MustFromContext(ctx)
+	streamSettings := parent.StreamSettings()
+	if streamSettings == nil {
+		return nil, errors.New("not masque transport")
+	}
 	transportConfig, ok := streamSettings.ProtocolSettings.(*masque.Config)
 	if !ok {
 		return nil, errors.New("not masque transport")
@@ -87,7 +89,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 
 	c := &Client{
 		server:        server,
-		policyManager: p,
+		policyManager: instance.Policy,
 		remoteDNS:     remoteDNS,
 		tunnels:       make(map[*tunnel]struct{}),
 	}
@@ -118,7 +120,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 	var newCtx context.Context
 	var newCancel context.CancelFunc
 	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
+		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
 	}
 
 	sessionPolicy := c.policyManager.ForLevel(0)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/xtls/xray-core/app/policy"
 	proxymanConfig "github.com/xtls/xray-core/app/proxyman"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	xctx "github.com/xtls/xray-core/common/ctx"
@@ -22,6 +23,7 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/common/xudp"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/encoding"
@@ -55,7 +57,13 @@ type ConnExpire struct {
 }
 
 // New creates a new VLess outbound handler.
-func New(ctx context.Context, config *Config) (*Handler, error) {
+func New(ctx context.Context, config *Config, parent *proxyman.Handler) (*Handler, error) {
+	instance := runtime.MustFromContext(ctx)
+	streamSettings := parent.StreamSettings()
+	var dialer internet.Dialer
+	if parent != nil {
+		dialer = parent
+	}
 	if config.Vnext == nil {
 		return nil, errors.New(`no vnext found`)
 	}
@@ -65,18 +73,16 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 	}
 
 	a := server.User.Account.(*vless.MemoryAccount)
-	dialer, _ := session.FullHandlerFromContext(ctx).(internet.Dialer)
 	if dialer == nil && (a.Reverse != nil || config.Multiplex != nil) {
 		return nil, errors.New("VLESS Reverse or multiplex requires an outbound dialer")
 	}
 
-	deps := proxy.DependenciesFromContext(ctx)
 	handler := &Handler{
 		server:        server,
-		policyManager: deps.Policy,
+		policyManager: instance.Policy,
 	}
 
-	handler.ctx, handler.stop = context.WithCancel(context.Background())
+	handler.ctx, handler.stop = context.WithCancel(instance.Context())
 
 	if a.Encryption != "" && a.Encryption != "none" {
 		s := strings.Split(a.Encryption, ".")
@@ -110,7 +116,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 			})
 		}
 		handler.closeReverse = reverse.StartIntranet(rvsCtx,
-			deps.Dispatcher.DispatchLink,
+			instance.RoutingDispatcher().DispatchLink,
 			func(ctx context.Context) (context.Context, *buf.Link, error) {
 				return handler.process(ctx, nil, dialer, protocol.RequestCommandRvs)
 			})
@@ -118,8 +124,8 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 
 	if config.Multiplex != nil {
 		network := ""
-		if settings, ok := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig); ok {
-			network = settings.ProtocolName
+		if streamSettings != nil {
+			network = streamSettings.ProtocolName
 		}
 		handler.multiplex = multiplex.NewClient(handler.ctx, config.Multiplex, network,
 			func(ctx context.Context) (context.Context, *buf.Link, error) {
@@ -307,7 +313,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 	var newCtx context.Context
 	var newCancel context.CancelFunc
 	if !native && session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
+		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
 	}
 
 	sessionPolicy := h.policyManager.ForLevel(request.User.Level)

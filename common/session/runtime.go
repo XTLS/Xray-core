@@ -2,21 +2,27 @@ package session
 
 import "context"
 
-type runningCheckKey struct{}
-
-func ContextWithRunningCheck(ctx context.Context, isRunning func() bool) context.Context {
-	return context.WithValue(ctx, runningCheckKey{}, isRunning)
+// Instance owns the context from which independent sessions are derived.
+type Instance interface {
+	Context() context.Context
+	IsRunning() bool
 }
 
-func RunningCheckFromContext(ctx context.Context) func() bool {
-	isRunning, _ := ctx.Value(runningCheckKey{}).(func() bool)
-	return isRunning
+type instanceKey struct{}
+
+func ContextWithInstance(ctx context.Context, instance Instance) context.Context {
+	return context.WithValue(ctx, instanceKey{}, instance)
 }
 
-// DetachedContext starts a new session with the same instance lifecycle.
+func InstanceFromContext(ctx context.Context) Instance {
+	instance, _ := ctx.Value(instanceKey{}).(Instance)
+	return instance
+}
+
+// DetachedContext starts independent work at the instance root, outside the calling session.
 func DetachedContext(ctx context.Context) context.Context {
-	if isRunning := RunningCheckFromContext(ctx); isRunning != nil {
-		return ContextWithRunningCheck(context.Background(), isRunning)
+	if instance := InstanceFromContext(ctx); instance != nil {
+		return instance.Context()
 	}
 	return context.Background()
 }

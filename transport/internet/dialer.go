@@ -3,6 +3,7 @@ package internet
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/xtls/xray-core/app/dns/types"
@@ -100,7 +101,7 @@ func LookupForIP(domain string, strategy DomainStrategy, localAddr net.Address) 
 func redirect(ctx context.Context, dst net.Destination, obt string, h outbound.Handler) net.Conn {
 	errors.LogInfo(ctx, "redirecting request "+dst.String()+" to "+obt)
 	outbounds := session.OutboundsFromContext(ctx)
-	ctx = session.ContextWithOutbounds(ctx, append(outbounds, &session.Outbound{
+	ctx = session.ContextWithOutbounds(ctx, append(slices.Clone(outbounds), &session.Outbound{
 		Target:  dst,
 		Gateway: nil,
 		Tag:     obt,
