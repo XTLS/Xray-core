@@ -2,6 +2,7 @@ package bbr
 
 import (
 	"testing"
+	"time"
 
 	"github.com/apernet/quic-go/congestion"
 	"github.com/stretchr/testify/require"
@@ -42,6 +43,32 @@ func TestSetMaxDatagramSizeClampsCongestionWindow(t *testing.T) {
 
 	require.Equal(t, b.minCongestionWindow, b.congestionWindow)
 	require.Equal(t, b.minCongestionWindow, b.recoveryWindow)
+}
+
+func TestOnPacketSentCountsBytesOnce(t *testing.T) {
+	const size congestion.ByteCount = 1200
+	b := NewBbrSender(DefaultClock{}, size, ProfileStandard)
+	b.minRtt = 40 * time.Millisecond
+	now := b.clock.Now()
+
+	b.OnPacketSent(now, size, 1, size, true)
+	b.OnPacketSent(now, 2*size, 2, size, true)
+
+	require.Equal(t, 2*size, b.bytesInFlight)
+	require.Equal(t, size, b.sampler.OnPacketLost(1, size).bytesInFlight)
+	require.Equal(t, 2*size, b.sampler.OnPacketLost(2, size).bytesInFlight)
+}
+
+func TestOnPacketSentExitsQuiescence(t *testing.T) {
+	const size congestion.ByteCount = 1200
+	b := NewBbrSender(DefaultClock{}, size, ProfileStandard)
+	b.minRtt = 40 * time.Millisecond
+	now := b.clock.Now()
+
+	b.OnPacketSent(now, 0, 1, 50, false)
+	require.False(t, b.exitingQuiescence, "an ACK-only packet does not start a flight")
+	b.OnPacketSent(now, size, 2, size, true)
+	require.True(t, b.exitingQuiescence)
 }
 
 func TestNewBbrSenderAppliesProfiles(t *testing.T) {
