@@ -382,7 +382,7 @@ func TestHandshakeWithYggdrasil(t *testing.T) {
 			t.Errorf("new verifier: %v", err)
 			return
 		}
-		server, err := wrapConnServer(rawConn, nil, password, privateKey, publicKey, nil, verifier, DefaultDataChannel, DefaultPaddingChannel)
+		server, err := wrapConnServer(rawConn, latestProtocolVersion, nil, password, privateKey, publicKey, nil, verifier, nil, DefaultDataChannel, DefaultPaddingChannel)
 		if err != nil {
 			t.Errorf("wrap server: %v", err)
 			return
@@ -489,7 +489,7 @@ func TestYggdrasilConcurrentLoginsSerialized(t *testing.T) {
 					t.Errorf("new verifier: %v", err)
 					return
 				}
-				server, err := wrapConnServer(conn, nil, password, privateKey, publicKey, nil, verifier, DefaultDataChannel, DefaultPaddingChannel)
+				server, err := wrapConnServer(conn, latestProtocolVersion, nil, password, privateKey, publicKey, nil, verifier, nil, DefaultDataChannel, DefaultPaddingChannel)
 				if err != nil {
 					t.Errorf("wrap server: %v", err)
 					return
@@ -703,7 +703,7 @@ func TestYggdrasilLoginFailure(t *testing.T) {
 		if err != nil {
 			return
 		}
-		server, err := wrapConnServer(rawConn, nil, password, privateKey, publicKey, nil, verifier, DefaultDataChannel, DefaultPaddingChannel)
+		server, err := wrapConnServer(rawConn, latestProtocolVersion, nil, password, privateKey, publicKey, nil, verifier, nil, DefaultDataChannel, DefaultPaddingChannel)
 		if err != nil {
 			return
 		}

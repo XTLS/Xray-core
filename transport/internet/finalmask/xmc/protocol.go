@@ -21,6 +21,13 @@ type field interface {
 	writeTo(w io.Writer) error
 }
 
+// readField is the read half of field. A value that is only ever decoded does
+// not need a writer, so login-only readers such as playerName implement this
+// instead of the full pair.
+type readField interface {
+	readFrom(r io.Reader) error
+}
+
 type mcPacket struct {
 	packetID int
 	data     []byte
@@ -85,7 +92,7 @@ func readFrame(r io.Reader, maxLength int) ([]byte, int, error) {
 	return frame, prefixLength + len(frame), nil
 }
 
-func (p *mcPacket) readFields(fields ...field) error {
+func (p *mcPacket) readFields(fields ...readField) error {
 	r := bytes.NewReader(p.data)
 	for _, field := range fields {
 		err := field.readFrom(r)

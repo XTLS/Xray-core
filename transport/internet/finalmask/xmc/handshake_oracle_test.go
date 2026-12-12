@@ -250,6 +250,26 @@ func (s *scriptedServer) decryptDisconnect(answer, sessionKey []byte) string {
 	return string(reason)
 }
 
+// plainDisconnectReason reads the reason of a Login Disconnect that was written
+// before the cipher was installed, which is where vanilla answers a bad
+// challenge.
+func plainDisconnectReason(t *testing.T, answer []byte) string {
+	t.Helper()
+
+	packet, err := readPacket(bytes.NewReader(answer))
+	if err != nil {
+		t.Fatalf("read plaintext answer: %v (bytes % x)", err, answer)
+	}
+	if packet.packetID != latestProtocolVersion.login.clientboundLoginDisconnect {
+		t.Fatalf("plaintext answer packet id = 0x%02x, want a login disconnect", packet.packetID)
+	}
+	var reason String
+	if err := packet.readFields(&reason); err != nil {
+		t.Fatalf("read plaintext disconnect reason: %v", err)
+	}
+	return string(reason)
+}
+
 // decodeAllPackets counts the packets a byte stream holds and reports whether
 // the stream ended on a packet boundary and every packet decoded. A single
 // frame that grows while it is being written therefore reports ok == false.
@@ -420,7 +440,7 @@ func TestEncryptionResponseDoesNotRevealPadding(t *testing.T) {
 	if len(baseline.answer) == 0 {
 		t.Fatal("a valid block with a wrong password was not answered inside the encrypted stream")
 	}
-	if reason := baselineServer.decryptDisconnect(baseline.answer, make([]byte, aesKeyLength)); !strings.Contains(reason, "authservers_down") {
+	if reason := baselineServer.decryptDisconnect(baseline.answer, make([]byte, aesKeyLength)); !strings.Contains(reason, "multiplayer.disconnect.unverified_username") {
 		t.Fatalf("baseline disconnect reason = %s", reason)
 	}
 	want := len(baseline.answer)
@@ -506,19 +526,20 @@ func TestEncryptionResponseDoesNotRevealPadding(t *testing.T) {
 
 // TestEncryptionResponseChallengeIsPubliclyCheckable pins the one difference the
 // server keeps on purpose: vanilla validates the challenge before it installs
-// the cipher, so a wrong challenge closes the connection unencrypted. The
-// challenge is four random bytes the server sent a moment ago, so that shape
-// discloses nothing.
+// the cipher, so a wrong challenge is answered in plaintext with
+// disconnect.genericReason, exactly as a vanilla server reports
+// java.lang.IllegalStateException: Protocol error. The challenge is four random
+// bytes the server sent a moment ago, so that shape discloses nothing.
 func TestEncryptionResponseChallengeIsPubliclyCheckable(t *testing.T) {
 	profiles := []loginProfile{{Username: "TestUser"}}
 
 	s := newScriptedServer(t, "right-password", profiles)
 	wrongChallenge := s.respond(s.encrypt(make([]byte, aesKeyLength)), s.encrypt([]byte{1, 2, 3, 4}))
-	if wrongChallenge.err == nil || !strings.Contains(wrongChallenge.err.Error(), "verify token mismatch") {
+	if wrongChallenge.err == nil || !strings.Contains(wrongChallenge.err.Error(), "login rejected") {
 		t.Fatalf("a wrong challenge was not rejected: %v", wrongChallenge.err)
 	}
-	if len(wrongChallenge.answer) != 0 {
-		t.Fatalf("a bad challenge got %d bytes back, want an unencrypted close", len(wrongChallenge.answer))
+	if reason := plainDisconnectReason(t, wrongChallenge.answer); !strings.Contains(reason, "Protocol error") {
+		t.Fatalf("a bad challenge was not answered with the vanilla protocol error: %q", reason)
 	}
 
 	s = newScriptedServer(t, "right-password", profiles)
@@ -542,7 +563,7 @@ func TestEncryptionResponseRejectionsAreInsideTheStream(t *testing.T) {
 		if out.err == nil {
 			t.Fatal("a wrong password was accepted")
 		}
-		if reason := s.decryptDisconnect(out.answer, make([]byte, aesKeyLength)); !strings.Contains(reason, "multiplayer.disconnect.authservers_down") {
+		if reason := s.decryptDisconnect(out.answer, make([]byte, aesKeyLength)); !strings.Contains(reason, "multiplayer.disconnect.unverified_username") {
 			t.Fatalf("disconnect reason = %s", reason)
 		}
 	})
@@ -555,7 +576,7 @@ func TestEncryptionResponseRejectionsAreInsideTheStream(t *testing.T) {
 		if out.err == nil {
 			t.Fatal("an unknown profile was accepted")
 		}
-		if reason := s.decryptDisconnect(out.answer, make([]byte, aesKeyLength)); !strings.Contains(reason, "not white-listed") {
+		if reason := s.decryptDisconnect(out.answer, make([]byte, aesKeyLength)); !strings.Contains(reason, "multiplayer.disconnect.not_whitelisted") {
 			t.Fatalf("disconnect reason = %s", reason)
 		}
 
@@ -589,21 +610,21 @@ func TestEncryptionResponseExtremeFields(t *testing.T) {
 
 	t.Run("empty token field", func(t *testing.T) {
 		out := baseline(t, make([]byte, 128), nil)
-		if out.err == nil || !strings.Contains(out.err.Error(), "verify token mismatch") {
+		if out.err == nil || !strings.Contains(out.err.Error(), "login rejected") {
 			t.Fatalf("empty token: %v", out.err)
 		}
-		if len(out.answer) != 0 {
-			t.Fatalf("empty token got %d bytes", len(out.answer))
+		if reason := plainDisconnectReason(t, out.answer); !strings.Contains(reason, "Protocol error") {
+			t.Fatalf("empty token answer = %q", reason)
 		}
 	})
 
 	t.Run("token field one byte under the packet field limit", func(t *testing.T) {
 		out := baseline(t, make([]byte, 128), make([]byte, 1023))
-		if out.err == nil || !strings.Contains(out.err.Error(), "verify token mismatch") {
+		if out.err == nil || !strings.Contains(out.err.Error(), "login rejected") {
 			t.Fatalf("oversized token: %v", out.err)
 		}
-		if len(out.answer) != 0 {
-			t.Fatalf("oversized token got %d bytes", len(out.answer))
+		if reason := plainDisconnectReason(t, out.answer); !strings.Contains(reason, "Protocol error") {
+			t.Fatalf("oversized token answer = %q", reason)
 		}
 	})
 

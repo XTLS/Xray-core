@@ -201,7 +201,7 @@ func TestServerRejectsUnknownProtocolVersion(t *testing.T) {
 	defer clientRaw.Close()
 	defer serverRaw.Close()
 
-	server, err := wrapConnServer(serverRaw, []loginProfile{{Username: "TestUser"}}, "password", x509.MarshalPKCS1PrivateKey(key), publicKey, nil, nil, DefaultDataChannel, DefaultPaddingChannel)
+	server, err := wrapConnServer(serverRaw, latestProtocolVersion, []loginProfile{{Username: "TestUser"}}, "password", x509.MarshalPKCS1PrivateKey(key), publicKey, nil, nil, nil, DefaultDataChannel, DefaultPaddingChannel)
 	if err != nil {
 		t.Fatal(err)
 	}
