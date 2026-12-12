@@ -7,6 +7,8 @@ import (
 	logcommand "github.com/xtls/xray-core/app/log/command"
 	observatorycommand "github.com/xtls/xray-core/app/observatory/command"
 	proxymancommand "github.com/xtls/xray-core/app/proxyman/command"
+	"github.com/xtls/xray-core/app/proxyman/inbound"
+	"github.com/xtls/xray-core/app/proxyman/outbound"
 	routercommand "github.com/xtls/xray-core/app/router/command"
 	statscommand "github.com/xtls/xray-core/app/stats/command"
 	"github.com/xtls/xray-core/common/errors"
@@ -39,8 +41,8 @@ type Creator[T, D any] struct {
 }
 
 type (
-	ProxyInboundCreator   = Creator[proxy.Inbound, proxy.Dependencies]
-	ProxyOutboundCreator  = Creator[proxy.Outbound, proxy.Dependencies]
+	ProxyInboundCreator   = Creator[proxy.Inbound, *inbound.AlwaysOnInboundHandler]
+	ProxyOutboundCreator  = Creator[proxy.Outbound, *outbound.Handler]
 	CommandServiceCreator = Creator[commander.Service, commander.Dependencies]
 )
 
@@ -57,13 +59,13 @@ var ProxyInbounds = map[string]ProxyInboundCreator{
 	serial.GetMessageType((*socks.ServerConfig)(nil)):                     inboundCreator(socks.NewServer),
 	serial.GetMessageType((*trojan.ServerConfig)(nil)):                    inboundCreator(trojan.NewServer),
 	serial.GetMessageType((*tun.Config)(nil)):                             inboundCreator(tun.New),
-	serial.GetMessageType((*vlessinbound.Config)(nil)):                    inboundCreator(vlessinbound.NewFromConfig),
+	serial.GetMessageType((*vlessinbound.Config)(nil)):                    inboundCreator(vlessinbound.New),
 	serial.GetMessageType((*vmessinbound.Config)(nil)):                    inboundCreator(vmessinbound.New),
-	serial.GetMessageType((*wireguard.DeviceConfig)(nil)): inboundCreator(func(ctx context.Context, cfg *wireguard.DeviceConfig) (*wireguard.Server, error) {
+	serial.GetMessageType((*wireguard.DeviceConfig)(nil)): inboundCreator(func(ctx context.Context, cfg *wireguard.DeviceConfig, parent *inbound.AlwaysOnInboundHandler) (*wireguard.Server, error) {
 		if cfg.IsClient {
 			return nil, errors.New("WireGuard inbound requires a server configuration")
 		}
-		return wireguard.NewServer(ctx, cfg)
+		return wireguard.NewServer(ctx, cfg, parent)
 	}),
 }
 
@@ -81,11 +83,11 @@ var ProxyOutbounds = map[string]ProxyOutboundCreator{
 	serial.GetMessageType((*trojan.ClientConfig)(nil)):           outboundCreator(trojan.NewClient),
 	serial.GetMessageType((*vlessoutbound.Config)(nil)):          outboundCreator(vlessoutbound.New),
 	serial.GetMessageType((*vmessoutbound.Config)(nil)):          outboundCreator(vmessoutbound.New),
-	serial.GetMessageType((*wireguard.DeviceConfig)(nil)): outboundCreator(func(ctx context.Context, cfg *wireguard.DeviceConfig) (*wireguard.Handler, error) {
+	serial.GetMessageType((*wireguard.DeviceConfig)(nil)): outboundCreator(func(ctx context.Context, cfg *wireguard.DeviceConfig, parent *outbound.Handler) (*wireguard.Handler, error) {
 		if !cfg.IsClient {
 			return nil, errors.New("WireGuard outbound requires a client configuration")
 		}
-		return wireguard.NewClient(ctx, cfg)
+		return wireguard.NewClient(ctx, cfg, parent)
 	}),
 }
 
@@ -114,18 +116,18 @@ func typedCreator[T, D, C any, P interface {
 func inboundCreator[T proxy.Inbound, C any, P interface {
 	*C
 	proto.Message
-}](build func(context.Context, P) (T, error)) ProxyInboundCreator {
-	return typedCreator(func(ctx context.Context, config P, deps proxy.Dependencies) (proxy.Inbound, error) {
-		return build(proxy.ContextWithDependencies(ctx, deps), config)
+}](build func(context.Context, P, *inbound.AlwaysOnInboundHandler) (T, error)) ProxyInboundCreator {
+	return typedCreator(func(ctx context.Context, config P, parent *inbound.AlwaysOnInboundHandler) (proxy.Inbound, error) {
+		return build(ctx, config, parent)
 	})
 }
 
 func outboundCreator[T proxy.Outbound, C any, P interface {
 	*C
 	proto.Message
-}](build func(context.Context, P) (T, error)) ProxyOutboundCreator {
-	return typedCreator(func(ctx context.Context, config P, deps proxy.Dependencies) (proxy.Outbound, error) {
-		return build(proxy.ContextWithDependencies(ctx, deps), config)
+}](build func(context.Context, P, *outbound.Handler) (T, error)) ProxyOutboundCreator {
+	return typedCreator(func(ctx context.Context, config P, parent *outbound.Handler) (proxy.Outbound, error) {
+		return build(ctx, config, parent)
 	})
 }
 
@@ -147,11 +149,11 @@ func buildFromConfig[T, D any](ctx context.Context, message *serial.TypedMessage
 }
 
 // NewInboundProxy builds an inbound using ProxyInbounds and returns its decoded configuration.
-func NewInboundProxy(ctx context.Context, message *serial.TypedMessage, deps proxy.Dependencies) (proxy.Inbound, proto.Message, error) {
-	return buildFromConfig(ctx, message, deps, ProxyInbounds, "inbound proxy")
+func NewInboundProxy(ctx context.Context, message *serial.TypedMessage, parent *inbound.AlwaysOnInboundHandler) (proxy.Inbound, proto.Message, error) {
+	return buildFromConfig(ctx, message, parent, ProxyInbounds, "inbound proxy")
 }
 
 // NewOutboundProxy builds an outbound using ProxyOutbounds and returns its decoded configuration.
-func NewOutboundProxy(ctx context.Context, message *serial.TypedMessage, deps proxy.Dependencies) (proxy.Outbound, proto.Message, error) {
-	return buildFromConfig(ctx, message, deps, ProxyOutbounds, "outbound proxy")
+func NewOutboundProxy(ctx context.Context, message *serial.TypedMessage, h *outbound.Handler) (proxy.Outbound, proto.Message, error) {
+	return buildFromConfig(ctx, message, h, ProxyOutbounds, "outbound proxy")
 }

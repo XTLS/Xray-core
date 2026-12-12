@@ -9,6 +9,7 @@ import (
 
 	"github.com/apernet/quic-go"
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -16,7 +17,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/hysteria"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -27,11 +28,12 @@ type Client struct {
 	policyManager *policy.Instance
 }
 
-func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
-	deps := proxy.DependenciesFromContext(ctx)
-	p := deps.Policy
-
-	streamSettings := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig)
+func NewClient(ctx context.Context, config *ClientConfig, parent *proxyman.Handler) (*Client, error) {
+	instance := runtime.MustFromContext(ctx)
+	streamSettings := parent.StreamSettings()
+	if streamSettings == nil {
+		return nil, errors.New("not hysteria transport")
+	}
 	if _, ok := streamSettings.ProtocolSettings.(*hysteria.Config); !ok {
 		return nil, errors.New("not hysteria transport")
 	}
@@ -45,7 +47,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 
 	return &Client{
 		server:        server,
-		policyManager: p,
+		policyManager: instance.Policy,
 	}, nil
 }
 

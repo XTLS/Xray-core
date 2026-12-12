@@ -4,13 +4,14 @@ import (
 	"context"
 	"sync"
 
+	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core/configpb"
-	"github.com/xtls/xray-core/proxy"
 )
 
 // Manager manages all inbound handlers.
@@ -156,7 +157,7 @@ func (m *Manager) Close() error {
 }
 
 // NewHandler creates a new *AlwaysOnInboundHandler based on the given config.
-func NewHandler(ctx context.Context, config *configpb.InboundHandlerConfig, deps proxy.Dependencies, create CreateProxy) (*AlwaysOnInboundHandler, error) {
+func NewHandler(ctx context.Context, config *configpb.InboundHandlerConfig, pm *policy.Instance, sm *stats.Instance, dispatcher routing.Dispatcher, create CreateProxy) (*AlwaysOnInboundHandler, error) {
 	rawReceiverSettings, err := config.ReceiverSettings.GetInstance()
 	if err != nil {
 		return nil, err
@@ -168,12 +169,5 @@ func NewHandler(ctx context.Context, config *configpb.InboundHandlerConfig, deps
 		return nil, errors.New("not a ReceiverConfig")
 	}
 
-	streamSettings := receiverSettings.StreamSettings
-	if streamSettings != nil && streamSettings.SocketSettings != nil {
-		ctx = session.ContextWithSockopt(ctx, &session.Sockopt{
-			Mark: streamSettings.SocketSettings.Mark,
-		})
-	}
-
-	return NewAlwaysOnInboundHandler(ctx, tag, receiverSettings, config.ProxySettings, deps, create)
+	return NewAlwaysOnInboundHandler(ctx, tag, receiverSettings, config.ProxySettings, pm, sm, dispatcher, create)
 }

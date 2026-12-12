@@ -20,14 +20,16 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	. "github.com/xtls/xray-core/proxy/shadowsocks_2022"
 )
 
-func newTestContext() context.Context {
-	ctx := proxy.ContextWithDependencies(context.Background(), proxy.Dependencies{Policy: new(policy.Instance)})
-	ctx = session.ContextWithInbound(ctx, &session.Inbound{})
-	return ctx
+func newTestContext(t *testing.T) context.Context {
+	t.Helper()
+	instance := runtime.New(context.Background())
+	instance.Policy = new(policy.Instance)
+	t.Cleanup(func() { _ = instance.Close() })
+	return session.ContextWithInbound(instance.Context(), &session.Inbound{})
 }
 
 func generateRandomKey(size int) string {
@@ -314,7 +316,7 @@ func TestMultiUserManager(t *testing.T) {
 		},
 	}
 
-	inbound, err := NewMultiServer(newTestContext(), config)
+	inbound, err := NewMultiServer(newTestContext(t), config, nil)
 	common.Must(err)
 
 	if inbound.GetUsersCount(context.Background()) != 1 {

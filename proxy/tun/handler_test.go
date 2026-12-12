@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xtls/xray-core/app/dns/localdns"
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 )
 
 type testCounter struct {
@@ -211,22 +211,22 @@ func TestHandlerCloseCancelsDispatches(t *testing.T) {
 	}
 }
 
-func TestInitRetainsDNSDependenciesForStartup(t *testing.T) {
-	parent, cancel := context.WithCancel(context.Background())
+func TestInitRetainsInstanceForStartup(t *testing.T) {
+	instance := runtime.New(context.Background())
+	t.Cleanup(func() { _ = instance.Close() })
+	instance.Policy = new(policy.Instance)
+	factory, cancel := context.WithCancel(instance.Context())
 	defer cancel()
-
-	client := localdns.New()
-	handler := new(Handler)
-	if err := handler.Init(parent, proxy.Dependencies{Policy: new(policy.Instance), DNS: client}); err != nil {
+	handler, err := New(factory, new(Config), new(proxyman.AlwaysOnInboundHandler))
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(handler.cancel)
 	cancel()
-
 	if err := handler.ctx.Err(); err != nil {
-		t.Fatalf("handler context followed factory cancellation: %v", err)
+		t.Fatalf("handler followed factory cancellation: %v", err)
 	}
-	if got := proxy.DependenciesFromContext(handler.ctx).DNS; got != client {
-		t.Fatalf("startup DNS client = %v, want %v", got, client)
+	if runtime.FromContext(handler.ctx) != instance {
+		t.Fatal("handler lost its owning instance")
 	}
 }

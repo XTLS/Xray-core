@@ -59,11 +59,11 @@ type Handler struct {
 }
 
 // CreateProxy builds an outbound proxy and returns the decoded proxy config.
-type CreateProxy func(context.Context, *serial.TypedMessage, proxy.Dependencies) (proxy.Outbound, proto.Message, error)
+type CreateProxy func(context.Context, *serial.TypedMessage, *Handler) (proxy.Outbound, proto.Message, error)
 
 // NewHandler creates a new Handler based on the given configuration.
-func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, deps proxy.Dependencies, create CreateProxy) (outbound.Handler, error) {
-	uplinkCounter, downlinkCounter := getStatCounter(deps.Policy, deps.Stats, config.Tag)
+func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, pm *policy.Instance, sm *stats.Instance, create CreateProxy) (outbound.Handler, error) {
+	uplinkCounter, downlinkCounter := getStatCounter(pm, sm, config.Tag)
 	h := &Handler{
 		tag:             config.Tag,
 		uplinkCounter:   uplinkCounter,
@@ -88,12 +88,7 @@ func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, dep
 		}
 	}
 
-	ctx = session.ContextWithFullHandler(ctx, h)
-	if h.streamSettings != nil {
-		ctx = session.ContextWithStreamSettings(ctx, h.streamSettings)
-	}
-
-	proxyHandler, proxyConfig, err := create(ctx, config.ProxySettings, deps)
+	proxyHandler, proxyConfig, err := create(ctx, config.ProxySettings, h)
 	if err != nil {
 		return nil, err
 	}
@@ -101,6 +96,9 @@ func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, dep
 	h.proxyConfig = proxyConfig
 	return h, nil
 }
+
+// StreamSettings returns the transport settings used by this handler.
+func (h *Handler) StreamSettings() *internet.MemoryStreamConfig { return h.streamSettings }
 
 // Tag implements outbound.Handler.
 func (h *Handler) Tag() string {

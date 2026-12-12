@@ -6,6 +6,7 @@ import (
 
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
@@ -42,6 +43,9 @@ func getStatCounter(policyManager *policy.Instance, statsManager *stats.Instance
 type AlwaysOnInboundHandler struct {
 	proxyConfig    proto.Message
 	receiverConfig *proxyman.ReceiverConfig
+	streamSettings *internet.MemoryStreamConfig
+	source         net.Destination
+	sniffing       session.SniffingRequest
 	proxy          proxy.Inbound
 	workers        []*inboundWorker
 	tag            string
@@ -49,9 +53,9 @@ type AlwaysOnInboundHandler struct {
 }
 
 // CreateProxy builds an inbound proxy and returns the decoded proxy config.
-type CreateProxy func(context.Context, *serial.TypedMessage, proxy.Dependencies) (proxy.Inbound, proto.Message, error)
+type CreateProxy func(context.Context, *serial.TypedMessage, *AlwaysOnInboundHandler) (proxy.Inbound, proto.Message, error)
 
-func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *proxyman.ReceiverConfig, settings *serial.TypedMessage, deps proxy.Dependencies, create CreateProxy) (*AlwaysOnInboundHandler, error) {
+func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *proxyman.ReceiverConfig, settings *serial.TypedMessage, pm *policy.Instance, sm *stats.Instance, dispatcher routing.Dispatcher, create CreateProxy) (*AlwaysOnInboundHandler, error) {
 	sniffingRequest, err := proxyman.BuildSniffingRequest(receiverConfig.SniffingSettings)
 	if err != nil {
 		return nil, err
@@ -68,24 +72,21 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 		return nil, errors.New("failed to parse stream config").Base(err)
 	}
 
-	newCtx := session.ContextWithInbound(ctx, &session.Inbound{Tag: tag, Source: src})
-	newCtx = session.ContextWithContent(newCtx, &session.Content{SniffingRequest: sniffingRequest})
-	newCtx = session.ContextWithStreamSettings(newCtx, mss)
-
-	p, proxyConfig, err := create(newCtx, settings, deps)
+	h := &AlwaysOnInboundHandler{
+		receiverConfig: receiverConfig,
+		streamSettings: mss,
+		source:         src,
+		sniffing:       sniffingRequest,
+		tag:            tag,
+	}
+	p, proxyConfig, err := create(ctx, settings, h)
 	if err != nil {
 		return nil, err
 	}
+	h.proxy = p
+	h.proxyConfig = proxyConfig
 
-	dispatcher := deps.Dispatcher
-	h := &AlwaysOnInboundHandler{
-		receiverConfig: receiverConfig,
-		proxyConfig:    proxyConfig,
-		proxy:          p,
-		tag:            tag,
-	}
-
-	uplinkCounter, downlinkCounter := getStatCounter(deps.Policy, deps.Stats, tag)
+	uplinkCounter, downlinkCounter := getStatCounter(pm, sm, tag)
 
 	nl := p.Network()
 	pl := receiverConfig.PortList
@@ -134,6 +135,17 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 	h.closeOnce = sync.OnceValue(h.closeResources)
 	return h, nil
 }
+
+// StreamSettings returns the transport settings shared with the listeners.
+func (h *AlwaysOnInboundHandler) StreamSettings() *internet.MemoryStreamConfig {
+	return h.streamSettings
+}
+
+// Source returns the configured listen address and first port.
+func (h *AlwaysOnInboundHandler) Source() net.Destination { return h.source }
+
+// SniffingRequest returns the handler's sniffing configuration.
+func (h *AlwaysOnInboundHandler) SniffingRequest() session.SniffingRequest { return h.sniffing }
 
 // Start implements common.Runnable.
 func (h *AlwaysOnInboundHandler) Start() error {

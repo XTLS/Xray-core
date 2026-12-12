@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
@@ -21,7 +22,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	xtun "github.com/xtls/xray-core/proxy/tun"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -51,29 +52,22 @@ type Server struct {
 	users *utils.TypedSyncMap[[32]byte, *protocol.MemoryUser]
 }
 
-func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
-	deps := proxy.DependenciesFromContext(ctx)
-	p := deps.Policy
-	d := deps.Dispatcher
-
-	inbound := session.InboundFromContext(ctx)
-	content := session.ContentFromContext(ctx)
-	streamSettings := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig)
-	tag := inbound.Tag
+func NewServer(ctx context.Context, conf *DeviceConfig, parent *proxyman.AlwaysOnInboundHandler) (*Server, error) {
+	instance := runtime.MustFromContext(ctx)
+	streamSettings := parent.StreamSettings()
+	tag := parent.Tag()
 	var uplinkCounter stats.Counter
 	var downlinkCounter stats.Counter
-	if len(tag) > 0 && p.ForSystem().Stats.InboundUplink {
-		statsManager := deps.Stats
+	if len(tag) > 0 && instance.Policy.ForSystem().Stats.InboundUplink {
 		name := "inbound>>>" + tag + ">>>traffic>>>uplink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
+		c, _ := instance.Stats.GetOrRegisterCounter(name)
 		if c != nil {
 			uplinkCounter = c
 		}
 	}
-	if len(tag) > 0 && p.ForSystem().Stats.InboundDownlink {
-		statsManager := deps.Stats
+	if len(tag) > 0 && instance.Policy.ForSystem().Stats.InboundDownlink {
 		name := "inbound>>>" + tag + ">>>traffic>>>downlink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
+		c, _ := instance.Stats.GetOrRegisterCounter(name)
 		if c != nil {
 			downlinkCounter = c
 		}
@@ -111,13 +105,13 @@ func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
 
 	s := &Server{
 		conf:          conf,
-		ctx:           session.DetachedContext(ctx),
-		policyManager: p,
-		dispatcher:    d,
+		ctx:           instance.Context(),
+		policyManager: instance.Policy,
+		dispatcher:    instance.RoutingDispatcher(),
 
-		tag:             inbound.Tag,
-		src:             inbound.Source,
-		sniffingRequest: content.SniffingRequest,
+		tag:             tag,
+		src:             parent.Source(),
+		sniffingRequest: parent.SniffingRequest(),
 		streamSettings:  streamSettings,
 		uplinkCounter:   uplinkCounter,
 		downlinkCounter: downlinkCounter,

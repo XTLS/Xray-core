@@ -7,6 +7,7 @@ import (
 	"syscall"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
@@ -17,20 +18,20 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 // Handler is managing object that tie together tun interface, ip stack and dispatch connections to the routing
 type Handler struct {
-	// ctx is detached from the instance's; cancel ends it, and with it every dispatch started from it,
-	// when the handler closes, since nothing else would
-	ctx             context.Context
-	cancel          context.CancelFunc
-	config          *Config
-	stack           Stack
-	tun             Tun
+	// Each TUN dispatch inherits the handler lifetime under the instance root.
+	ctx    context.Context
+	cancel context.CancelFunc
+	config *Config
+	stack  Stack
+	tun    Tun
+
 	policyManager   *policy.Instance
 	dispatcher      routing.Dispatcher
 	tag             string
@@ -87,40 +88,6 @@ var _ ConnectionHandler = (*Handler)(nil)
 
 // Handler implements common.Runnable
 var _ common.Runnable = (*Handler)(nil)
-
-// Init the Handler instance with necessary parameters
-func (t *Handler) Init(ctx context.Context, deps proxy.Dependencies) error {
-	// Retrieve tag and sniffing config from context (set by AlwaysOnInboundHandler)
-	if inbound := session.InboundFromContext(ctx); inbound != nil {
-		t.tag = inbound.Tag
-	}
-	if content := session.ContentFromContext(ctx); content != nil {
-		t.sniffingRequest = content.SniffingRequest
-	}
-
-	// System DNS setup checks routing after the proxy factory has returned.
-	t.ctx, t.cancel = context.WithCancel(proxy.ContextWithDependencies(session.DetachedContext(ctx), deps))
-	t.policyManager = deps.Policy
-	t.dispatcher = deps.Dispatcher
-	systemStats := deps.Policy.ForSystem().Stats
-
-	if len(t.tag) > 0 && systemStats.InboundUplink {
-		name := "inbound>>>" + t.tag + ">>>traffic>>>uplink"
-		c, _ := deps.Stats.GetOrRegisterCounter(name)
-		if c != nil {
-			t.uplinkCounter = c
-		}
-	}
-	if len(t.tag) > 0 && systemStats.InboundDownlink {
-		name := "inbound>>>" + t.tag + ">>>traffic>>>downlink"
-		c, _ := deps.Stats.GetOrRegisterCounter(name)
-		if c != nil {
-			t.downlinkCounter = c
-		}
-	}
-
-	return nil
-}
 
 func (t *Handler) Start() error {
 	tunName := t.config.Name
@@ -288,7 +255,30 @@ func (t *Handler) Process(ctx context.Context, network net.Network, conn stat.Co
 	return nil
 }
 
-func New(ctx context.Context, config *Config) (*Handler, error) {
+func New(ctx context.Context, config *Config, parent *proxyman.AlwaysOnInboundHandler) (*Handler, error) {
+	instance := runtime.MustFromContext(ctx)
 	t := &Handler{config: config}
-	return t, t.Init(ctx, proxy.DependenciesFromContext(ctx))
+	t.tag = parent.Tag()
+	t.sniffingRequest = parent.SniffingRequest()
+	t.ctx, t.cancel = context.WithCancel(instance.Context())
+	t.policyManager = instance.Policy
+	t.dispatcher = instance.RoutingDispatcher()
+	systemStats := instance.Policy.ForSystem().Stats
+
+	if len(t.tag) > 0 && systemStats.InboundUplink {
+		name := "inbound>>>" + t.tag + ">>>traffic>>>uplink"
+		c, _ := instance.Stats.GetOrRegisterCounter(name)
+		if c != nil {
+			t.uplinkCounter = c
+		}
+	}
+	if len(t.tag) > 0 && systemStats.InboundDownlink {
+		name := "inbound>>>" + t.tag + ">>>traffic>>>downlink"
+		c, _ := instance.Stats.GetOrRegisterCounter(name)
+		if c != nil {
+			t.downlinkCounter = c
+		}
+	}
+
+	return t, nil
 }

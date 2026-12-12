@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -20,7 +21,7 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/common/xudp"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vmess"
 	"github.com/xtls/xray-core/proxy/vmess/encoding"
@@ -37,7 +38,12 @@ type Handler struct {
 }
 
 // New creates a new VMess outbound handler.
-func New(ctx context.Context, config *Config) (*Handler, error) {
+func New(ctx context.Context, config *Config, parent *proxyman.Handler) (*Handler, error) {
+	instance := runtime.MustFromContext(ctx)
+	var dialer internet.Dialer
+	if parent != nil {
+		dialer = parent
+	}
 	if config.Receiver == nil {
 		return nil, errors.New(`no vnext found`)
 	}
@@ -49,17 +55,15 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	deps := proxy.DependenciesFromContext(ctx)
 	handler := &Handler{
 		server:        server,
-		policyManager: deps.Policy,
+		policyManager: instance.Policy,
 	}
 	if config.Multiplex != nil {
-		dialer, ok := session.FullHandlerFromContext(ctx).(internet.Dialer)
-		if !ok {
+		if dialer == nil {
 			return nil, errors.New("VMess multiplex requires an outbound dialer")
 		}
-		poolCtx, stop := context.WithCancel(context.Background())
+		poolCtx, stop := context.WithCancel(instance.Context())
 		handler.stopMultiplex = stop
 		handler.multiplex = multiplex.NewClient(poolCtx, config.Multiplex, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
 			return handler.process(ctx, nil, dialer, protocol.RequestCommandMux)

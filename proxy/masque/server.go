@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 
+	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/buf"
 	c "github.com/xtls/xray-core/common/ctx"
@@ -18,10 +19,9 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	xtun "github.com/xtls/xray-core/proxy/tun"
 	"github.com/xtls/xray-core/proxy/wireguard"
-	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/masque"
 	"github.com/xtls/xray-core/transport/internet/masque/connectip"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -117,10 +117,9 @@ func (t *serverTunnel) close() {
 	}
 }
 
-func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
-	deps := proxy.DependenciesFromContext(ctx)
-
-	streamSettings := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig)
+func NewServer(ctx context.Context, config *ServerConfig, parent *proxyman.AlwaysOnInboundHandler) (*Server, error) {
+	instance := runtime.MustFromContext(ctx)
+	streamSettings := parent.StreamSettings()
 	if _, ok := streamSettings.ProtocolSettings.(*masque.Config); !ok {
 		return nil, errors.New("not masque transport")
 	}
@@ -166,18 +165,14 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	}
 	s := &Server{
 		validator:  users,
-		dispatcher: deps.Dispatcher,
-		ctx:        session.DetachedContext(ctx),
+		tag:        parent.Tag(),
+		sniffing:   parent.SniffingRequest(),
+		dispatcher: instance.RoutingDispatcher(),
+		ctx:        instance.Context(),
 		mtu:        mtu,
 		pools:      pools,
 		local:      local,
 		tunnels:    make(map[netip.Addr]*serverTunnel),
-	}
-	if inbound := session.InboundFromContext(ctx); inbound != nil {
-		s.tag = inbound.Tag
-	}
-	if content := session.ContentFromContext(ctx); content != nil {
-		s.sniffing = content.SniffingRequest
 	}
 	dev, _, err := wireguard.CreateNetTUN(local, nil, mtu, s)
 	if err != nil {

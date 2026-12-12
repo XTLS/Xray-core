@@ -99,12 +99,6 @@ type Content struct {
 	SkipDNSResolve bool
 }
 
-// Sockopt is the settings for socket connection.
-type Sockopt struct {
-	// Mark of the socket connection.
-	Mark int32
-}
-
 // SetAttribute attaches additional string attributes to content.
 func (c *Content) SetAttribute(name string, value string) {
 	if c.Attributes == nil {

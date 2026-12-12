@@ -106,7 +106,7 @@ func TestRelayUDPSessionStabilityAndDispatch(t *testing.T) {
 		},
 	}
 
-	inbound, err := NewRelayServer(newTestContext(), config)
+	inbound, err := NewRelayServer(newTestContext(t), config, nil)
 	if err != nil {
 		t.Fatalf("failed to create RelayServer: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestRelayUDPSessionStabilityAndDispatch(t *testing.T) {
 	defer serverConn.Close()
 
 	inboundConn := &dummyStatConn{Conn: serverConn}
-	ctx, cancel := context.WithCancel(newTestContext())
+	ctx, cancel := context.WithCancel(newTestContext(t))
 	defer cancel()
 
 	go func() {
@@ -296,8 +296,8 @@ func TestRelayTCPHandshakeForwarding(t *testing.T) {
 				},
 			}
 
-			testCtx := newTestContext()
-			inbound, err := NewRelayServer(testCtx, relayConfig)
+			testCtx := newTestContext(t)
+			inbound, err := NewRelayServer(testCtx, relayConfig, nil)
 			common.Must(err)
 
 			targetDest := net.TCPDestination(net.LocalHostIP, net.Port(targetPort))
