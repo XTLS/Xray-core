@@ -95,24 +95,23 @@ func (m *Manager) AddHandler(ctx context.Context, handler outbound.Handler) erro
 	m.access.Lock()
 	defer m.access.Unlock()
 
+	tag := handler.Tag()
+	if tag != "" && m.taggedHandler[tag] != nil {
+		return errors.New("existing tag found: " + tag)
+	}
+	if m.running {
+		if err := handler.Start(); err != nil {
+			return err
+		}
+	}
 	m.tagsCache = &sync.Map{}
-
 	if m.defaultHandler == nil {
 		m.defaultHandler = handler
 	}
-
-	tag := handler.Tag()
-	if len(tag) > 0 {
-		if _, found := m.taggedHandler[tag]; found {
-			return errors.New("existing tag found: " + tag)
-		}
+	if tag != "" {
 		m.taggedHandler[tag] = handler
 	} else {
 		m.untaggedHandlers = append(m.untaggedHandlers, handler)
-	}
-
-	if m.running {
-		return handler.Start()
 	}
 
 	return nil
@@ -123,8 +122,12 @@ func (m *Manager) RemoveHandler(ctx context.Context, tag string) error {
 		return common.ErrNoClue
 	}
 	m.access.Lock()
-	defer m.access.Unlock()
+	handler := m.taggedHandler[tag]
 	m.removeHandler(tag)
+	m.access.Unlock()
+	if handler != nil {
+		return handler.Close()
+	}
 	return nil
 }
 
