@@ -18,6 +18,9 @@ type MasqueClientConfig struct {
 }
 
 func (c *MasqueClientConfig) Build() (proto.Message, error) {
+	if c.Address.isEmpty() {
+		return nil, errors.New(`MASQUE: "address" is not set`)
+	}
 	if c.Port == 0 {
 		return nil, errors.New(`MASQUE: "port" is not set`)
 	}

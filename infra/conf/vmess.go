@@ -120,6 +120,9 @@ func (c *VMessOutboundConfig) Build() (proto.Message, error) {
 	if c.LegacyVnext != nil {
 		return nil, errors.PrintRemovedFeatureError(`VMess outbound "settings.vnext"`, `flat "settings" ("address", "port", ... directly in "settings")`)
 	}
+	if c.Address.isEmpty() {
+		return nil, errors.New(`VMess: "address" is not set`)
+	}
 	errors.PrintNonRemovalDeprecatedFeatureWarning("VMess (with no Forward Secrecy, etc.)", "VLESS Encryption")
 
 	multiplex, err := c.Multiplex.Build()

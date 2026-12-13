@@ -82,6 +82,9 @@ func (v *SocksClientConfig) Build() (proto.Message, error) {
 	if v.LegacyServers != nil {
 		return nil, errors.PrintRemovedFeatureError(`SOCKS outbound "settings.servers"`, `flat "settings" ("address", "port", ... directly in "settings")`)
 	}
+	if v.Address.isEmpty() {
+		return nil, errors.New(`SOCKS: "address" is not set`)
+	}
 	config := new(socks.ClientConfig)
 
 	server := &protocol.ServerEndpoint{

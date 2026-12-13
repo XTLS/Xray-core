@@ -242,6 +242,9 @@ func (c *VLessOutboundConfig) Build() (proto.Message, error) {
 	if c.LegacyVnext != nil {
 		return nil, errors.PrintRemovedFeatureError(`VLESS outbound "settings.vnext"`, `flat "settings" ("address", "port", ... directly in "settings")`)
 	}
+	if c.Address.isEmpty() {
+		return nil, errors.New(`VLESS: "address" is not set`)
+	}
 	multiplex, err := c.Multiplex.Build()
 	if err != nil {
 		return nil, err

@@ -67,6 +67,10 @@ func (v *Address) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func (v Address) isEmpty() bool {
+	return v.Address == nil || (v.Family().IsDomain() && v.Domain() == "")
+}
+
 func (v *Address) Build() *net.IPOrDomain {
 	if v == nil {
 		return nil

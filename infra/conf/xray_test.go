@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -255,6 +256,30 @@ func TestMultiplexConfig_Build(t *testing.T) {
 				t.Fatalf("Build() = %v, %v, want config %v, error %t", got, err, tc.want, tc.bad)
 			}
 		})
+	}
+}
+
+func TestOutboundRequiresAddress(t *testing.T) {
+	for _, tc := range []struct {
+		protocol string
+		settings string
+	}{
+		{"http", `{"port":443}`},
+		{"socks", `{"port":443}`},
+		{"shadowsocks", `{"port":443,"method":"aes-128-gcm","password":"test"}`},
+		{"trojan", `{"port":443,"password":"test"}`},
+		{"vless", `{"port":443,"id":"d19768cb-2891-4c3c-b45d-863f8fd64b6d","encryption":"none"}`},
+		{"vmess", `{"port":443,"id":"d19768cb-2891-4c3c-b45d-863f8fd64b6d"}`},
+		{"hysteria", `{"version":2,"port":443}`},
+		{"masque", `{"port":443}`},
+		{"http", `{"address":null,"port":443}`},
+		{"socks", `{"address":"","port":443}`},
+	} {
+		settings := json.RawMessage(tc.settings)
+		config := OutboundDetourConfig{Protocol: tc.protocol, Settings: &settings}
+		if _, err := config.Build(); err == nil || !strings.Contains(err.Error(), `"address" is not set`) {
+			t.Errorf("%s %s: expected missing address error, got %v", tc.protocol, tc.settings, err)
+		}
 	}
 }
 

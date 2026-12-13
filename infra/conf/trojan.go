@@ -33,6 +33,9 @@ func (c *TrojanClientConfig) Build() (proto.Message, error) {
 	if c.LegacyServers != nil {
 		return nil, errors.PrintRemovedFeatureError(`Trojan outbound "settings.servers"`, `flat "settings" ("address", "port", ... directly in "settings")`)
 	}
+	if c.Address.isEmpty() {
+		return nil, errors.New(`Trojan: "address" is not set`)
+	}
 	errors.PrintNonRemovalDeprecatedFeatureWarning("Trojan (with no Flow, etc.)", "VLESS with Flow & Seed")
 
 	config := &trojan.ClientConfig{}

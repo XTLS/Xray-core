@@ -193,6 +193,9 @@ func (v *ShadowsocksClientConfig) Build() (proto.Message, error) {
 	if v.LegacyServers != nil {
 		return nil, errors.PrintRemovedFeatureError(`Shadowsocks outbound "settings.servers"`, `flat "settings" ("address", "port", ... directly in "settings")`)
 	}
+	if v.Address.isEmpty() {
+		return nil, errors.New(`Shadowsocks: "address" is not set`)
+	}
 	errors.PrintNonRemovalDeprecatedFeatureWarning("Shadowsocks (with no Forward Secrecy, etc.)", "VLESS Encryption")
 
 	if v.Port == 0 {
