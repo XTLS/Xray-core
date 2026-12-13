@@ -58,7 +58,10 @@ func AddOutboundHandler(server *Instance, config *OutboundHandlerConfig) error {
 	if err != nil {
 		return err
 	}
-	return server.Outbound.AddHandler(server.Ctx, handler)
+	if err := server.Outbound.AddHandler(server.Ctx, handler); err != nil {
+		return errors.Combine(err, handler.Close())
+	}
+	return nil
 }
 
 type appConfig struct {
