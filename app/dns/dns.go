@@ -9,14 +9,22 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/xtls/xray-core/app/dns/types"
+	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/common/cache"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
 )
+
+const domainDnsClientsCacheSize = 2048
+
+// DomainDnsClients is the LRU value for a domain's sorted DNS clients.
+type DomainDnsClients struct {
+	clients []*Client
+}
 
 // DNS is a DNS rely server.
 type DNS struct {
@@ -32,6 +40,7 @@ type DNS struct {
 	matcherInfos           []*DomainMatcherInfo
 	checkSystem            bool
 	script                 *scriptEngine
+	domainDnsClientsCache  cache.Lru // lowercased domain -> *DomainDnsClients
 }
 
 // DomainMatcherInfo contains information attached to index returned by Server.domainMatcher.
@@ -189,6 +198,7 @@ func New(ctx context.Context, config *Config, dispatcher routing.Dispatcher, fak
 		enableParallelQuery:    config.EnableParallelQuery,
 		checkSystem:            checkSystem,
 		script:                 script,
+		domainDnsClientsCache:  cache.NewLru(domainDnsClientsCacheSize),
 	}, nil
 }
 
@@ -301,7 +311,12 @@ func (s *DNS) LookupIP(domain string, option dns.IPOption) ([]net.IP, uint32, er
 	}
 }
 
-func (s *DNS) sortClients(domain string) []*Client {
+func (s *DNS) lookupDnsClients(domain string) []*Client {
+	key := strings.ToLower(domain)
+	if cached, ok := s.domainDnsClientsCache.Get(key); ok {
+		return cached.(*DomainDnsClients).clients
+	}
+
 	clients := make([]*Client, 0, len(s.clients))
 	clientUsed := make([]bool, len(s.clients))
 	clientNames := make([]string, 0, len(s.clients))
@@ -310,7 +325,7 @@ func (s *DNS) sortClients(domain string) []*Client {
 	// Priority domain matching
 	hasMatch := false
 	if s.domainMatcher != nil {
-		matchSlice := s.domainMatcher.Match(strings.ToLower(domain))
+		matchSlice := s.domainMatcher.Match(key)
 		sort.Slice(matchSlice, func(i, j int) bool {
 			return matchSlice[i] < matchSlice[j]
 		})
@@ -328,6 +343,7 @@ func (s *DNS) sortClients(domain string) []*Client {
 			hasMatch = true
 			if client.finalQuery {
 				logDecision(s.ctx, domain, domainRules, clientNames)
+				s.domainDnsClientsCache.Put(key, &DomainDnsClients{clients: clients})
 				return clients
 			}
 		}
@@ -344,6 +360,7 @@ func (s *DNS) sortClients(domain string) []*Client {
 			clientNames = append(clientNames, client.Name())
 			if client.finalQuery {
 				logDecision(s.ctx, domain, domainRules, clientNames)
+				s.domainDnsClientsCache.Put(key, &DomainDnsClients{clients: clients})
 				return clients
 			}
 		}
@@ -361,6 +378,7 @@ func (s *DNS) sortClients(domain string) []*Client {
 		}
 	}
 
+	s.domainDnsClientsCache.Put(key, &DomainDnsClients{clients: clients})
 	return clients
 }
 
@@ -399,7 +417,7 @@ func mergeQueryErrors(domain string, errs []error) error {
 
 func (s *DNS) serialQuery(domain string, option dns.IPOption) ([]net.IP, uint32, error) {
 	var errs []error
-	for _, client := range s.sortClients(domain) {
+	for _, client := range s.lookupDnsClients(domain) {
 		if !option.FakeEnable && strings.EqualFold(client.Name(), "FakeDNS") {
 			errors.LogDebug(s.ctx, "skip DNS resolution for domain ", domain, " at server ", client.Name())
 			continue
@@ -422,7 +440,7 @@ func (s *DNS) serialQuery(domain string, option dns.IPOption) ([]net.IP, uint32,
 
 func (s *DNS) parallelQuery(domain string, option dns.IPOption) ([]net.IP, uint32, error) {
 	var errs []error
-	clients := s.sortClients(domain)
+	clients := s.lookupDnsClients(domain)
 
 	resultsChan := asyncQueryAll(domain, option, clients, s.ctx)
 

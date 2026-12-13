@@ -11,6 +11,7 @@ type Lru interface {
 	GetKeyFromValue(value interface{}) (key interface{}, ok bool)
 	PeekKeyFromValue(value interface{}) (key interface{}, ok bool) // Peek means check but NOT bring to top
 	Put(key, value interface{})
+	Len() int
 }
 
 type lru struct {
@@ -86,4 +87,10 @@ func (l *lru) Put(key, value interface{}) {
 		}
 	}
 	l.mu.Unlock()
+}
+
+func (l *lru) Len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.doubleLinkedlist.Len()
 }
