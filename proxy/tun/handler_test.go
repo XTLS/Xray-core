@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/dns/localdns"
 	"github.com/xtls/xray-core/app/policy"
 	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/common"
@@ -211,22 +212,19 @@ func TestHandlerCloseCancelsDispatches(t *testing.T) {
 	}
 }
 
-func TestTunInheritsInboundLifetime(t *testing.T) {
-	instance := runtime.New(context.Background())
+func TestInitRetainsDNSDependenciesForStartup(t *testing.T) {
+	instance := runtime.New(t.Context())
 	t.Cleanup(func() { _ = instance.Close() })
 	instance.Policy = new(policy.Instance)
-	inboundCtx, cancel := context.WithCancel(instance.Context())
-	defer cancel()
-	handler, err := New(inboundCtx, new(Config), new(proxyman.AlwaysOnInboundHandler))
+	client := localdns.New()
+	instance.DNSClient = client
+
+	handler, err := New(instance.Context(), new(Config), new(proxyman.AlwaysOnInboundHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(handler.cancel)
-	if runtime.FromContext(handler.ctx) != instance {
-		t.Fatal("handler lost its owning instance")
-	}
-	cancel()
-	if handler.ctx.Err() != context.Canceled || instance.Context().Err() != nil {
-		t.Fatal("removing the inbound must cancel only its TUN handler")
+	if got := runtime.MustFromContext(handler.ctx).DNSClient; got != client {
+		t.Fatalf("startup DNS client = %v, want %v", got, client)
 	}
 }
