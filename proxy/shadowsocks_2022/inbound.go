@@ -162,7 +162,7 @@ func (i *Inbound) processUDP(ctx context.Context, conn stat.Connection, dispatch
 			} else {
 				var err error
 				link, err = sessionItem.EnsureLink(ctx, conn, decoded.Destination, dispatcher, i.policyManager, func(dest net.Destination, payload []byte) ([]byte, error) {
-					return i.udpCodec.EncodeServerPacket(decoded.SessionID, dest, payload)
+					return sessionItem.encodeReply(i.method, i.psk, dest, payload)
 				})
 				if err != nil {
 					continue
