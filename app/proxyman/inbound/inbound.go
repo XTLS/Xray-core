@@ -32,14 +32,20 @@ func New(ctx context.Context, config *proxyman.InboundConfig) (*Manager, error) 
 
 // AddHandler implements inbound.Manager.
 func (m *Manager) AddHandler(ctx context.Context, handler *AlwaysOnInboundHandler) error {
+	tag := handler.Tag()
 	m.access.Lock()
+	if existing := m.taggedHandlers[tag]; existing != nil {
+		m.access.Unlock()
+		if existing != handler {
+			if err := handler.Close(); err != nil {
+				errors.LogWarningInner(ctx, err, "failed to close handler ", tag)
+			}
+		}
+		return errors.New("existing tag found: " + tag)
+	}
 	defer m.access.Unlock()
 
-	tag := handler.Tag()
 	if len(tag) > 0 {
-		if _, found := m.taggedHandlers[tag]; found {
-			return errors.New("existing tag found: " + tag)
-		}
 		m.taggedHandlers[tag] = handler
 	} else {
 		m.untaggedHandlers = append(m.untaggedHandlers, handler)

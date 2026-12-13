@@ -49,6 +49,7 @@ type AlwaysOnInboundHandler struct {
 	proxy          proxy.Inbound
 	workers        []*inboundWorker
 	tag            string
+	cancel         context.CancelFunc
 	closeOnce      func() error
 }
 
@@ -72,15 +73,18 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 		return nil, errors.New("failed to parse stream config").Base(err)
 	}
 
+	handlerCtx, cancel := context.WithCancel(ctx)
 	h := &AlwaysOnInboundHandler{
 		receiverConfig: receiverConfig,
 		streamSettings: mss,
 		source:         src,
 		sniffing:       sniffingRequest,
 		tag:            tag,
+		cancel:         cancel,
 	}
-	p, proxyConfig, err := create(ctx, settings, h)
+	p, proxyConfig, err := create(handlerCtx, settings, h)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	h.proxy = p
@@ -114,7 +118,7 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 			sniffingRequest: sniffingRequest,
 			uplinkCounter:   uplinkCounter,
 			downlinkCounter: downlinkCounter,
-			ctx:             ctx,
+			ctx:             handlerCtx,
 		})
 	}
 	if pl == nil && net.HasNetwork(nl, net.Network_UNIX) {
@@ -169,6 +173,8 @@ func (h *AlwaysOnInboundHandler) Close() error {
 }
 
 func (h *AlwaysOnInboundHandler) closeResources() error {
+	h.cancel()
+
 	var errs []error
 	for _, worker := range h.workers {
 		errs = append(errs, worker.Close())
