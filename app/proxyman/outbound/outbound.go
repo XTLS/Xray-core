@@ -124,15 +124,26 @@ func (m *Manager) RemoveHandler(ctx context.Context, tag string) error {
 	}
 	m.access.Lock()
 	defer m.access.Unlock()
+	m.removeHandler(tag)
+	return nil
+}
 
+// RemoveHandlerIfCurrent removes a dynamic outbound only if its tag still belongs to it.
+func (m *Manager) RemoveHandlerIfCurrent(handler outbound.Handler) {
+	tag := handler.Tag()
+	m.access.Lock()
+	defer m.access.Unlock()
+	if m.taggedHandler[tag] == handler {
+		m.removeHandler(tag)
+	}
+}
+
+func (m *Manager) removeHandler(tag string) {
 	m.tagsCache = &sync.Map{}
-
 	delete(m.taggedHandler, tag)
 	if m.defaultHandler != nil && m.defaultHandler.Tag() == tag {
 		m.defaultHandler = nil
 	}
-
-	return nil
 }
 
 func (m *Manager) ListHandlers(ctx context.Context) []outbound.Handler {

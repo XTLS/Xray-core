@@ -23,12 +23,32 @@ type PublicEndpoint struct {
 	observer observatory.Observatory
 	tag      string
 	closed   bool
+	owners   int
 	access   sync.Mutex
 	workers  []*PublicWorker
 }
 
 func NewPublicEndpoint(tag string, observer observatory.Observatory) *PublicEndpoint {
-	return &PublicEndpoint{tag: tag, observer: observer}
+	return &PublicEndpoint{tag: tag, observer: observer, owners: 1}
+}
+
+// Retain shares the endpoint with another reverse account.
+func (p *PublicEndpoint) Retain() bool {
+	p.access.Lock()
+	defer p.access.Unlock()
+	if p.closed || p.owners == 0 {
+		return false
+	}
+	p.owners++
+	return true
+}
+
+// Release reports whether the last owner should unregister and close the endpoint.
+func (p *PublicEndpoint) Release() bool {
+	p.access.Lock()
+	defer p.access.Unlock()
+	p.owners--
+	return p.owners == 0
 }
 
 func (p *PublicEndpoint) Tag() string                          { return p.tag }
