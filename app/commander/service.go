@@ -19,6 +19,6 @@ func (r reflectionService) Register(s *grpc.Server) {
 	reflection.Register(s)
 }
 
-func NewReflectionService(_ context.Context, _ *ReflectionConfig, _ Dependencies) (Service, error) {
+func NewReflectionService(_ context.Context, _ *ReflectionConfig) (Service, error) {
 	return reflectionService{}, nil
 }

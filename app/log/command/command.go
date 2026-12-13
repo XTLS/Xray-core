@@ -6,6 +6,7 @@ import (
 	"github.com/xtls/xray-core/app/commander"
 	"github.com/xtls/xray-core/app/log"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/core/runtime"
 	grpc "google.golang.org/grpc"
 )
 
@@ -46,6 +47,6 @@ func (s *service) Register(server *grpc.Server) {
 	server.RegisterService(&vCoreDesc, ls)
 }
 
-func NewService(_ context.Context, _ *Config, deps commander.Dependencies) (commander.Service, error) {
-	return &service{logger: deps.Logger}, nil
+func NewService(ctx context.Context, _ *Config) (commander.Service, error) {
+	return &service{logger: runtime.MustFromContext(ctx).Logger}, nil
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/core/configpb"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy"
 	grpc "google.golang.org/grpc"
 )
@@ -200,11 +201,12 @@ func (s *service) Register(server *grpc.Server) {
 	server.RegisterService(&vCoreDesc, hs)
 }
 
-func NewService(_ context.Context, _ *Config, deps commander.Dependencies) (commander.Service, error) {
+func NewService(ctx context.Context, _ *Config) (commander.Service, error) {
+	instance := runtime.MustFromContext(ctx)
 	return &service{handlers: &handlerServer{
-		ihm:         deps.Inbound,
-		ohm:         deps.Outbound,
-		addInbound:  deps.AddInbound,
-		addOutbound: deps.AddOutbound,
+		ihm:         instance.Inbound,
+		ohm:         instance.Outbound,
+		addInbound:  instance.AddInbound,
+		addOutbound: instance.AddOutbound,
 	}}, nil
 }
