@@ -4,37 +4,25 @@ import (
 	"context"
 	"sync"
 
-	"github.com/xtls/xray-core/app/routing"
-	"github.com/xtls/xray-core/app/stats"
 	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 type inboundWorker struct {
-	gateway         net.Destination
-	proxy           proxy.Inbound
-	stream          *internet.MemoryStreamConfig
-	tag             string
-	dispatcher      routing.Dispatcher
-	sniffingRequest session.SniffingRequest
-	uplinkCounter   stats.Counter
-	downlinkCounter stats.Counter
-
-	ctx           context.Context
+	gateway       net.Destination
+	handler       *AlwaysOnInboundHandler
 	cancel        context.CancelFunc
-	listener      internet.Listener
 	closeListener func() error
 }
 
 func (w *inboundWorker) Start() error {
-	listenerCtx, cancel := context.WithCancel(w.ctx)
+	listenerCtx, cancel := context.WithCancel(w.handler.Ctx)
 	ctx := listenerCtx
-	if provider, ok := w.proxy.(interface {
+	if provider, ok := w.handler.Proxy.(interface {
 		ListenerContext(context.Context) context.Context
 	}); ok {
 		ctx = provider.ListenerContext(ctx)
@@ -43,10 +31,10 @@ func (w *inboundWorker) Start() error {
 	var listener internet.Listener
 	var err error
 	if w.gateway.Network == net.Network_UDP {
-		listener, err = internet.ListenPacketSessions(ctx, w.gateway.Address, w.gateway.Port, w.stream, w.handle,
-			internet.PacketSessionCounters(w.uplinkCounter, w.downlinkCounter))
+		listener, err = internet.ListenPacketSessions(ctx, w.gateway.Address, w.gateway.Port, w.handler.StreamSettings, w.handle,
+			internet.PacketSessionCounters(w.handler.uplinkCounter, w.handler.downlinkCounter))
 	} else {
-		listener, err = internet.ListenStream(ctx, w.gateway.Address, w.gateway.Port, w.stream, func(ctx context.Context, conn stat.Connection) {
+		listener, err = internet.ListenStream(ctx, w.gateway.Address, w.gateway.Port, w.handler.StreamSettings, func(ctx context.Context, conn stat.Connection) {
 			go w.handle(ctx, conn)
 		})
 	}
@@ -55,7 +43,6 @@ func (w *inboundWorker) Start() error {
 		return err
 	}
 	w.cancel = cancel
-	w.listener = listener
 	closeListener := sync.OnceValue(listener.Close)
 	w.closeListener = closeListener
 	context.AfterFunc(listenerCtx, func() { _ = closeListener() })
@@ -96,22 +83,22 @@ func (w *inboundWorker) handle(connCtx context.Context, conn stat.Connection) {
 		Source:  net.DestinationFromAddr(conn.RemoteAddr()),
 		Local:   net.DestinationFromAddr(conn.LocalAddr()),
 		Gateway: w.gateway,
-		Tag:     w.tag,
+		Tag:     w.handler.Tag,
 	}
 	if w.gateway.Network != net.Network_UDP {
-		if w.uplinkCounter != nil || w.downlinkCounter != nil {
+		if w.handler.uplinkCounter != nil || w.handler.downlinkCounter != nil {
 			conn = &stat.CounterConnection{
 				Connection:   conn,
-				ReadCounter:  w.uplinkCounter,
-				WriteCounter: w.downlinkCounter,
+				ReadCounter:  w.handler.uplinkCounter,
+				WriteCounter: w.handler.downlinkCounter,
 			}
 		}
 		inbound.Conn = conn
 	}
 	ctx = session.ContextWithInbound(ctx, inbound)
 	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: target}})
-	ctx = session.ContextWithContent(ctx, &session.Content{SniffingRequest: w.sniffingRequest})
-	if err := w.proxy.Process(ctx, w.gateway.Network, conn, w.dispatcher); err != nil {
+	ctx = session.ContextWithContent(ctx, &session.Content{SniffingRequest: w.handler.SniffingRequest})
+	if err := w.handler.Proxy.Process(ctx, w.gateway.Network, conn, w.handler.dispatcher); err != nil {
 		errors.LogInfoInner(ctx, err, "connection ends")
 	}
 }

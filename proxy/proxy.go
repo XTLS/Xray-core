@@ -89,10 +89,6 @@ type UserManager interface {
 	GetUsersCount(context.Context) int64
 }
 
-type GetOutbound interface {
-	GetOutbound() Outbound
-}
-
 // TrafficState is used to track uplink and downlink of one connection
 // It is used by XTLS to determine if switch to raw copy mode, It is used by Vision to calculate padding
 type TrafficState struct {

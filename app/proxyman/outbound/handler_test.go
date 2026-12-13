@@ -48,7 +48,7 @@ func TestOutboundWithoutStatCounter(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = v.Close() })
-	h := v.OutboundManager().GetHandler("tag").(*Handler)
+	h := v.Outbound.GetHandler("tag").(*Handler)
 	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{}})
 	conn, _ := h.Dial(ctx, net.TCPDestination(net.DomainAddress("localhost"), 13146))
 	_, ok := conn.(*stat.CounterConnection)
@@ -81,7 +81,7 @@ func TestOutboundWithStatCounter(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = v.Close() })
-	h := v.OutboundManager().GetHandler("tag").(*Handler)
+	h := v.Outbound.GetHandler("tag").(*Handler)
 	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{}})
 	conn, _ := h.Dial(ctx, net.TCPDestination(net.DomainAddress("localhost"), 13146))
 	_, ok := conn.(*stat.CounterConnection)
@@ -105,7 +105,7 @@ func TestTagsCache(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = instance.Close() })
 	ctx := context.Background()
-	ohm := instance.OutboundManager()
+	ohm := instance.Outbound
 
 	var stop_add_rm atomic.Bool
 	wg_add_rm := sync.WaitGroup{}

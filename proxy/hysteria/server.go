@@ -27,9 +27,10 @@ type Server struct {
 	policyManager *policy.Instance
 }
 
-func NewServer(ctx context.Context, config *ServerConfig, parent *proxyman.AlwaysOnInboundHandler) (*Server, error) {
+func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
+	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
-	streamSettings := parent.StreamSettings()
+	streamSettings := parent.StreamSettings
 	if _, ok := streamSettings.ProtocolSettings.(*hysteria.Config); !ok {
 		return nil, errors.New("not hysteria transport")
 	}

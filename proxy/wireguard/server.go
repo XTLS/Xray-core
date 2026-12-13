@@ -52,10 +52,11 @@ type Server struct {
 	users *utils.TypedSyncMap[[32]byte, *protocol.MemoryUser]
 }
 
-func NewServer(ctx context.Context, conf *DeviceConfig, parent *proxyman.AlwaysOnInboundHandler) (*Server, error) {
+func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
+	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
-	streamSettings := parent.StreamSettings()
-	tag := parent.Tag()
+	streamSettings := parent.StreamSettings
+	tag := parent.Tag
 	var uplinkCounter stats.Counter
 	var downlinkCounter stats.Counter
 	if len(tag) > 0 && instance.Policy.ForSystem().Stats.InboundUplink {
@@ -107,11 +108,11 @@ func NewServer(ctx context.Context, conf *DeviceConfig, parent *proxyman.AlwaysO
 		conf:          conf,
 		ctx:           ctx,
 		policyManager: instance.Policy,
-		dispatcher:    instance.RoutingDispatcher(),
+		dispatcher:    instance.Dispatcher,
 
 		tag:             tag,
-		src:             parent.Source(),
-		sniffingRequest: parent.SniffingRequest(),
+		src:             parent.Source,
+		sniffingRequest: parent.SniffingRequest,
 		streamSettings:  streamSettings,
 		uplinkCounter:   uplinkCounter,
 		downlinkCounter: downlinkCounter,

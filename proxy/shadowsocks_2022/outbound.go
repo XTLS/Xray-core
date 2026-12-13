@@ -6,7 +6,6 @@ import (
 	"io"
 
 	"github.com/xtls/xray-core/app/policy"
-	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -27,7 +26,7 @@ type Outbound struct {
 	policyManager *policy.Instance
 }
 
-func NewClient(ctx context.Context, config *ClientConfig, _ *proxyman.Handler) (*Outbound, error) {
+func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
 	instance := runtime.MustFromContext(ctx)
 	method, err := GetCipherMethod(config.Method)
 	if err != nil {

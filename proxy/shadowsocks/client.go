@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
-	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -26,7 +25,7 @@ type Client struct {
 }
 
 // NewClient create a new Shadowsocks client.
-func NewClient(ctx context.Context, config *ClientConfig, _ *proxyman.Handler) (*Client, error) {
+func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	instance := runtime.MustFromContext(ctx)
 	if config.Server == nil {
 		return nil, errors.New(`no target server found`)

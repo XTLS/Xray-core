@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
-	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -109,7 +108,7 @@ type Handler struct {
 }
 
 // New creates a new VMess inbound handler.
-func New(ctx context.Context, config *Config, _ *proxyman.AlwaysOnInboundHandler) (*Handler, error) {
+func New(ctx context.Context, config *Config) (*Handler, error) {
 	instance := runtime.MustFromContext(ctx)
 	handler := &Handler{
 		policyManager:  instance.Policy,

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
-	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -33,7 +32,7 @@ type Server struct {
 }
 
 // NewServer creates a new Server object.
-func NewServer(ctx context.Context, config *ServerConfig, parent *proxyman.AlwaysOnInboundHandler) (*Server, error) {
+func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	instance := runtime.MustFromContext(ctx)
 	s := &Server{
 		config:        config,
@@ -45,7 +44,7 @@ func NewServer(ctx context.Context, config *ServerConfig, parent *proxyman.Alway
 	if config.AuthType == AuthType_PASSWORD {
 		httpConfig.Accounts = config.Accounts
 	}
-	s.httpServer, _ = http.NewServer(ctx, httpConfig, parent)
+	s.httpServer, _ = http.NewServer(ctx, httpConfig)
 	return s, nil
 }
 

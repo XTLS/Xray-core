@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
-	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -38,7 +37,7 @@ type RelayInbound struct {
 	policyManager *policy.Instance
 }
 
-func NewRelayServer(ctx context.Context, config *RelayServerConfig, _ *proxyman.AlwaysOnInboundHandler) (*RelayInbound, error) {
+func NewRelayServer(ctx context.Context, config *RelayServerConfig) (*RelayInbound, error) {
 	instance := runtime.MustFromContext(ctx)
 	networks := config.Network
 	if len(networks) == 0 {

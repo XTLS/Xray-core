@@ -26,10 +26,10 @@ import (
 
 func newTestContext(t *testing.T) context.Context {
 	t.Helper()
-	instance := runtime.New(context.Background())
+	instance := runtime.NewInstance(context.Background())
 	instance.Policy = new(policy.Instance)
 	t.Cleanup(func() { _ = instance.Close() })
-	return session.ContextWithInbound(instance.Context(), &session.Inbound{})
+	return session.ContextWithInbound(instance.Ctx, &session.Inbound{})
 }
 
 func generateRandomKey(size int) string {
@@ -316,7 +316,7 @@ func TestMultiUserManager(t *testing.T) {
 		},
 	}
 
-	inbound, err := NewMultiServer(newTestContext(t), config, nil)
+	inbound, err := NewMultiServer(newTestContext(t), config)
 	common.Must(err)
 
 	if inbound.GetUsersCount(context.Background()) != 1 {

@@ -28,9 +28,10 @@ type Client struct {
 	policyManager *policy.Instance
 }
 
-func NewClient(ctx context.Context, config *ClientConfig, parent *proxyman.Handler) (*Client, error) {
+func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
+	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
-	streamSettings := parent.StreamSettings()
+	streamSettings := parent.StreamSettings
 	if streamSettings == nil {
 		return nil, errors.New("not hysteria transport")
 	}

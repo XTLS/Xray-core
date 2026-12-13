@@ -47,19 +47,29 @@ func getStatCounter(policyManager *policy.Instance, statsManager *stats.Instance
 	return uplinkCounter, downlinkCounter
 }
 
+type handlerKey struct{}
+
+// FromContext returns the outbound selected for the current dispatch.
+func FromContext(ctx context.Context) *Handler {
+	h, _ := ctx.Value(handlerKey{}).(*Handler)
+	return h
+}
+
 // Handler implements outbound.Handler.
 type Handler struct {
+	Ctx             context.Context
+	cancel          context.CancelFunc
 	tag             string
 	senderSettings  *proxyman.SenderConfig
-	streamSettings  *internet.MemoryStreamConfig
+	StreamSettings  *internet.MemoryStreamConfig
 	proxyConfig     proto.Message
-	proxy           proxy.Outbound
+	Proxy           proxy.Outbound
 	uplinkCounter   stats.Counter
 	downlinkCounter stats.Counter
 }
 
 // CreateProxy builds an outbound proxy and returns the decoded proxy config.
-type CreateProxy func(context.Context, *serial.TypedMessage, *Handler) (proxy.Outbound, proto.Message, error)
+type CreateProxy func(context.Context, *serial.TypedMessage) (proxy.Outbound, proto.Message, error)
 
 // NewHandler creates a new Handler based on the given configuration.
 func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, pm *policy.Instance, sm *stats.Instance, create CreateProxy) (outbound.Handler, error) {
@@ -82,23 +92,22 @@ func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, pm 
 			if err != nil {
 				return nil, errors.New("failed to parse stream settings").Base(err)
 			}
-			h.streamSettings = mss
+			h.StreamSettings = mss
 		default:
 			return nil, errors.New("settings is not SenderConfig")
 		}
 	}
 
-	proxyHandler, proxyConfig, err := create(ctx, config.ProxySettings, h)
+	h.Ctx, h.cancel = context.WithCancel(context.WithValue(ctx, handlerKey{}, h))
+	proxyHandler, proxyConfig, err := create(h.Ctx, config.ProxySettings)
 	if err != nil {
+		h.cancel()
 		return nil, err
 	}
-	h.proxy = proxyHandler
+	h.Proxy = proxyHandler
 	h.proxyConfig = proxyConfig
 	return h, nil
 }
-
-// StreamSettings returns the transport settings used by this handler.
-func (h *Handler) StreamSettings() *internet.MemoryStreamConfig { return h.streamSettings }
 
 // Tag implements outbound.Handler.
 func (h *Handler) Tag() string {
@@ -140,7 +149,9 @@ func (h *Handler) Dispatch(ctx context.Context, link *buf.Link) {
 		link.Writer = &buf.EndpointOverrideWriter{Writer: link.Writer, Dest: ob.Target.Address, OriginalDest: ob.OriginalTarget.Address}
 	}
 
-	err := h.proxy.Process(ctx, link, h)
+	// Keep the caller’s session and cancellation chain while selecting this outbound.
+	ctx = context.WithValue(ctx, handlerKey{}, h)
+	err := h.Proxy.Process(ctx, link, h)
 	var completion interface{ DeferWriterClose() bool }
 	if goerrors.As(err, &completion) && completion.DeferWriterClose() {
 		go common.Close(writer)
@@ -182,14 +193,14 @@ func (h *Handler) Dial(ctx context.Context, dest net.Destination) (stat.Connecti
 		h.SetOutboundGateway(ctx, ob)
 	}
 
-	conn, err := internet.Dial(ctx, dest, h.streamSettings)
+	conn, err := internet.Dial(ctx, dest, h.StreamSettings)
 	conn = h.getStatCouterConnection(conn)
 	return conn, err
 }
 
 func (h *Handler) SetOutboundGateway(ctx context.Context, ob *session.Outbound) {
 	if ob.Gateway == nil && h.senderSettings != nil && h.senderSettings.Via != nil &&
-		(h.streamSettings.SocketSettings == nil || len(h.streamSettings.SocketSettings.DialerProxy) == 0) {
+		(h.StreamSettings.SocketSettings == nil || len(h.StreamSettings.SocketSettings.DialerProxy) == 0) {
 		var domain string
 		addr := h.senderSettings.Via.AsAddress()
 		domain = h.senderSettings.Via.GetDomain()
@@ -227,11 +238,6 @@ func (h *Handler) getStatCouterConnection(conn stat.Connection) stat.Connection 
 	return conn
 }
 
-// GetOutbound implements proxy.GetOutbound.
-func (h *Handler) GetOutbound() proxy.Outbound {
-	return h.proxy
-}
-
 // Start implements common.Runnable.
 func (h *Handler) Start() error {
 	return nil
@@ -239,8 +245,8 @@ func (h *Handler) Start() error {
 
 // Close implements common.Closable.
 func (h *Handler) Close() error {
-	common.Close(h.proxy)
-	return nil
+	h.cancel()
+	return common.Close(h.Proxy)
 }
 
 // SenderSettings implements outbound.Handler.

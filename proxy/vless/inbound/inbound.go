@@ -58,7 +58,8 @@ type Handler struct {
 }
 
 // New creates a VLESS inbound handler.
-func New(ctx context.Context, config *Config, parent *proxyman.AlwaysOnInboundHandler) (*Handler, error) {
+func New(ctx context.Context, config *Config) (*Handler, error) {
+	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
 	validator := new(vless.MemoryValidator)
 	for _, user := range config.Users {
@@ -78,7 +79,7 @@ func New(ctx context.Context, config *Config, parent *proxyman.AlwaysOnInboundHa
 		outboundHandlerManager: instance.Outbound,
 		observer:               instance.Observatory,
 		ctx:                    ctx,
-		xdrive:                 parent.StreamSettings().ProtocolName == "xdrive",
+		xdrive:                 parent.StreamSettings.ProtocolName == "xdrive",
 	}
 
 	if config.Decryption != "" && config.Decryption != "none" {

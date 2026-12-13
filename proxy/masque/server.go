@@ -117,9 +117,10 @@ func (t *serverTunnel) close() {
 	}
 }
 
-func NewServer(ctx context.Context, config *ServerConfig, parent *proxyman.AlwaysOnInboundHandler) (*Server, error) {
+func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
+	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
-	streamSettings := parent.StreamSettings()
+	streamSettings := parent.StreamSettings
 	if _, ok := streamSettings.ProtocolSettings.(*masque.Config); !ok {
 		return nil, errors.New("not masque transport")
 	}
@@ -165,9 +166,9 @@ func NewServer(ctx context.Context, config *ServerConfig, parent *proxyman.Alway
 	}
 	s := &Server{
 		validator:  users,
-		tag:        parent.Tag(),
-		sniffing:   parent.SniffingRequest(),
-		dispatcher: instance.RoutingDispatcher(),
+		tag:        parent.Tag,
+		sniffing:   parent.SniffingRequest,
+		dispatcher: instance.Dispatcher,
 		ctx:        ctx,
 		mtu:        mtu,
 		pools:      pools,

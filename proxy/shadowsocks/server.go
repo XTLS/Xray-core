@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
-	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -30,7 +29,7 @@ type Server struct {
 }
 
 // NewServer create a new Shadowsocks server.
-func NewServer(ctx context.Context, config *ServerConfig, _ *proxyman.AlwaysOnInboundHandler) (*Server, error) {
+func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	instance := runtime.MustFromContext(ctx)
 	validator := new(Validator)
 	for _, user := range config.Users {

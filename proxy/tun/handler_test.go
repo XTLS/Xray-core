@@ -213,18 +213,19 @@ func TestHandlerCloseCancelsDispatches(t *testing.T) {
 }
 
 func TestInitRetainsDNSDependenciesForStartup(t *testing.T) {
-	instance := runtime.New(t.Context())
+	instance := runtime.NewInstance(t.Context())
 	t.Cleanup(func() { _ = instance.Close() })
 	instance.Policy = new(policy.Instance)
 	client := localdns.New()
-	instance.DNSClient = client
+	instance.DNS = client
 
-	handler, err := New(instance.Context(), new(Config), new(proxyman.AlwaysOnInboundHandler))
+	ctx := proxyman.ContextWithHandler(instance.Ctx, new(proxyman.AlwaysOnInboundHandler))
+	handler, err := New(ctx, new(Config))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(handler.cancel)
-	if got := runtime.MustFromContext(handler.ctx).DNSClient; got != client {
+	if got := runtime.MustFromContext(handler.ctx).DNS; got != client {
 		t.Fatalf("startup DNS client = %v, want %v", got, client)
 	}
 }

@@ -53,9 +53,10 @@ type Client struct {
 	tunnels   map[*tunnel]struct{}
 }
 
-func NewClient(ctx context.Context, config *ClientConfig, parent *proxyman.Handler) (*Client, error) {
+func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
+	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
-	streamSettings := parent.StreamSettings()
+	streamSettings := parent.StreamSettings
 	if streamSettings == nil {
 		return nil, errors.New("not masque transport")
 	}
@@ -98,7 +99,7 @@ func NewClient(ctx context.Context, config *ClientConfig, parent *proxyman.Handl
 		xmuxConfig = &splithttp.XmuxConfig{}
 	}
 	c.xmux = splithttp.NewXmuxManager(*xmuxConfig, c.newXmuxConn)
-	c.ctx, c.cancel = context.WithCancel(context.Background())
+	c.ctx, c.cancel = context.WithCancel(ctx)
 	return c, nil
 }
 
