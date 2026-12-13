@@ -9,6 +9,7 @@ import (
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/signal/done"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"google.golang.org/grpc"
 )
@@ -24,10 +25,10 @@ type Commander struct {
 }
 
 // New creates a Commander with the configured gRPC services.
-func New(config *Config, deps Dependencies, services []Service) *Commander {
+func New(ctx context.Context, config *Config, services []Service) *Commander {
 	return &Commander{
 		tag:      config.Tag,
-		ohm:      deps.Outbound,
+		ohm:      runtime.MustFromContext(ctx).Outbound,
 		listen:   config.Listen,
 		services: services,
 	}

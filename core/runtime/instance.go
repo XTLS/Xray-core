@@ -18,6 +18,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	xlog "github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/version"
+	"github.com/xtls/xray-core/core/configpb"
 )
 
 // Instance owns the application components of an Xray server.
@@ -38,6 +39,8 @@ type Instance struct {
 	FakeDNS     dnstypes.FakeDNSEngine
 	Observatory observatory.Observatory
 	Logger      *log.Instance
+	AddInbound  func(*configpb.InboundHandlerConfig) error
+	AddOutbound func(*configpb.OutboundHandlerConfig) error
 }
 
 // NewInstance creates the instance root used for listeners and independent sessions.

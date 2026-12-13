@@ -41,7 +41,7 @@ type Creator[F any] struct {
 type (
 	ProxyInboundCreator   = Creator[func(context.Context, proto.Message) (proxy.Inbound, error)]
 	ProxyOutboundCreator  = Creator[func(context.Context, proto.Message) (proxy.Outbound, error)]
-	CommandServiceCreator = Creator[func(context.Context, proto.Message, commander.Dependencies) (commander.Service, error)]
+	CommandServiceCreator = Creator[func(context.Context, proto.Message) (commander.Service, error)]
 )
 
 // ProxyInbounds maps protobuf message names to inbound creators. Update it before creating instances or handlers.
@@ -126,11 +126,11 @@ func outboundCreator[T proxy.Outbound, C any, P interface {
 func commandCreator[T commander.Service, C any, P interface {
 	*C
 	proto.Message
-}](build func(context.Context, P, commander.Dependencies) (T, error)) CommandServiceCreator {
+}](build func(context.Context, P) (T, error)) CommandServiceCreator {
 	return CommandServiceCreator{
 		NewConfig: func() proto.Message { return P(new(C)) },
-		Build: func(ctx context.Context, config proto.Message, deps commander.Dependencies) (commander.Service, error) {
-			return build(ctx, config.(P), deps)
+		Build: func(ctx context.Context, config proto.Message) (commander.Service, error) {
+			return build(ctx, config.(P))
 		},
 	}
 }

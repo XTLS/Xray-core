@@ -165,6 +165,8 @@ func NewWithContext(ctx context.Context, config *Config) (*Instance, error) {
 
 func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 	ctx := s.Ctx
+	s.AddInbound = func(c *InboundHandlerConfig) error { return AddInboundHandler(s, c) }
+	s.AddOutbound = func(c *OutboundHandlerConfig) error { return AddOutboundHandler(s, c) }
 	var err error
 	if apps.version != nil {
 		if _, err := version.New(ctx, apps.version); err != nil {
@@ -268,25 +270,19 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 
 	s.AddComponents(s.Outbound)
 	if apps.commander != nil {
-		deps := commander.Dependencies{
-			Logger: s.Logger, Observatory: s.Observatory, Router: s.Router, Stats: s.Stats,
-			Inbound: s.Inbound, Outbound: s.Outbound,
-			AddInbound:  func(c *InboundHandlerConfig) error { return AddInboundHandler(s, c) },
-			AddOutbound: func(c *OutboundHandlerConfig) error { return AddOutboundHandler(s, c) },
-		}
 		services := make([]commander.Service, 0, len(apps.commander.Service))
 		for _, message := range apps.commander.Service {
 			build, config, err := decodeConfig(message, CommandServices, "command service")
 			if err != nil {
 				return err
 			}
-			service, err := build(ctx, config, deps)
+			service, err := build(ctx, config)
 			if err != nil {
 				return err
 			}
 			services = append(services, service)
 		}
-		s.AddComponents(commander.New(apps.commander, deps, services))
+		s.AddComponents(commander.New(ctx, apps.commander, services))
 	}
 	if apps.metrics != nil {
 		handler := metrics.NewMetricsHandler(apps.metrics, s.Outbound, s.Stats, s.Observatory)
