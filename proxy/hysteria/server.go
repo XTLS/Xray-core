@@ -54,12 +54,8 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	}, nil
 }
 
-func (s *Server) HysteriaInboundValidator() *account.Validator {
-	return s.validator
-}
-
 func (s *Server) ListenerContext(ctx context.Context) context.Context {
-	return hysteria.ContextWithValidator(ctx, s.HysteriaInboundValidator())
+	return hysteria.ContextWithValidator(ctx, s.validator)
 }
 
 func (s *Server) AddUser(ctx context.Context, user *protocol.MemoryUser) error {
