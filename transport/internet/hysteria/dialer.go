@@ -16,7 +16,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
-	"github.com/xtls/xray-core/common/session"
+	xruntime "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
@@ -27,7 +27,7 @@ import (
 
 type client struct {
 	lock         chan struct{}
-	instance     session.Instance
+	instance     *xruntime.Instance
 	forced       bool
 	dest         net.Destination
 	config       *Config
@@ -356,7 +356,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		if c == nil {
 			c = &client{
 				lock:         make(chan struct{}, 1),
-				instance:     session.InstanceFromContext(ctx),
+				instance:     xruntime.FromContext(ctx),
 				dest:         dest,
 				config:       streamSettings.ProtocolSettings.(*Config),
 				tlsConfig:    tlsConfig.GetTLSConfig(tls.WithDestination(dest)),

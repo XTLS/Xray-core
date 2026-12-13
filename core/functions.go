@@ -7,6 +7,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
+	xruntime "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/udp"
 )
 
@@ -36,7 +37,7 @@ func StartInstance(configFormat string, configBytes []byte) (*Instance, error) {
 //
 // xray:api:stable
 func Dial(ctx context.Context, v *Instance, dest net.Destination) (net.Conn, error) {
-	ctx = withInstance(ctx, v)
+	ctx = xruntime.ContextWithInstance(ctx, v)
 
 	dispatcher := v.Dispatcher
 	if dispatcher == nil {
@@ -63,7 +64,7 @@ func Dial(ctx context.Context, v *Instance, dest net.Destination) (net.Conn, err
 //
 // xray:api:beta
 func DialUDP(ctx context.Context, v *Instance) (net.PacketConn, error) {
-	ctx = withInstance(ctx, v)
+	ctx = xruntime.ContextWithInstance(ctx, v)
 
 	dispatcher := v.Dispatcher
 	if dispatcher == nil {
