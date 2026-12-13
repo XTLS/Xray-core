@@ -264,22 +264,8 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 	t.ctx, t.cancel = context.WithCancel(ctx)
 	t.policyManager = instance.Policy
 	t.dispatcher = instance.Dispatcher
-	systemStats := instance.Policy.ForSystem().Stats
-
-	if len(t.tag) > 0 && systemStats.InboundUplink {
-		name := "inbound>>>" + t.tag + ">>>traffic>>>uplink"
-		c, _ := instance.Stats.GetOrRegisterCounter(name)
-		if c != nil {
-			t.uplinkCounter = c
-		}
-	}
-	if len(t.tag) > 0 && systemStats.InboundDownlink {
-		name := "inbound>>>" + t.tag + ">>>traffic>>>downlink"
-		c, _ := instance.Stats.GetOrRegisterCounter(name)
-		if c != nil {
-			t.downlinkCounter = c
-		}
-	}
+	t.uplinkCounter = parent.UplinkCounter
+	t.downlinkCounter = parent.DownlinkCounter
 
 	return t, nil
 }

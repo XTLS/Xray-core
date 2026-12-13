@@ -32,7 +32,7 @@ func (w *inboundWorker) Start() error {
 	var err error
 	if w.gateway.Network == net.Network_UDP {
 		listener, err = internet.ListenPacketSessions(ctx, w.gateway.Address, w.gateway.Port, w.handler.StreamSettings, w.handle,
-			internet.PacketSessionCounters(w.handler.uplinkCounter, w.handler.downlinkCounter))
+			internet.PacketSessionCounters(w.handler.UplinkCounter, w.handler.DownlinkCounter))
 	} else {
 		listener, err = internet.ListenStream(ctx, w.gateway.Address, w.gateway.Port, w.handler.StreamSettings, func(ctx context.Context, conn stat.Connection) {
 			go w.handle(ctx, conn)
@@ -86,11 +86,11 @@ func (w *inboundWorker) handle(connCtx context.Context, conn stat.Connection) {
 		Tag:     w.handler.Tag,
 	}
 	if w.gateway.Network != net.Network_UDP {
-		if w.handler.uplinkCounter != nil || w.handler.downlinkCounter != nil {
+		if w.handler.UplinkCounter != nil || w.handler.DownlinkCounter != nil {
 			conn = &stat.CounterConnection{
 				Connection:   conn,
-				ReadCounter:  w.handler.uplinkCounter,
-				WriteCounter: w.handler.downlinkCounter,
+				ReadCounter:  w.handler.UplinkCounter,
+				WriteCounter: w.handler.DownlinkCounter,
 			}
 		}
 		inbound.Conn = conn

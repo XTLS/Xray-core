@@ -64,8 +64,8 @@ type Handler struct {
 	StreamSettings  *internet.MemoryStreamConfig
 	proxyConfig     proto.Message
 	Proxy           proxy.Outbound
-	uplinkCounter   stats.Counter
-	downlinkCounter stats.Counter
+	UplinkCounter   stats.Counter
+	DownlinkCounter stats.Counter
 }
 
 // CreateProxy builds an outbound proxy and returns the decoded proxy config.
@@ -76,8 +76,8 @@ func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, pm 
 	uplinkCounter, downlinkCounter := getStatCounter(pm, sm, config.Tag)
 	h := &Handler{
 		tag:             config.Tag,
-		uplinkCounter:   uplinkCounter,
-		downlinkCounter: downlinkCounter,
+		UplinkCounter:   uplinkCounter,
+		DownlinkCounter: downlinkCounter,
 	}
 
 	if config.SenderSettings != nil {
@@ -114,7 +114,7 @@ func (h *Handler) Tag() string {
 	return h.tag
 }
 
-// Dispatch implements proxy.Outbound.Dispatch.
+// Dispatch implements outbound.Handler.
 func (h *Handler) Dispatch(ctx context.Context, link *buf.Link) {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
@@ -228,11 +228,11 @@ func (h *Handler) SetOutboundGateway(ctx context.Context, ob *session.Outbound) 
 }
 
 func (h *Handler) getStatCouterConnection(conn stat.Connection) stat.Connection {
-	if h.uplinkCounter != nil || h.downlinkCounter != nil {
+	if h.UplinkCounter != nil || h.DownlinkCounter != nil {
 		return &stat.CounterConnection{
 			Connection:   conn,
-			ReadCounter:  h.downlinkCounter,
-			WriteCounter: h.uplinkCounter,
+			ReadCounter:  h.DownlinkCounter,
+			WriteCounter: h.UplinkCounter,
 		}
 	}
 	return conn

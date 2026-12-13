@@ -57,22 +57,8 @@ func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
 	instance := runtime.MustFromContext(ctx)
 	streamSettings := parent.StreamSettings
 	tag := parent.Tag
-	var uplinkCounter stats.Counter
-	var downlinkCounter stats.Counter
-	if len(tag) > 0 && instance.Policy.ForSystem().Stats.InboundUplink {
-		name := "inbound>>>" + tag + ">>>traffic>>>uplink"
-		c, _ := instance.Stats.GetOrRegisterCounter(name)
-		if c != nil {
-			uplinkCounter = c
-		}
-	}
-	if len(tag) > 0 && instance.Policy.ForSystem().Stats.InboundDownlink {
-		name := "inbound>>>" + tag + ">>>traffic>>>downlink"
-		c, _ := instance.Stats.GetOrRegisterCounter(name)
-		if c != nil {
-			downlinkCounter = c
-		}
-	}
+	uplinkCounter := parent.UplinkCounter
+	downlinkCounter := parent.DownlinkCounter
 
 	localAddresses := make([]netip.Addr, 0, len(conf.Endpoint))
 	for _, localaddress := range conf.Endpoint {

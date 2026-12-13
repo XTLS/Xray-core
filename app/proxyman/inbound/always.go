@@ -59,15 +59,15 @@ type AlwaysOnInboundHandler struct {
 	StreamSettings  *internet.MemoryStreamConfig
 	SniffingRequest session.SniffingRequest
 	Proxy           proxy.Inbound
+	UplinkCounter   stats.Counter
+	DownlinkCounter stats.Counter
 
-	proxyConfig     proto.Message
-	receiverConfig  *proxyman.ReceiverConfig
-	dispatcher      routing.Dispatcher
-	uplinkCounter   stats.Counter
-	downlinkCounter stats.Counter
-	workers         []*inboundWorker
-	cancel          context.CancelFunc
-	closeOnce       func() error
+	proxyConfig    proto.Message
+	receiverConfig *proxyman.ReceiverConfig
+	dispatcher     routing.Dispatcher
+	workers        []*inboundWorker
+	cancel         context.CancelFunc
+	closeOnce      func() error
 }
 
 // CreateProxy builds an inbound proxy and returns the decoded proxy config.
@@ -100,12 +100,15 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 		mss.SocketSettings.ReceiveOriginalDestAddress = true
 	}
 
+	uplinkCounter, downlinkCounter := getStatCounter(pm, sm, tag)
 	h := &AlwaysOnInboundHandler{
 		receiverConfig:  receiverConfig,
 		StreamSettings:  mss,
 		Source:          src,
 		SniffingRequest: sniffingRequest,
 		Tag:             tag,
+		UplinkCounter:   uplinkCounter,
+		DownlinkCounter: downlinkCounter,
 		dispatcher:      dispatcher,
 	}
 	h.Ctx, h.cancel = context.WithCancel(ContextWithHandler(ctx, h))
@@ -116,8 +119,6 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 	}
 	h.Proxy = p
 	h.proxyConfig = proxyConfig
-
-	h.uplinkCounter, h.downlinkCounter = getStatCounter(pm, sm, tag)
 
 	nl := p.Network()
 	pl := receiverConfig.PortList
@@ -186,12 +187,12 @@ func (h *AlwaysOnInboundHandler) closeResources() error {
 	return nil
 }
 
-// ReceiverSettings implements inbound.Handler.
+// ReceiverSettings returns the serialized receiver configuration.
 func (h *AlwaysOnInboundHandler) ReceiverSettings() *serial.TypedMessage {
 	return serial.ToTypedMessage(h.receiverConfig)
 }
 
-// ProxySettings implements inbound.Handler.
+// ProxySettings returns the serialized proxy configuration.
 func (h *AlwaysOnInboundHandler) ProxySettings() *serial.TypedMessage {
 	return serial.ToTypedMessage(h.proxyConfig)
 }

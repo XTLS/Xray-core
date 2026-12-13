@@ -45,26 +45,11 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
 	streamSettings := parent.StreamSettings
-	tag := parent.Tag()
 	if streamSettings == nil {
 		return nil, errors.New("missing WireGuard transport settings")
 	}
-	var uplinkCounter stats.Counter
-	var downlinkCounter stats.Counter
-	if len(tag) > 0 && instance.Policy.ForSystem().Stats.OutboundUplink {
-		name := "outbound>>>" + tag + ">>>traffic>>>uplink"
-		c, _ := instance.Stats.GetOrRegisterCounter(name)
-		if c != nil {
-			uplinkCounter = c
-		}
-	}
-	if len(tag) > 0 && instance.Policy.ForSystem().Stats.OutboundDownlink {
-		name := "outbound>>>" + tag + ">>>traffic>>>downlink"
-		c, _ := instance.Stats.GetOrRegisterCounter(name)
-		if c != nil {
-			downlinkCounter = c
-		}
-	}
+	uplinkCounter := parent.UplinkCounter
+	downlinkCounter := parent.DownlinkCounter
 
 	if len(conf.Peers) == 0 {
 		return nil, errors.New("empty peers")

@@ -30,7 +30,7 @@ func New(ctx context.Context, config *proxyman.InboundConfig) (*Manager, error) 
 	return m, nil
 }
 
-// AddHandler implements inbound.Manager.
+// AddHandler registers an inbound handler and starts it if the manager is already running.
 func (m *Manager) AddHandler(ctx context.Context, handler *AlwaysOnInboundHandler) error {
 	tag := handler.Tag
 	m.access.Lock()
@@ -68,7 +68,7 @@ func (m *Manager) AddHandler(ctx context.Context, handler *AlwaysOnInboundHandle
 	return nil
 }
 
-// GetHandler implements inbound.Manager.
+// GetHandler returns the registered inbound handler with the given tag.
 func (m *Manager) GetHandler(ctx context.Context, tag string) (*AlwaysOnInboundHandler, error) {
 	m.access.RLock()
 	defer m.access.RUnlock()
@@ -80,7 +80,7 @@ func (m *Manager) GetHandler(ctx context.Context, tag string) (*AlwaysOnInboundH
 	return handler, nil
 }
 
-// RemoveHandler implements inbound.Manager.
+// RemoveHandler closes and unregisters the inbound handler with the given tag.
 func (m *Manager) RemoveHandler(ctx context.Context, tag string) error {
 	if tag == "" {
 		return common.ErrNoClue
@@ -100,7 +100,7 @@ func (m *Manager) RemoveHandler(ctx context.Context, tag string) error {
 	return common.ErrNoClue
 }
 
-// ListHandlers implements inbound.Manager.
+// ListHandlers returns all registered inbound handlers.
 func (m *Manager) ListHandlers(ctx context.Context) []*AlwaysOnInboundHandler {
 	m.access.RLock()
 	defer m.access.RUnlock()
