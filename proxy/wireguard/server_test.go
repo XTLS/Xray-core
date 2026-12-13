@@ -4,15 +4,20 @@ import (
 	"context"
 	"io"
 	"net/netip"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
+	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/utils"
+	"github.com/xtls/xray-core/core/runtime"
 )
 
 // stackConn is a TCP connection as the stack hands it over: it is its own buf.Writer.
@@ -73,4 +78,25 @@ func TestServerKeepsConnectionOpenWhenWriterCloses(t *testing.T) {
 	if got := conn.closed.Load(); got != 1 {
 		t.Fatalf("connection closed %d times, want 1", got)
 	}
+}
+
+func TestPeerInheritsInboundLifetime(t *testing.T) {
+	instance := runtime.New(context.Background())
+	t.Cleanup(func() { require.NoError(t, instance.Close()) })
+	ctx, cancel := context.WithCancel(instance.Context())
+	defer cancel()
+	server, err := NewServer(ctx, &DeviceConfig{
+		SecretKey: strings.Repeat("01", 32),
+		Endpoint:  []string{"10.0.0.1/24"},
+		Mtu:       1420,
+		Users:     []*protocol.User{{Email: "peer", Account: serial.ToTypedMessage(&PeerConfig{PublicKey: strings.Repeat("02", 32)})}},
+	}, new(proxyman.AlwaysOnInboundHandler))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	peer := server.GetUser(ctx, "peer").Account.(*MemoryAccount)
+	require.NoError(t, peer.Ctx.Err())
+	cancel()
+	require.ErrorIs(t, server.ctx.Err(), context.Canceled)
+	require.ErrorIs(t, peer.Ctx.Err(), context.Canceled)
+	require.NoError(t, instance.Context().Err())
 }

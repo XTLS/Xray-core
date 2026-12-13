@@ -40,7 +40,7 @@ func newValidator() *validator {
 	return &validator{users: make(map[string]*protocol.MemoryUser)}
 }
 
-func (v *validator) add(user *protocol.MemoryUser) error {
+func (v *validator) add(ctx context.Context, user *protocol.MemoryUser) error {
 	account, ok := user.Account.(*MemoryAccount)
 	if !ok {
 		return errors.New("not a MASQUE account")
@@ -57,7 +57,7 @@ func (v *validator) add(user *protocol.MemoryUser) error {
 	if _, found := v.users[email]; found {
 		return errors.New("user ", user.Email, " already exists")
 	}
-	account.Ctx, account.Cancel = context.WithCancel(context.Background())
+	account.Ctx, account.Cancel = context.WithCancel(ctx)
 	v.users[email] = user
 	return nil
 }

@@ -133,7 +133,7 @@ func NewServer(ctx context.Context, config *ServerConfig, parent *proxyman.Alway
 		if err != nil {
 			return nil, errors.New("failed to get MASQUE user").Base(err)
 		}
-		if err := users.add(u); err != nil {
+		if err := users.add(ctx, u); err != nil {
 			return nil, errors.New("failed to add user").Base(err)
 		}
 	}
@@ -168,7 +168,7 @@ func NewServer(ctx context.Context, config *ServerConfig, parent *proxyman.Alway
 		tag:        parent.Tag(),
 		sniffing:   parent.SniffingRequest(),
 		dispatcher: instance.RoutingDispatcher(),
-		ctx:        instance.Context(),
+		ctx:        ctx,
 		mtu:        mtu,
 		pools:      pools,
 		local:      local,
@@ -214,7 +214,7 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) AddUser(ctx context.Context, user *protocol.MemoryUser) error {
-	return s.validator.add(user)
+	return s.validator.add(s.ctx, user)
 }
 
 func (s *Server) RemoveUser(ctx context.Context, email string) error {
@@ -310,7 +310,7 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 	if err := ipConn.AdvertiseRoute(fullRoutes(t.addrs)); err != nil {
 		return err
 	}
-	go serveAddressRequests(t)
+	go serveAddressRequests(ctx, t)
 
 	ctx = log.ContextWithAccessMessage(ctx, &log.AccessMessage{
 		From:   conn.RemoteAddr(),
@@ -333,9 +333,9 @@ func fullRoutes(addrs []netip.Addr) []connectip.IPRoute {
 	return routes
 }
 
-func serveAddressRequests(t *serverTunnel) {
+func serveAddressRequests(ctx context.Context, t *serverTunnel) {
 	for {
-		req, err := t.ipConn.ReceiveAddressRequest(context.Background())
+		req, err := t.ipConn.ReceiveAddressRequest(ctx)
 		if err != nil {
 			return
 		}
@@ -503,7 +503,7 @@ func (s *Server) HandleConnection(conn net.Conn, dest net.Destination) {
 	}
 	defer t.untrack(conn)
 
-	ctx, cancel := c.ContextWithParents(s.ctx, t.user.Account.(*MemoryAccount).Ctx)
+	ctx, cancel := context.WithCancel(t.user.Account.(*MemoryAccount).Ctx)
 	defer cancel()
 	ctx = c.ContextWithID(ctx, session.NewID())
 	inbound := session.Inbound{
