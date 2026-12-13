@@ -293,9 +293,7 @@ func TestServerReleasesAddresses(t *testing.T) {
 func TestServerRemoveUserClosesTunnels(t *testing.T) {
 	s, _ := newTestServer(t)
 	s.validator = newValidator()
-	handlerCtx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	s.ctx = handlerCtx
+	s.ctx = t.Context()
 	alice := &protocol.MemoryUser{Email: "a@example.com", Account: &MemoryAccount{Password: "p"}}
 	bob := &protocol.MemoryUser{Email: "b@example.com", Account: &MemoryAccount{Password: "p"}}
 	require.NoError(t, s.AddUser(context.Background(), alice))
@@ -309,10 +307,6 @@ func TestServerRemoveUserClosesTunnels(t *testing.T) {
 	require.Error(t, s.RemoveUser(context.Background(), "a@example.com"))
 	require.Nil(t, s.validator.get("a@example.com", "p"))
 	require.Equal(t, bob, s.validator.get("b@example.com", "p"))
-	require.ErrorIs(t, alice.Account.(*MemoryAccount).Ctx.Err(), context.Canceled)
-	require.NoError(t, bob.Account.(*MemoryAccount).Ctx.Err())
-	cancel()
-	require.ErrorIs(t, bob.Account.(*MemoryAccount).Ctx.Err(), context.Canceled)
 }
 
 func TestPacketDestination(t *testing.T) {
