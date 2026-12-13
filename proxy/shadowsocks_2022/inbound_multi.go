@@ -26,6 +26,7 @@ import (
 
 type MultiUserInbound struct {
 	sync.Mutex
+	ctx           context.Context
 	networks      []net.Network
 	method        *CipherMethod
 	masterPSK     []byte
@@ -66,6 +67,7 @@ func NewMultiServer(ctx context.Context, config *MultiUserServerConfig) (*MultiU
 	}
 
 	i := &MultiUserInbound{
+		ctx:           ctx,
 		networks:      networks,
 		method:        method,
 		masterPSK:     masterPSK,
@@ -115,7 +117,7 @@ func (i *MultiUserInbound) AddUser(ctx context.Context, u *protocol.MemoryUser) 
 		return ErrBadKey
 	}
 
-	memAcc.Ctx, memAcc.Cancel = context.WithCancel(context.Background())
+	memAcc.Ctx, memAcc.Cancel = context.WithCancel(i.ctx)
 
 	pskHash := DeriveUserPSKHash(memAcc.Key)
 	i.usersByHash.Store(pskHash, u)
@@ -298,7 +300,7 @@ func (i *MultiUserInbound) processUDP(ctx context.Context, conn stat.Connection,
 				userPSK := user.Account.(*MemoryAccount).Key
 				var err error
 				link, err = sessionItem.EnsureLink(ctx, conn, decoded.Destination, dispatcher, i.policyManager, func(replyDest net.Destination, payload []byte) ([]byte, error) {
-					return i.udpCodec.EncodeServerPacket(decoded.SessionID, userPSK, replyDest, payload)
+					return sessionItem.encodeReply(i.method, userPSK, replyDest, payload)
 				})
 				if err != nil {
 					continue
