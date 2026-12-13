@@ -211,22 +211,22 @@ func TestHandlerCloseCancelsDispatches(t *testing.T) {
 	}
 }
 
-func TestInitRetainsInstanceForStartup(t *testing.T) {
+func TestTunInheritsInboundLifetime(t *testing.T) {
 	instance := runtime.New(context.Background())
 	t.Cleanup(func() { _ = instance.Close() })
 	instance.Policy = new(policy.Instance)
-	factory, cancel := context.WithCancel(instance.Context())
+	inboundCtx, cancel := context.WithCancel(instance.Context())
 	defer cancel()
-	handler, err := New(factory, new(Config), new(proxyman.AlwaysOnInboundHandler))
+	handler, err := New(inboundCtx, new(Config), new(proxyman.AlwaysOnInboundHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(handler.cancel)
-	cancel()
-	if err := handler.ctx.Err(); err != nil {
-		t.Fatalf("handler followed factory cancellation: %v", err)
-	}
 	if runtime.FromContext(handler.ctx) != instance {
 		t.Fatal("handler lost its owning instance")
+	}
+	cancel()
+	if handler.ctx.Err() != context.Canceled || instance.Context().Err() != nil {
+		t.Fatal("removing the inbound must cancel only its TUN handler")
 	}
 }

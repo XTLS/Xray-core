@@ -260,7 +260,7 @@ func New(ctx context.Context, config *Config, parent *proxyman.AlwaysOnInboundHa
 	t := &Handler{config: config}
 	t.tag = parent.Tag()
 	t.sniffingRequest = parent.SniffingRequest()
-	t.ctx, t.cancel = context.WithCancel(instance.Context())
+	t.ctx, t.cancel = context.WithCancel(ctx)
 	t.policyManager = instance.Policy
 	t.dispatcher = instance.RoutingDispatcher()
 	systemStats := instance.Policy.ForSystem().Stats
