@@ -5,7 +5,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/xtls/xray-core/app/dispatcher"
 	dnstypes "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/log"
 	"github.com/xtls/xray-core/app/observatory"
@@ -24,7 +23,7 @@ import (
 
 // Instance owns the application components of an Xray server.
 type Instance struct {
-	ctx        context.Context
+	Ctx        context.Context
 	cancel     context.CancelFunc
 	statusLock sync.Mutex
 	running    atomic.Bool
@@ -32,24 +31,24 @@ type Instance struct {
 
 	Inbound     *inbound.Manager
 	Outbound    *outbound.Manager
-	Dispatcher  *dispatcher.DefaultDispatcher
-	Routing     *router.Router
+	Dispatcher  routing.Dispatcher
+	Router      *router.Router
 	Policy      *policy.Instance
 	Stats       *stats.Instance
-	DNSClient   dnstypes.Client
+	DNS         dnstypes.Client
 	FakeDNS     dnstypes.FakeDNSEngine
 	Observatory observatory.Observatory
-	Log         *log.Instance
+	Logger      *log.Instance
 }
 
-// New creates the instance root used for listeners and independent sessions.
-func New(ctx context.Context) *Instance {
+// NewInstance creates the instance root used for listeners and independent sessions.
+func NewInstance(ctx context.Context) *Instance {
 	s := new(Instance)
-	s.ctx, s.cancel = context.WithCancel(session.ContextWithInstance(ctx, s))
+	s.Ctx, s.cancel = context.WithCancel(session.ContextWithInstance(ctx, s))
 	return s
 }
 
-func (s *Instance) Context() context.Context { return s.ctx }
+func (s *Instance) Context() context.Context { return s.Ctx }
 
 func FromContext(ctx context.Context) *Instance {
 	instance, _ := session.InstanceFromContext(ctx).(*Instance)
@@ -70,19 +69,6 @@ func (s *Instance) AddComponents(components ...common.Runnable) {
 }
 
 func (s *Instance) IsRunning() bool { return s.running.Load() }
-
-func (s *Instance) DNS() dnstypes.Client               { return s.DNSClient }
-func (s *Instance) Router() *router.Router             { return s.Routing }
-func (s *Instance) OutboundManager() *outbound.Manager { return s.Outbound }
-func (s *Instance) Logger() *log.Instance              { return s.Log }
-
-// RoutingDispatcher preserves a nil dispatcher for configurations without one.
-func (s *Instance) RoutingDispatcher() routing.Dispatcher {
-	if s.Dispatcher == nil {
-		return nil
-	}
-	return s.Dispatcher
-}
 
 // Start starts the instance and its components. An instance can be started only once.
 //

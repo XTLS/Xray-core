@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
-	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/antireplay"
 	"github.com/xtls/xray-core/common/buf"
@@ -38,7 +37,7 @@ type MultiUserInbound struct {
 	policyManager *policy.Instance
 }
 
-func NewMultiServer(ctx context.Context, config *MultiUserServerConfig, _ *proxyman.AlwaysOnInboundHandler) (*MultiUserInbound, error) {
+func NewMultiServer(ctx context.Context, config *MultiUserServerConfig) (*MultiUserInbound, error) {
 	instance := runtime.MustFromContext(ctx)
 	networks := config.Network
 	if len(networks) == 0 {

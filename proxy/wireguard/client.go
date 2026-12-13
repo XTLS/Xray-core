@@ -41,9 +41,10 @@ type Handler struct {
 	mu    sync.Mutex
 }
 
-func NewClient(ctx context.Context, conf *DeviceConfig, parent *proxyman.Handler) (*Handler, error) {
+func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
+	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
-	streamSettings := parent.StreamSettings()
+	streamSettings := parent.StreamSettings
 	tag := parent.Tag()
 	if streamSettings == nil {
 		return nil, errors.New("missing WireGuard transport settings")
@@ -135,8 +136,8 @@ func NewClient(ctx context.Context, conf *DeviceConfig, parent *proxyman.Handler
 		},
 	}
 	dev := device.NewDevice(blockup, bind, logger)
-	bind.ctx = context.Background()
-	bind.resolveFunc = MakeResolveLocal(instance.DNSClient, streamSettings)
+	bind.ctx = ctx
+	bind.resolveFunc = MakeResolveLocal(instance.DNS, streamSettings)
 	bind.listenFunc = func(ctx context.Context) (net.PacketConn, error) {
 		dest, err := net.ParseDestination("udp:" + conf.Peers[0].Endpoint)
 		if err != nil {

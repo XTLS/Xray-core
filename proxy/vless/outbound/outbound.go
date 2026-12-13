@@ -57,13 +57,13 @@ type ConnExpire struct {
 }
 
 // New creates a new VLess outbound handler.
-func New(ctx context.Context, config *Config, parent *proxyman.Handler) (*Handler, error) {
+func New(ctx context.Context, config *Config) (*Handler, error) {
+	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
-	streamSettings := parent.StreamSettings()
-	var dialer internet.Dialer
-	if parent != nil {
-		dialer = parent
+	if parent == nil {
+		return nil, errors.New("VLESS requires an outbound handler")
 	}
+	streamSettings := parent.StreamSettings
 	if config.Vnext == nil {
 		return nil, errors.New(`no vnext found`)
 	}
@@ -73,16 +73,13 @@ func New(ctx context.Context, config *Config, parent *proxyman.Handler) (*Handle
 	}
 
 	a := server.User.Account.(*vless.MemoryAccount)
-	if dialer == nil && (a.Reverse != nil || config.Multiplex != nil) {
-		return nil, errors.New("VLESS Reverse or multiplex requires an outbound dialer")
-	}
 
 	handler := &Handler{
 		server:        server,
 		policyManager: instance.Policy,
 	}
 
-	handler.ctx, handler.stop = context.WithCancel(instance.Context())
+	handler.ctx, handler.stop = context.WithCancel(ctx)
 
 	if a.Encryption != "" && a.Encryption != "none" {
 		s := strings.Split(a.Encryption, ".")
@@ -116,9 +113,9 @@ func New(ctx context.Context, config *Config, parent *proxyman.Handler) (*Handle
 			})
 		}
 		handler.closeReverse = reverse.StartIntranet(rvsCtx,
-			instance.RoutingDispatcher().DispatchLink,
+			instance.Dispatcher.DispatchLink,
 			func(ctx context.Context) (context.Context, *buf.Link, error) {
-				return handler.process(ctx, nil, dialer, protocol.RequestCommandRvs)
+				return handler.process(ctx, nil, parent, protocol.RequestCommandRvs)
 			})
 	}
 
@@ -129,7 +126,7 @@ func New(ctx context.Context, config *Config, parent *proxyman.Handler) (*Handle
 		}
 		handler.multiplex = multiplex.NewClient(handler.ctx, config.Multiplex, network,
 			func(ctx context.Context) (context.Context, *buf.Link, error) {
-				return handler.process(ctx, nil, dialer, protocol.RequestCommandMux)
+				return handler.process(ctx, nil, parent, protocol.RequestCommandMux)
 			})
 	}
 

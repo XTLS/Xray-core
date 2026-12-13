@@ -21,10 +21,11 @@ import (
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
-func New(ctx context.Context, config *Config, parent *proxyman.AlwaysOnInboundHandler) (*DokodemoDoor, error) {
+func New(ctx context.Context, config *Config) (*DokodemoDoor, error) {
+	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
 	d := new(DokodemoDoor)
-	return d, d.Init(config, instance.Policy, parent.StreamSettings().SocketSettings.GetMark())
+	return d, d.Init(config, instance.Policy, parent.StreamSettings.SocketSettings.GetMark())
 }
 
 type DokodemoDoor struct {

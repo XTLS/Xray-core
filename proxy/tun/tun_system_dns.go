@@ -50,7 +50,7 @@ var verifyDNSRouting = func(ctx context.Context, inboundTag, source, address str
 	// to one; and a name server pointed at "localhost" is one even when
 	// independent upstreams are configured alongside it, because name servers
 	// are selected per domain.
-	switch dnsFeature := instance.DNSClient.(type) {
+	switch dnsFeature := instance.DNS.(type) {
 	case *localdns.Client:
 		return errors.New("DNS feature is the system resolver, takeover would loop")
 	case *appdns.DNS:
@@ -59,7 +59,7 @@ var verifyDNSRouting = func(ctx context.Context, inboundTag, source, address str
 		}
 	}
 
-	router := instance.Routing
+	router := instance.Router
 	if router == nil {
 		return errors.New("router feature unavailable")
 	}

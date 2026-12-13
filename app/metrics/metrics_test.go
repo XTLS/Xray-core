@@ -60,7 +60,7 @@ func TestMetricsListenOnlyWithoutTagDoesNotRegisterOutbound(t *testing.T) {
 		t.Fatalf("unexpected listen-only metrics status: %d", response.StatusCode)
 	}
 
-	outboundManager := server.OutboundManager()
+	outboundManager := server.Outbound
 	if handlers := outboundManager.ListHandlers(context.Background()); len(handlers) != 0 {
 		t.Fatalf("listen-only metrics registered outbound handlers: got %d, want 0", len(handlers))
 	}

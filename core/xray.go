@@ -46,19 +46,19 @@ func AddInboundHandler(server *Instance, config *InboundHandlerConfig) error {
 	if server.Dispatcher == nil {
 		return errors.New("inbound handler requires a dispatcher")
 	}
-	handler, err := inbound.NewHandler(server.Context(), config, server.Policy, server.Stats, server.Dispatcher, NewInboundProxy)
+	handler, err := inbound.NewHandler(server.Ctx, config, server.Policy, server.Stats, server.Dispatcher, NewInboundProxy)
 	if err != nil {
 		return err
 	}
-	return server.Inbound.AddHandler(server.Context(), handler)
+	return server.Inbound.AddHandler(server.Ctx, handler)
 }
 
 func AddOutboundHandler(server *Instance, config *OutboundHandlerConfig) error {
-	handler, err := outbound.NewHandler(server.Context(), config, server.Policy, server.Stats, NewOutboundProxy)
+	handler, err := outbound.NewHandler(server.Ctx, config, server.Policy, server.Stats, NewOutboundProxy)
 	if err != nil {
 		return err
 	}
-	return server.Outbound.AddHandler(server.Context(), handler)
+	return server.Outbound.AddHandler(server.Ctx, handler)
 }
 
 type appConfig struct {
@@ -150,7 +150,7 @@ func NewWithContext(ctx context.Context, config *Config) (*Instance, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := xruntime.New(ctx)
+	s := xruntime.NewInstance(ctx)
 	if err := initInstanceWithConfig(s, apps, config); err != nil {
 		if closeErr := s.Close(); closeErr != nil {
 			return nil, errors.Combine(err, closeErr)
@@ -161,7 +161,7 @@ func NewWithContext(ctx context.Context, config *Config) (*Instance, error) {
 }
 
 func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
-	ctx := s.Context()
+	ctx := s.Ctx
 	var err error
 	if apps.version != nil {
 		if _, err := version.New(ctx, apps.version); err != nil {
@@ -169,11 +169,11 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 		}
 	}
 	if apps.log != nil {
-		s.Log, err = log.New(ctx, apps.log)
+		s.Logger, err = log.New(ctx, apps.log)
 		if err != nil {
 			return err
 		}
-		s.AddComponents(s.Log)
+		s.AddComponents(s.Logger)
 	}
 	s.Policy = new(policy.Instance)
 	if apps.policy != nil {
@@ -216,33 +216,34 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 	if err != nil {
 		return err
 	}
+	var dispatch *dispatcher.DefaultDispatcher
 	if apps.dispatcher != nil {
-		s.Dispatcher = new(dispatcher.DefaultDispatcher)
+		dispatch = new(dispatcher.DefaultDispatcher)
+		s.Dispatcher = dispatch
 	}
-	dispatch := s.RoutingDispatcher()
 	if dispatch == nil && (apps.router != nil || apps.observer != nil || apps.burst != nil) {
 		return errors.New("routing and observatory configuration require a dispatcher")
 	}
 
 	if apps.dns != nil {
-		client, err := dns.New(ctx, apps.dns, dispatch, s.FakeDNS)
+		client, err := dns.New(ctx, apps.dns, s.Dispatcher, s.FakeDNS)
 		if err != nil {
 			return err
 		}
-		s.DNSClient = client
+		s.DNS = client
 		s.AddComponents(client)
 	} else {
-		s.DNSClient = localdns.New()
+		s.DNS = localdns.New()
 	}
 
 	var observers []common.Runnable
 	if apps.observer != nil {
-		component := observatory.New(ctx, apps.observer, s.Outbound, dispatch)
+		component := observatory.New(ctx, apps.observer, s.Outbound, s.Dispatcher)
 		s.Observatory = component
 		observers = append(observers, component)
 	}
 	if apps.burst != nil {
-		component := burst.New(ctx, apps.burst, s.Outbound, dispatch)
+		component := burst.New(ctx, apps.burst, s.Outbound, s.Dispatcher)
 		observers = append(observers, component)
 		// When both are configured, the first supplies observations to consumers.
 		if apps.preferBurst {
@@ -250,29 +251,33 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 		}
 	}
 
-	s.Routing = new(router.Router)
-	s.AddComponents(s.Routing)
+	s.Router = new(router.Router)
+	s.AddComponents(s.Router)
 	if apps.router != nil {
-		if err := s.Routing.Init(ctx, apps.router, s.DNSClient, s.Outbound, s.Observatory); err != nil {
+		if err := s.Router.Init(ctx, apps.router, s.DNS, s.Outbound, s.Observatory); err != nil {
 			return err
 		}
 	}
-	if s.Dispatcher != nil {
-		s.Dispatcher.Init(s.Outbound, s.Routing, s.Policy, s.Stats, s.FakeDNS)
-		s.AddComponents(s.Dispatcher)
+	if dispatch != nil {
+		dispatch.Init(s.Outbound, s.Router, s.Policy, s.Stats, s.FakeDNS)
+		s.AddComponents(dispatch)
 	}
 
 	s.AddComponents(s.Outbound)
 	if apps.commander != nil {
 		deps := commander.Dependencies{
-			Logger: s.Log, Observatory: s.Observatory, Router: s.Routing, Stats: s.Stats,
+			Logger: s.Logger, Observatory: s.Observatory, Router: s.Router, Stats: s.Stats,
 			Inbound: s.Inbound, Outbound: s.Outbound,
 			AddInbound:  func(c *InboundHandlerConfig) error { return AddInboundHandler(s, c) },
 			AddOutbound: func(c *OutboundHandlerConfig) error { return AddOutboundHandler(s, c) },
 		}
 		services := make([]commander.Service, 0, len(apps.commander.Service))
 		for _, message := range apps.commander.Service {
-			service, _, err := buildFromConfig(ctx, message, deps, CommandServices, "command service")
+			build, config, err := decodeConfig(message, CommandServices, "command service")
+			if err != nil {
+				return err
+			}
+			service, err := build(ctx, config, deps)
 			if err != nil {
 				return err
 			}
@@ -286,7 +291,7 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 	}
 	s.AddComponents(observers...)
 	if apps.geodata != nil {
-		g, err := geodata.New(ctx, apps.geodata, dispatch)
+		g, err := geodata.New(ctx, apps.geodata, s.Dispatcher)
 		if err != nil {
 			return err
 		}
@@ -294,7 +299,7 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 	}
 	s.AddComponents(s.Inbound)
 
-	internet.InitSystemDialer(s.DNSClient, s.Outbound)
+	internet.InitSystemDialer(s.DNS, s.Outbound)
 	for _, cfg := range config.Inbound {
 		if err := AddInboundHandler(s, cfg); err != nil {
 			return err

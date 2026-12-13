@@ -38,12 +38,9 @@ type Handler struct {
 }
 
 // New creates a new VMess outbound handler.
-func New(ctx context.Context, config *Config, parent *proxyman.Handler) (*Handler, error) {
+func New(ctx context.Context, config *Config) (*Handler, error) {
+	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
-	var dialer internet.Dialer
-	if parent != nil {
-		dialer = parent
-	}
 	if config.Receiver == nil {
 		return nil, errors.New(`no vnext found`)
 	}
@@ -52,21 +49,18 @@ func New(ctx context.Context, config *Config, parent *proxyman.Handler) (*Handle
 		return nil, errors.New("failed to get server spec").Base(err)
 	}
 
-	if err != nil {
-		return nil, err
-	}
 	handler := &Handler{
 		server:        server,
 		policyManager: instance.Policy,
 	}
 	if config.Multiplex != nil {
-		if dialer == nil {
+		if parent == nil {
 			return nil, errors.New("VMess multiplex requires an outbound dialer")
 		}
-		poolCtx, stop := context.WithCancel(instance.Context())
+		poolCtx, stop := context.WithCancel(ctx)
 		handler.stopMultiplex = stop
 		handler.multiplex = multiplex.NewClient(poolCtx, config.Multiplex, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
-			return handler.process(ctx, nil, dialer, protocol.RequestCommandMux)
+			return handler.process(ctx, nil, parent, protocol.RequestCommandMux)
 		})
 	}
 

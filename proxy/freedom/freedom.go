@@ -62,9 +62,10 @@ func reloadEnvSettings() error {
 	return nil
 }
 
-func New(ctx context.Context, config *Config, parent *proxyman.Handler) (*Handler, error) {
+func New(ctx context.Context, config *Config) (*Handler, error) {
+	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
-	streamSettings := parent.StreamSettings()
+	streamSettings := parent.StreamSettings
 	h := new(Handler)
 	if streamSettings != nil && streamSettings.SocketSettings != nil {
 		h.resolveStrategy = streamSettings.SocketSettings.DomainStrategy

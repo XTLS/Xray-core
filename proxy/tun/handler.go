@@ -255,14 +255,15 @@ func (t *Handler) Process(ctx context.Context, network net.Network, conn stat.Co
 	return nil
 }
 
-func New(ctx context.Context, config *Config, parent *proxyman.AlwaysOnInboundHandler) (*Handler, error) {
+func New(ctx context.Context, config *Config) (*Handler, error) {
+	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
 	t := &Handler{config: config}
-	t.tag = parent.Tag()
-	t.sniffingRequest = parent.SniffingRequest()
+	t.tag = parent.Tag
+	t.sniffingRequest = parent.SniffingRequest
 	t.ctx, t.cancel = context.WithCancel(ctx)
 	t.policyManager = instance.Policy
-	t.dispatcher = instance.RoutingDispatcher()
+	t.dispatcher = instance.Dispatcher
 	systemStats := instance.Policy.ForSystem().Stats
 
 	if len(t.tag) > 0 && systemStats.InboundUplink {

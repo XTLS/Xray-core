@@ -26,8 +26,8 @@ func TestXrayDefaultDNS(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = instance.Close() })
-	if _, ok := instance.DNS().(*localdns.Client); !ok {
-		t.Fatalf("default DNS client = %T", instance.DNS())
+	if _, ok := instance.DNS.(*localdns.Client); !ok {
+		t.Fatalf("default DNS client = %T", instance.DNS)
 	}
 }
 
@@ -41,8 +41,8 @@ func TestXrayEmptyDNSWithoutDispatcher(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = instance.Close() })
-	if _, ok := instance.DNS().(*appdns.DNS); !ok {
-		t.Fatalf("configured DNS client = %T", instance.DNS())
+	if _, ok := instance.DNS.(*appdns.DNS); !ok {
+		t.Fatalf("configured DNS client = %T", instance.DNS)
 	}
 }
 

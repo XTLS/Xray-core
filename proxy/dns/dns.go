@@ -10,7 +10,6 @@ import (
 
 	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/policy"
-	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -26,11 +25,11 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-func New(ctx context.Context, config *Config, _ *proxyman.Handler) (*Handler, error) {
+func New(ctx context.Context, config *Config) (*Handler, error) {
 	instance := runtime.MustFromContext(ctx)
 	h := new(Handler)
 	h.fdns = instance.FakeDNS
-	if err := h.Init(config, instance.DNSClient, instance.Policy); err != nil {
+	if err := h.Init(config, instance.DNS, instance.Policy); err != nil {
 		return nil, err
 	}
 	return h, nil

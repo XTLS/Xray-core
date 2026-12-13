@@ -78,7 +78,7 @@ func newRouteTestContext(t *testing.T, withDNSApp bool, nameServers []*appdns.Na
 	}
 	t.Cleanup(func() { _ = instance.Close() })
 
-	return instance.Context()
+	return instance.Ctx
 }
 
 func udpNameServer(ip []byte) []*appdns.NameServer {

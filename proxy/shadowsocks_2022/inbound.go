@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
-	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/antireplay"
 	"github.com/xtls/xray-core/common/buf"
@@ -28,7 +27,7 @@ type Inbound struct {
 	policyManager *policy.Instance
 }
 
-func NewServer(ctx context.Context, config *ServerConfig, _ *proxyman.AlwaysOnInboundHandler) (*Inbound, error) {
+func NewServer(ctx context.Context, config *ServerConfig) (*Inbound, error) {
 	instance := runtime.MustFromContext(ctx)
 	networks := config.Network
 	if len(networks) == 0 {
