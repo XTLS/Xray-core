@@ -19,7 +19,9 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// DNS is a DNS rely server.
+type dnsKey struct{}
+
+// DNS resolves queries using the configured name servers.
 type DNS struct {
 	sync.Mutex
 	disableFallback        bool
@@ -178,11 +180,10 @@ func New(ctx context.Context, config *Config, dispatcher routing.Dispatcher, fak
 		}
 	}
 
-	return &DNS{
+	s := &DNS{
 		hosts:                  hosts,
 		ipOption:               &ipOption,
 		clients:                clients,
-		ctx:                    ctx,
 		domainMatcher:          domainMatcher,
 		matcherInfos:           matcherInfos,
 		disableFallback:        config.DisableFallback,
@@ -190,7 +191,9 @@ func New(ctx context.Context, config *Config, dispatcher routing.Dispatcher, fak
 		enableParallelQuery:    config.EnableParallelQuery,
 		checkSystem:            checkSystem,
 		script:                 script,
-	}, nil
+	}
+	s.ctx = context.WithValue(ctx, dnsKey{}, s)
+	return s, nil
 }
 
 // Start implements common.Runnable.

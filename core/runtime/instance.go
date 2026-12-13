@@ -17,7 +17,6 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	xlog "github.com/xtls/xray-core/common/log"
-	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/version"
 )
 
@@ -43,15 +42,24 @@ type Instance struct {
 
 // NewInstance creates the instance root used for listeners and independent sessions.
 func NewInstance(ctx context.Context) *Instance {
-	s := new(Instance)
-	s.Ctx, s.cancel = context.WithCancel(session.ContextWithInstance(ctx, s))
+	s := &Instance{}
+	ctx = ContextWithInstance(ctx, s)
+	s.Ctx, s.cancel = context.WithCancel(ctx)
 	return s
 }
 
-func (s *Instance) Context() context.Context { return s.Ctx }
+type instanceKey struct{}
+
+// ContextWithInstance associates an instance with the caller's context.
+func ContextWithInstance(ctx context.Context, instance *Instance) context.Context {
+	if FromContext(ctx) == instance {
+		return ctx
+	}
+	return context.WithValue(ctx, instanceKey{}, instance)
+}
 
 func FromContext(ctx context.Context) *Instance {
-	instance, _ := session.InstanceFromContext(ctx).(*Instance)
+	instance, _ := ctx.Value(instanceKey{}).(*Instance)
 	return instance
 }
 
