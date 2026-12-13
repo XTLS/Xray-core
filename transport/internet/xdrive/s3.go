@@ -511,6 +511,10 @@ func (s *s3Storage) Delete(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	session, ok := strings.CutPrefix(name, streamsDir+"/")
+	if !ok || strings.Contains(session, "/") {
+		return s.deleteObject(ctx, key)
+	}
 	keys := []string{key}
 	if err := s.list(ctx, key+"/", "", func(page *s3ListPage) error {
 		for _, item := range page.Contents {
