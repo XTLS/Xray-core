@@ -63,39 +63,8 @@ func (c *Conn) HandshakeAddress() net.Address {
 }
 
 func Server(ctx context.Context, c net.Conn, config *reality.Config) (net.Conn, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	// Upstream uses ctx for dialing. Close both sockets to interrupt handshake I/O after dialing.
-	var stop func() bool
-	if ctx.Done() != nil {
-		originalDial := config.DialContext
-		config = config.Clone()
-		config.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-			target, err := originalDial(ctx, network, address)
-			if err == nil {
-				stop = context.AfterFunc(ctx, func() {
-					_ = c.Close()
-					_ = target.Close()
-				})
-			}
-			return target, err
-		}
-	}
-
 	realityConn, err := reality.Server(ctx, c, config)
-	if stop != nil {
-		stop()
-	}
-	if ctx.Err() != nil {
-		_ = c.Close()
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &Conn{Conn: realityConn}, nil
+	return &Conn{Conn: realityConn}, err
 }
 
 type UConn struct {

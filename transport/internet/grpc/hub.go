@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	goreality "github.com/xtls/reality"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
@@ -77,7 +78,7 @@ func Listen(ctx context.Context, address net.Address, port net.Port, settings *i
 		return nil, err
 	}
 	if config := reality.ConfigFromStreamSettings(settings); config != nil {
-		streamListener = reality.NewListener(ctx, streamListener, config.GetREALITYConfig())
+		streamListener = goreality.NewListener(streamListener, config.GetREALITYConfig())
 	}
 	listener := &Listener{
 		handler:  handler,
