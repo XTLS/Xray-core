@@ -24,6 +24,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/pipe"
+	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal/done"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/browser_dialer"
@@ -213,17 +214,19 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
 			QUICConfig:      quicConfig,
 			TLSClientConfig: gotlsConfig,
 			Dial: func(ctx context.Context, addr string, tlsCfg *gotls.Config, cfg *quic.Config) (*quic.Conn, error) {
+				// Shared H3/QUIC carrier outlives the first request's ctx; mark TimeoutOnly so dialerProxy stays open.
+				dialCtx := session.ContextWithTimeoutOnly(ctx, true)
 				var pktConn net.PacketConn
 				var udpAddr net.Addr
 				if streamSettings.FinalMask != nil {
-					conn, err := streamSettings.FinalMask.DialUDP(ctx, dest)
+					conn, err := streamSettings.FinalMask.DialUDP(dialCtx, dest)
 					if err != nil {
 						return nil, errors.New("failed to dial to dest").Base(err)
 					}
 					pktConn = conn.(*net.PacketConnWrapper).PacketConn
 					udpAddr = conn.RemoteAddr()
 				} else {
-					conn, err := internet.DialSystem(ctx, dest, streamSettings.SocketSettings)
+					conn, err := internet.DialSystem(dialCtx, dest, streamSettings.SocketSettings)
 					if err != nil {
 						return nil, errors.New("failed to dial to dest").Base(err)
 					}
@@ -277,7 +280,8 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
 		}
 		transport = &http2.Transport{
 			DialTLSContext: func(ctxInner context.Context, network string, addr string, cfg *gotls.Config) (net.Conn, error) {
-				return dialContext(ctxInner)
+				// Shared H2 carrier outlives the first request's ctx; mark TimeoutOnly so dialerProxy stays open.
+				return dialContext(session.ContextWithTimeoutOnly(ctxInner, true))
 			},
 			IdleConnTimeout: net.ConnIdleTimeout,
 			ReadIdleTimeout: keepAlivePeriod,

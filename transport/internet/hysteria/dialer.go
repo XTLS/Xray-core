@@ -17,6 +17,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
+	"github.com/xtls/xray-core/common/session"
 	xruntime "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask"
@@ -117,17 +118,19 @@ func (c *client) dial(ctx context.Context) error {
 	// 	quicConfig.KeepAlivePeriod = 10 * time.Second
 	// }
 
+	// Shared QUIC transport outlives the first caller's ctx; mark TimeoutOnly so dialerProxy stays open.
+	dialCtx := session.ContextWithTimeoutOnly(ctx, true)
 	var pktConn net.PacketConn
 	var udpAddr net.Addr
 	if c.finalMask != nil {
-		conn, err := c.finalMask.DialUDP(ctx, c.dest)
+		conn, err := c.finalMask.DialUDP(dialCtx, c.dest)
 		if err != nil {
 			return errors.New("failed to dial to dest").Base(err)
 		}
 		pktConn = conn.(*net.PacketConnWrapper).PacketConn
 		udpAddr = conn.RemoteAddr()
 	} else {
-		conn, err := internet.DialSystem(ctx, c.dest, c.socketConfig)
+		conn, err := internet.DialSystem(dialCtx, c.dest, c.socketConfig)
 		if err != nil {
 			return errors.New("failed to dial to dest").Base(err)
 		}
