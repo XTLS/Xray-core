@@ -73,15 +73,18 @@ func getHTTPClient(ctx context.Context, dest net.Destination, streamSettings *in
 		xmuxManager = NewXmuxManager(xmuxConfig, func() XmuxConn {
 			return createHTTPClient(dest, streamSettings)
 		})
-		globalDialerMap[key] = xmuxManager
-		if handler := outbound.FromContext(ctx); handler != nil {
+		if handler := outbound.FromContext(ctx); handler == nil {
+			globalDialerMap[key] = xmuxManager
+		} else if handler.Ctx.Err() == nil {
+			globalDialerMap[key] = xmuxManager
 			context.AfterFunc(handler.Ctx, func() {
 				globalDialerAccess.Lock()
 				if globalDialerMap[key] == xmuxManager {
 					delete(globalDialerMap, key)
 				}
-				xmuxManager.Close()
+				clients := xmuxManager.detachClients()
 				globalDialerAccess.Unlock()
+				closeXmuxClients(clients)
 			})
 		}
 	}

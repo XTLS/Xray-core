@@ -59,12 +59,17 @@ func NewXmuxManager(xmuxConfig XmuxConfig, newConnFunc func() XmuxConn) *XmuxMan
 	}
 }
 
-func (m *XmuxManager) Close() {
-	for _, xmuxClient := range m.xmuxClients {
+func (m *XmuxManager) detachClients() []*XmuxClient {
+	clients := m.xmuxClients
+	m.xmuxClients = nil
+	return clients
+}
+
+func closeXmuxClients(clients []*XmuxClient) {
+	for _, xmuxClient := range clients {
 		xmuxClient.NotUsed.Store(true)
 		common.Close(xmuxClient.XmuxConn)
 	}
-	m.xmuxClients = nil
 }
 
 func (m *XmuxManager) newXmuxClient() *XmuxClient {

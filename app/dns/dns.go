@@ -11,6 +11,7 @@ import (
 
 	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
@@ -210,6 +211,9 @@ func (s *DNS) Start() error {
 // Close implements common.Closable.
 func (s *DNS) Close() error {
 	s.cancel()
+	for _, client := range s.clients {
+		_ = common.Close(client.server)
+	}
 	if s.script != nil {
 		s.script.close()
 	}

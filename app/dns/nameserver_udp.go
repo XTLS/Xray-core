@@ -63,6 +63,12 @@ func NewClassicNameServer(address net.Destination, dispatcher routing.Dispatcher
 	return s
 }
 
+// Close implements common.Closable.
+func (s *ClassicNameServer) Close() error {
+	s.udpServer.RemoveRay()
+	return errors.Combine(s.requestsCleanup.Close(), s.cacheController.Close())
+}
+
 // NewUDPNameServer creates a UDP DNS client from a URL.
 func NewUDPNameServer(url *url.URL, dispatcher routing.Dispatcher, local bool, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (*ClassicNameServer, error) {
 	if url.Hostname() == "" {
