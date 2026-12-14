@@ -1,20 +1,20 @@
 package dns
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
+	"io"
 	"net/url"
 	"sync/atomic"
 	"time"
 
 	dns_feature "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/net/cnc"
-	"github.com/xtls/xray-core/common/protocol/dns"
+	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/transport/internet"
 )
@@ -24,7 +24,7 @@ type TCPNameServer struct {
 	cacheController *CacheController
 	destination     *net.Destination
 	reqID           uint32
-	dial            func(context.Context) (net.Conn, error)
+	dispatcher      routing.Dispatcher
 	clientIP        net.IP
 }
 
@@ -40,43 +40,18 @@ func NewTCPNameServer(
 	disableCache bool, serveStale bool, serveExpiredTTL uint32,
 	clientIP net.IP,
 ) (*TCPNameServer, error) {
-	s, err := baseTCPNameServer(url, "TCP", disableCache, serveStale, serveExpiredTTL, clientIP)
-	if err != nil {
-		return nil, err
+	if dispatcher == nil {
+		return nil, errors.New("routed TCP DNS requires a dispatcher")
 	}
-
-	s.dial = func(ctx context.Context) (net.Conn, error) {
-		link, err := dispatcher.Dispatch(toDnsContext(ctx, s.destination.String()), *s.destination)
-		if err != nil {
-			return nil, err
-		}
-
-		return cnc.NewConnection(
-			cnc.ConnectionInputMulti(link.Writer),
-			cnc.ConnectionOutputMulti(link.Reader),
-		), nil
-	}
-
-	errors.LogInfo(context.Background(), "DNS: created TCP client initialized for ", url.String())
-	return s, nil
+	return baseTCPNameServer(url, "TCP", dispatcher, disableCache, serveStale, serveExpiredTTL, clientIP)
 }
 
 // NewTCPLocalNameServer creates DNS over TCP client object for local resolving
 func NewTCPLocalNameServer(url *url.URL, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (*TCPNameServer, error) {
-	s, err := baseTCPNameServer(url, "TCPL", disableCache, serveStale, serveExpiredTTL, clientIP)
-	if err != nil {
-		return nil, err
-	}
-
-	s.dial = func(ctx context.Context) (net.Conn, error) {
-		return internet.DialSystem(ctx, *s.destination, nil)
-	}
-
-	errors.LogInfo(context.Background(), "DNS: created Local TCP client initialized for ", url.String())
-	return s, nil
+	return baseTCPNameServer(url, "TCPL", nil, disableCache, serveStale, serveExpiredTTL, clientIP)
 }
 
-func baseTCPNameServer(url *url.URL, prefix string, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (*TCPNameServer, error) {
+func baseTCPNameServer(url *url.URL, prefix string, dispatcher routing.Dispatcher, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (*TCPNameServer, error) {
 	port := net.Port(53)
 	if url.Port() != "" {
 		var err error
@@ -86,13 +61,13 @@ func baseTCPNameServer(url *url.URL, prefix string, disableCache bool, serveStal
 	}
 	dest := net.TCPDestination(net.ParseAddress(url.Hostname()), port)
 
-	s := &TCPNameServer{
+	errors.LogInfo(context.Background(), "DNS: created ", prefix, " client initialized for ", url.String())
+	return &TCPNameServer{
 		cacheController: NewCacheController(prefix+"//"+dest.NetAddr(), disableCache, serveStale, serveExpiredTTL),
 		destination:     &dest,
+		dispatcher:      dispatcher,
 		clientIP:        clientIP,
-	}
-
-	return s, nil
+	}, nil
 }
 
 // Name implements Server.
@@ -132,118 +107,100 @@ func (s *TCPNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- er
 		return
 	}
 
-	var deadline time.Time
-	if d, ok := ctx.Deadline(); ok {
-		deadline = d
-	} else {
-		deadline = time.Now().Add(time.Second * 5)
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(5 * time.Second)
 	}
-
 	for _, req := range reqs {
-		go func(r *dnsRequest) {
-			dnsCtx := ctx
-
-			if inbound := session.InboundFromContext(ctx); inbound != nil {
-				dnsCtx = session.ContextWithInbound(dnsCtx, inbound)
-			}
-
-			dnsCtx = session.ContextWithContent(dnsCtx, &session.Content{
+		go func() {
+			queryCtx := session.ContextWithContent(ctx, &session.Content{
 				Protocol:       "dns",
 				SkipDNSResolve: true,
 			})
 
-			var cancel context.CancelFunc
-			dnsCtx, cancel = context.WithDeadline(dnsCtx, deadline)
-			defer cancel()
-
-			b, err := dns.PackMessage(r.msg)
-			if err != nil {
-				errors.LogErrorInner(ctx, err, "failed to pack dns query")
-				if noResponseErrCh != nil {
-					noResponseErrCh <- err
-				}
+			rec, err := s.exchange(queryCtx, deadline, req)
+			if err == nil {
+				s.cacheController.updateRecord(req, rec)
 				return
 			}
-
-			conn, err := s.dial(dnsCtx)
-			if err != nil {
-				errors.LogErrorInner(ctx, err, "failed to dial namesever")
-				if noResponseErrCh != nil {
-					noResponseErrCh <- err
-				}
-				return
+			errors.LogErrorInner(ctx, err, "DNS over TCP exchange failed")
+			if noResponseErrCh != nil {
+				noResponseErrCh <- err
 			}
-			defer conn.Close()
-			dnsReqBuf := buf.New()
-			err = binary.Write(dnsReqBuf, binary.BigEndian, uint16(b.Len()))
-			if err != nil {
-				errors.LogErrorInner(ctx, err, "binary write failed")
-				if noResponseErrCh != nil {
-					noResponseErrCh <- err
-				}
-				return
-			}
-			_, err = dnsReqBuf.Write(b.Bytes())
-			if err != nil {
-				errors.LogErrorInner(ctx, err, "buffer write failed")
-				if noResponseErrCh != nil {
-					noResponseErrCh <- err
-				}
-				return
-			}
-			b.Release()
-
-			_, err = conn.Write(dnsReqBuf.Bytes())
-			if err != nil {
-				errors.LogErrorInner(ctx, err, "failed to send query")
-				if noResponseErrCh != nil {
-					noResponseErrCh <- err
-				}
-				return
-			}
-			dnsReqBuf.Release()
-
-			respBuf := buf.New()
-			defer respBuf.Release()
-			n, err := respBuf.ReadFullFrom(conn, 2)
-			if err != nil && n == 0 {
-				errors.LogErrorInner(ctx, err, "failed to read response length")
-				if noResponseErrCh != nil {
-					noResponseErrCh <- err
-				}
-				return
-			}
-			var length uint16
-			err = binary.Read(bytes.NewReader(respBuf.Bytes()), binary.BigEndian, &length)
-			if err != nil {
-				errors.LogErrorInner(ctx, err, "failed to parse response length")
-				if noResponseErrCh != nil {
-					noResponseErrCh <- err
-				}
-				return
-			}
-			respBuf.Clear()
-			n, err = respBuf.ReadFullFrom(conn, int32(length))
-			if err != nil && n == 0 {
-				errors.LogErrorInner(ctx, err, "failed to read response length")
-				if noResponseErrCh != nil {
-					noResponseErrCh <- err
-				}
-				return
-			}
-
-			rec, err := parseResponse(respBuf.Bytes())
-			if err != nil {
-				errors.LogErrorInner(ctx, err, "failed to parse DNS over TCP response")
-				if noResponseErrCh != nil {
-					noResponseErrCh <- err
-				}
-				return
-			}
-
-			s.cacheController.updateRecord(r, rec)
-		}(req)
+		}()
 	}
+}
+
+func (s *TCPNameServer) exchange(parent context.Context, deadline time.Time, req *dnsRequest) (*IPRecord, error) {
+	// Keep the length and question in the same write for first-packet policies.
+	frame := buf.New()
+	wire, err := req.msg.AppendPack(frame.Extend(buf.Size)[:2])
+	if err != nil {
+		frame.Release()
+		return nil, err
+	}
+	if len(wire) > buf.Size {
+		frame.Release()
+		return nil, errors.New("DNS over TCP query too large")
+	}
+	binary.BigEndian.PutUint16(wire, uint16(len(wire)-2))
+	frame.Resize(0, int32(len(wire)))
+
+	ctx := parent
+	if s.dispatcher != nil {
+		ctx = toDnsContext(parent, s.destination.String())
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+
+	var response io.Reader
+	if s.dispatcher == nil {
+		defer frame.Release()
+		conn, err := internet.DialSystem(ctx, *s.destination, nil)
+		if err != nil {
+			return nil, err
+		}
+		stop := context.AfterFunc(ctx, func() { conn.Close() })
+		defer func() {
+			if stop() {
+				conn.Close()
+			}
+		}()
+		if _, err := conn.Write(frame.Bytes()); err != nil {
+			return nil, err
+		}
+		frame.Clear()
+		response = conn
+	} else {
+		stop := context.AfterFunc(parent, cancel)
+		defer stop()
+		link, route := routing.NewLinkPair(ctx, s.dispatcher)
+		// Hand off the complete question and keep the upload open until the reply.
+		if err := link.Writer.WriteMultiBuffer(buf.MultiBuffer{frame}); err != nil {
+			return nil, err
+		}
+		defer common.Close(link.Writer)
+		reader := &buf.BufferedReader{Reader: link.Reader}
+		interrupt := context.AfterFunc(ctx, reader.Interrupt)
+		defer func() {
+			if interrupt() {
+				reader.Interrupt()
+			}
+			buf.ReleaseMulti(reader.Buffer)
+		}()
+		go routing.RunLink(ctx, s.dispatcher, *s.destination, route)
+		response = reader
+		frame = buf.New()
+		defer frame.Release()
+	}
+	size, err := serial.ReadUint16(response)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := frame.ReadFullFrom(response, int32(size)); err != nil {
+		return nil, err
+	}
+	return parseResponse(frame.Bytes())
 }
 
 // QueryIP implements Server.

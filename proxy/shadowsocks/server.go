@@ -6,7 +6,6 @@ import (
 
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/routing"
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
@@ -16,8 +15,8 @@ import (
 	udp_proto "github.com/xtls/xray-core/common/protocol/udp"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
-	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core/runtime"
+	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/udp"
 )
@@ -228,9 +227,7 @@ func (s *Server) handleConnection(ctx context.Context, conn stat.Connection, dis
 	}
 	inbound.User = request.User
 
-	var userCancel context.CancelFunc
-	ctx, userCancel = c.ContextWithParents(ctx, request.User.Account.(*MemoryAccount).Ctx)
-	defer userCancel()
+	ctx, cancel := c.ContextWithParents(ctx, request.User.Account.(*MemoryAccount).Ctx)
 
 	dest := request.Destination()
 	ctx = log.ContextWithAccessMessage(ctx, &log.AccessMessage{
@@ -243,35 +240,29 @@ func (s *Server) handleConnection(ctx context.Context, conn stat.Connection, dis
 	errors.LogInfo(ctx, "tunnelling request to ", dest)
 
 	sessionPolicy = s.policyManager.ForLevel(request.User.Level)
-	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
+	defer timer.SetTimeout(0)
 
 	ctx = policy.ContextWithBufferPolicy(ctx, sessionPolicy.Buffer)
-	link, err := dispatcher.Dispatch(ctx, dest)
-	if err != nil {
-		return err
-	}
+	link, route := routing.NewLinkPair(ctx, dispatcher)
+	go routing.RunLink(ctx, dispatcher, dest, route)
 
 	responseDone := func() error {
 		defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
 
+		// An empty response ends the session without sending a salt.
+		first, err := link.Reader.ReadMultiBuffer()
+		if err != nil {
+			return err
+		}
 		bufferedWriter := buf.NewBufferedWriter(buf.NewWriter(conn))
 		responseWriter, err := WriteTCPResponse(request, bufferedWriter)
 		if err != nil {
+			buf.ReleaseMulti(first)
 			return errors.New("failed to write response").Base(err)
 		}
-
-		{
-			payload, err := link.Reader.ReadMultiBuffer()
-			if err != nil {
-				return err
-			}
-			if err := responseWriter.WriteMultiBuffer(payload); err != nil {
-				return err
-			}
-		}
-
-		if err := bufferedWriter.SetBuffered(false); err != nil {
+		bufferedWriter.SetFlushNext()
+		if err := responseWriter.WriteMultiBuffer(first); err != nil {
 			return err
 		}
 
@@ -282,22 +273,5 @@ func (s *Server) handleConnection(ctx context.Context, conn stat.Connection, dis
 		return nil
 	}
 
-	requestDone := func() error {
-		defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
-
-		if err := buf.Copy(bodyReader, link.Writer, buf.UpdateActivity(timer)); err != nil {
-			return errors.New("failed to transport all TCP request").Base(err)
-		}
-
-		return nil
-	}
-
-	requestDoneAndCloseWriter := task.OnSuccess(requestDone, task.Close(link.Writer))
-	if err := task.Run(ctx, requestDoneAndCloseWriter, responseDone); err != nil {
-		common.Interrupt(link.Reader)
-		common.Interrupt(link.Writer)
-		return errors.New("connection ends").Base(err)
-	}
-
-	return nil
+	return proxy.RelayTCP(ctx, link, bodyReader, timer, sessionPolicy.Timeouts.DownlinkOnly, responseDone)
 }

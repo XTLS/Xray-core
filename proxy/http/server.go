@@ -243,24 +243,25 @@ func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, wri
 
 	ctx = session.ContextWithContent(ctx, content)
 
-	link, err := dispatcher.Dispatch(ctx, dest)
-	if err != nil {
-		return err
-	}
-
-	// Plain HTTP request is not a stream. The request always finishes before response. Hense request has to be closed later.
+	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{}})
+	link, route := routing.NewLinkPair(ctx, dispatcher)
+	defer common.Interrupt(link.Reader)
 	defer common.Close(link.Writer)
+	go routing.RunLink(ctx, dispatcher, dest, route)
+
 	var result error = errWaitAnother
+	request.Header.Set("Connection", "close")
 
 	requestDone := func() error {
-		request.Header.Set("Connection", "close")
-
 		requestWriter := buf.NewBufferedWriter(link.Writer)
-		common.Must(requestWriter.SetBuffered(false))
+		// A streaming request must send its headers before the client sends the body.
+		if request.ContentLength != 0 {
+			common.Must(requestWriter.SetBuffered(false))
+		}
 		if err := request.Write(requestWriter); err != nil {
 			return errors.New("failed to write whole request").Base(err)
 		}
-		return nil
+		return requestWriter.Flush()
 	}
 
 	responseDone := func() error {
@@ -301,7 +302,6 @@ func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, wri
 	}
 
 	if err := task.Run(ctx, requestDone, responseDone); err != nil {
-		common.Interrupt(link.Reader)
 		common.Interrupt(link.Writer)
 		return errors.New("connection ends").Base(err)
 	}

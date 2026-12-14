@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	mrand "math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -19,7 +20,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/signal"
-	"github.com/xtls/xray-core/common/task"
+	"github.com/xtls/xray-core/proxy"
 )
 
 var addrParser = protocol.NewAddressParser(
@@ -626,31 +627,30 @@ func InitServerStream(conn net.Conn, method *CipherMethod, psk, saltSlice []byte
 	return reader, reqHeader, nil
 }
 
+// The decrypted header has its own storage. Hand off disjoint views of it
+// with the same chunk boundaries as the rest of the stream.
+func (h *ClientRequestHeader) earlyBuffers() buf.MultiBuffer {
+	var first buf.MultiBuffer
+	for part := range slices.Chunk(h.EarlyData, buf.Size) {
+		first = append(first, buf.FromBytes(part))
+	}
+	return first
+}
+
 func TransportTCP(ctx context.Context, sessionPolicy policy.Session, reader buf.Reader, writer buf.Writer, link *buf.Link) error {
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 	defer timer.SetTimeout(0)
-	ctx = policy.ContextWithBufferPolicy(ctx, sessionPolicy.Buffer)
-
-	requestDone := func() error {
-		defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
-		return buf.Copy(reader, link.Writer, buf.UpdateActivity(timer))
-	}
 
 	responseDone := func() error {
 		defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
-		if c, ok := writer.(io.Closer); ok {
-			defer c.Close()
+		err := buf.Copy(link.Reader, writer, buf.UpdateActivity(timer))
+		// Close writes the authenticated header when there was no response payload.
+		if closeErr := common.Close(writer); err == nil {
+			return closeErr
 		}
-		return buf.Copy(link.Reader, writer, buf.UpdateActivity(timer))
+		return err
 	}
 
-	requestDoneAndCloseWriter := task.OnSuccess(requestDone, task.Close(link.Writer))
-	if err := task.Run(ctx, requestDoneAndCloseWriter, responseDone); err != nil {
-		common.Interrupt(link.Reader)
-		common.Interrupt(link.Writer)
-		return errors.New("connection ends").Base(err)
-	}
-
-	return nil
+	return proxy.RelayTCP(ctx, link, reader, timer, sessionPolicy.Timeouts.DownlinkOnly, responseDone)
 }

@@ -87,10 +87,6 @@ func (d *testDispatcher) Close() error {
 	return nil
 }
 
-func (d *testDispatcher) Dispatch(context.Context, xnet.Destination) (*buf.Link, error) {
-	return nil, nil
-}
-
 func (d *testDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *buf.Link) error {
 	mb, err := link.Reader.ReadMultiBuffer()
 	if err != nil {

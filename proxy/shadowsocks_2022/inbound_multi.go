@@ -256,19 +256,21 @@ func (i *MultiUserInbound) processTCP(ctx context.Context, conn net.Conn, dispat
 
 	errors.LogInfo(ctx, "tunneling request to ", dest, " for user ", user.Email)
 
-	link, err := dispatcher.Dispatch(ctx, dest)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-
+	link, route := routing.NewLinkPair(ctx, dispatcher)
 	if len(reqHeader.EarlyData) > 0 {
-		mb := buf.MergeBytes(nil, reqHeader.EarlyData)
-		if err := link.Writer.WriteMultiBuffer(mb); err != nil {
+		if err := link.Writer.WriteMultiBuffer(reqHeader.earlyBuffers()); err != nil {
 			return err
 		}
 	}
+	go routing.RunLink(ctx, dispatcher, dest, route)
 
-	return TransportTCP(ctx, i.policyManager.ForLevel(user.Level), reader, writer, link)
+	if user.Level != 0 {
+		sessionPolicy = i.policyManager.ForLevel(user.Level)
+	}
+	return TransportTCP(ctx, sessionPolicy, reader, writer, link)
 }
 
 func (i *MultiUserInbound) processUDP(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {

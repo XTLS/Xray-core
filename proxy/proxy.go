@@ -18,12 +18,14 @@ import (
 	"github.com/pires/go-proxyproto"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
+	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/proxy/vless/encryption"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask"
@@ -63,6 +65,25 @@ type Inbound interface {
 
 	// Process processes a connection of given network. If necessary, the Inbound can dispatch the connection to an Outbound.
 	Process(context.Context, net.Network, stat.Connection, routing.Dispatcher) error
+}
+
+// RelayTCP copies a decoded request while the inbound handles its protocol-specific
+// response. An outbound can stop reading and still have a response to deliver.
+func RelayTCP(ctx context.Context, link *buf.Link, reader buf.Reader, timer *signal.ActivityTimer, downlinkOnly time.Duration, response func() error) error {
+	request := func() error {
+		err := buf.Copy(reader, link.Writer, buf.UpdateActivity(timer))
+		timer.SetTimeout(downlinkOnly)
+		if err != nil && !(buf.IsWriteError(err) && errors.Cause(err) == io.ErrClosedPipe) {
+			return errors.New("failed to transfer request").Base(err)
+		}
+		return common.Close(link.Writer)
+	}
+	if err := task.Run(ctx, request, response); err != nil {
+		common.Interrupt(link.Reader)
+		common.Interrupt(link.Writer)
+		return errors.New("connection ends").Base(err)
+	}
+	return nil
 }
 
 // An Outbound process outbound connections.

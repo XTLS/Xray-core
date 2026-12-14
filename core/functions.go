@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"context"
 
+	"github.com/xtls/xray-core/app/routing"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/net/cnc"
 	xruntime "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/udp"
 )
@@ -44,17 +45,7 @@ func Dial(ctx context.Context, v *Instance, dest net.Destination) (net.Conn, err
 		return nil, errors.New("routing.Dispatcher is not registered in Xray core")
 	}
 
-	r, err := dispatcher.Dispatch(ctx, dest)
-	if err != nil {
-		return nil, err
-	}
-	var readerOpt cnc.ConnectionOption
-	if dest.Network == net.Network_TCP {
-		readerOpt = cnc.ConnectionOutputMulti(r.Reader)
-	} else {
-		readerOpt = cnc.ConnectionOutputMultiUDP(r.Reader)
-	}
-	return cnc.NewConnection(cnc.ConnectionInputMulti(r.Writer), readerOpt), nil
+	return routing.Dial(ctx, dispatcher, dest, v.Ctx), nil
 }
 
 // DialUDP provides a way to exchange UDP packets through Xray instance to remote servers.
@@ -70,5 +61,7 @@ func DialUDP(ctx context.Context, v *Instance) (net.PacketConn, error) {
 	if dispatcher == nil {
 		return nil, errors.New("routing.Dispatcher is not registered in Xray core")
 	}
-	return udp.DialDispatcher(ctx, dispatcher)
+	// Before the first WriteTo there is no outbound to propagate shutdown.
+	ctx, cancel := xctx.ContextWithParents(ctx, v.Ctx)
+	return udp.NewPacketConn(ctx, cancel, dispatcher), nil
 }

@@ -99,11 +99,7 @@ func (s *ServerUDPSession) EnsureLink(
 		Email:  email,
 	})
 
-	link, err := dispatcher.Dispatch(sessCtx, dest)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
+	link, route := routing.NewLinkPair(sessCtx, dispatcher)
 
 	sessionPolicy := policyManager.ForLevel(level)
 	// The timer runs this cleanup once, including when cancellation wakes a blocked link.
@@ -118,6 +114,7 @@ func (s *ServerUDPSession) EnsureLink(
 	s.link.Store(link)
 	context.AfterFunc(sessCtx, s.Close)
 
+	go routing.RunLink(sessCtx, dispatcher, dest, route)
 	go handleUDPResponse(s, link, dest, responseEncoder)
 	return link, nil
 }
