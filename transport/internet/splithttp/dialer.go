@@ -17,6 +17,7 @@ import (
 
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
+	"github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -73,6 +74,16 @@ func getHTTPClient(ctx context.Context, dest net.Destination, streamSettings *in
 			return createHTTPClient(dest, streamSettings)
 		})
 		globalDialerMap[key] = xmuxManager
+		if handler := outbound.FromContext(ctx); handler != nil {
+			context.AfterFunc(handler.Ctx, func() {
+				globalDialerAccess.Lock()
+				if globalDialerMap[key] == xmuxManager {
+					delete(globalDialerMap, key)
+				}
+				xmuxManager.Close()
+				globalDialerAccess.Unlock()
+			})
+		}
 	}
 
 	xmuxClient := xmuxManager.GetXmuxClient(ctx)

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xtls/xray-core/app/proxyman/outbound"
 	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -70,6 +71,11 @@ func dialgRPC(ctx context.Context, dest net.Destination, streamSettings *interne
 }
 
 func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (*grpc.ClientConn, error) {
+	ownerCtx := outbound.FromContext(ctx).Ctx
+	if err := ownerCtx.Err(); err != nil {
+		return nil, err
+	}
+
 	globalDialerAccess.Lock()
 	defer globalDialerAccess.Unlock()
 
@@ -80,7 +86,8 @@ func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *in
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 	grpcSettings := streamSettings.ProtocolSettings.(*Config)
 
-	if client, found := globalDialerMap[dialerConf{dest, streamSettings}]; found && client.GetState() != connectivity.Shutdown {
+	key := dialerConf{dest, streamSettings}
+	if client, found := globalDialerMap[key]; found && client.GetState() != connectivity.Shutdown {
 		return client, nil
 	}
 
@@ -176,24 +183,33 @@ func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *in
 		"passthrough:///"+net.JoinHostPort(grpcDestHost, dest.Port.String()),
 		dialOptions...,
 	)
-	if err == nil {
-		userAgent := grpcSettings.UserAgent
-		// It's NOT recommended to set the UA of gRPC connections to that of real browsers, as they are fundamentally incapable of initiating real gRPC connections.
-		switch userAgent {
-		case "chrome", "":
-			userAgent = utils.ChromeUA
-		case "firefox":
-			userAgent = utils.FirefoxUA
-		case "edge":
-			userAgent = utils.MSEdgeUA
-		case "golang":
-			userAgent = ""
-		}
-		setUserAgent(conn, userAgent)
-		conn.Connect()
+	if err != nil {
+		return nil, err
 	}
-	globalDialerMap[dialerConf{dest, streamSettings}] = conn
-	return conn, err
+	userAgent := grpcSettings.UserAgent
+	// It's NOT recommended to set the UA of gRPC connections to that of real browsers, as they are fundamentally incapable of initiating real gRPC connections.
+	switch userAgent {
+	case "chrome", "":
+		userAgent = utils.ChromeUA
+	case "firefox":
+		userAgent = utils.FirefoxUA
+	case "edge":
+		userAgent = utils.MSEdgeUA
+	case "golang":
+		userAgent = ""
+	}
+	setUserAgent(conn, userAgent)
+	conn.Connect()
+	globalDialerMap[key] = conn
+	context.AfterFunc(ownerCtx, func() {
+		globalDialerAccess.Lock()
+		if globalDialerMap[key] == conn {
+			delete(globalDialerMap, key)
+		}
+		globalDialerAccess.Unlock()
+		_ = conn.Close()
+	})
+	return conn, nil
 }
 
 // setUserAgent overrides the user-agent on a ClientConn to remove the
