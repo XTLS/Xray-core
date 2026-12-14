@@ -89,6 +89,8 @@ type serverConn struct {
 	packet          *tickStream
 	deadlines       *connectionDeadlines
 
+	ctx       context.Context
+	cancel    context.CancelFunc
 	done      chan struct{}
 	closeOnce sync.Once
 }
@@ -730,7 +732,7 @@ func statusResponse(version protocolVersion) string {
 }
 
 func (c *serverConn) verifyYggdrasilLogin(username string, uuid UUID, serverID string) (loginProfile, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), yggdrasilVerifyTimeout)
+	ctx, cancel := context.WithTimeout(c.ctx, yggdrasilVerifyTimeout)
 	defer cancel()
 
 	poll := yggdrasilVerifyFirstPoll
@@ -819,7 +821,10 @@ func (c *serverConn) Close() error {
 	c.closed = true
 	packet := c.packet
 	c.lifecycleMu.Unlock()
-	c.closeOnce.Do(func() { close(c.done) })
+	c.closeOnce.Do(func() {
+		c.cancel()
+		close(c.done)
+	})
 	if packet != nil {
 		// Write returns once data is queued for the next tick, so a graceful
 		// close has to flush the last tick instead of dropping it.
@@ -855,7 +860,7 @@ func (c *serverConn) SetWriteDeadline(t time.Time) error {
 	return c.deadlines.setWriteDeadline(t)
 }
 
-func wrapConnServer(c net.Conn, protocol protocolVersion, profiles []loginProfile, password string, rsaPrivateKeyDER []byte, rsaPublicKey []byte, paddingSchedule []paddingTurn, yggdrasil *yggdrasilVerifier, yggdrasilAllow map[UUID]string, dataChannel, paddingChannel string) (*serverConn, error) {
+func wrapConnServer(ctx context.Context, c net.Conn, protocol protocolVersion, profiles []loginProfile, password string, rsaPrivateKeyDER []byte, rsaPublicKey []byte, paddingSchedule []paddingTurn, yggdrasil *yggdrasilVerifier, yggdrasilAllow map[UUID]string, dataChannel, paddingChannel string) (*serverConn, error) {
 	if len(profiles) == 0 && yggdrasil == nil {
 		return nil, fmt.Errorf("empty profiles")
 	}
@@ -870,6 +875,7 @@ func wrapConnServer(c net.Conn, protocol protocolVersion, profiles []loginProfil
 		return nil, fmt.Errorf("parse rsa private key: %w", err)
 	}
 
+	connCtx, cancel := context.WithCancel(ctx)
 	s := &serverConn{
 		reader:          bufio.NewReader(c),
 		writer:          c,
@@ -886,6 +892,8 @@ func wrapConnServer(c net.Conn, protocol protocolVersion, profiles []loginProfil
 		yggdrasilAllow:  yggdrasilAllow,
 		paddingSchedule: paddingSchedule,
 		deadlines:       newConnectionDeadlines(c),
+		ctx:             connCtx,
+		cancel:          cancel,
 		done:            make(chan struct{}),
 	}
 
