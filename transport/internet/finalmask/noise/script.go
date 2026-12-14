@@ -31,7 +31,7 @@ var (
 	scripts   = make(map[*Config]*scriptEngine)
 )
 
-func (c *Config) engine(ctx context.Context) (*scriptEngine, error) {
+func (c *Config) engine() (*scriptEngine, error) {
 	scriptsMu.Lock()
 	defer scriptsMu.Unlock()
 
@@ -39,7 +39,7 @@ func (c *Config) engine(ctx context.Context) (*scriptEngine, error) {
 		return engine, nil
 	}
 
-	engine, err := newScriptEngine(ctx, c.Script)
+	engine, err := newScriptEngine(c.Script)
 	if err != nil {
 		return nil, err
 	}
@@ -47,13 +47,13 @@ func (c *Config) engine(ctx context.Context) (*scriptEngine, error) {
 	return engine, nil
 }
 
-func newScriptEngine(ctx context.Context, script string) (*scriptEngine, error) {
+func newScriptEngine(script string) (*scriptEngine, error) {
 	program, err := xlua.Compile(script)
 	if err != nil {
 		return nil, err
 	}
 
-	pool, err := xlua.NewPool(context.WithoutCancel(ctx), scriptExecutionTimeout, program.NewStateFactory(
+	pool, err := xlua.NewPool(context.Background(), scriptExecutionTimeout, program.NewStateFactory(
 		scriptInitTimeout,
 		256,
 		func(L *lua.LState) {

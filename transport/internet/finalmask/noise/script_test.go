@@ -17,14 +17,14 @@ import (
 func newScriptConn(t *testing.T, script string) (*noiseConn, *fakePacketConn) {
 	t.Helper()
 	raw := &fakePacketConn{}
-	conn, err := NewConnClient(t.Context(), &Config{Script: writeScript(t, script)}, raw)
+	conn, err := NewConnClient(&Config{Script: writeScript(t, script)}, raw)
 	require.NoError(t, err)
 	return conn.(*noiseConn), raw
 }
 
 func newScriptConnError(t *testing.T, script string) error {
 	t.Helper()
-	_, err := NewConnClient(t.Context(), &Config{Script: writeScript(t, script)}, &fakePacketConn{})
+	_, err := NewConnClient(&Config{Script: writeScript(t, script)}, &fakePacketConn{})
 	return err
 }
 
@@ -167,7 +167,7 @@ func TestScriptRunsOncePerPeerUntilReset(t *testing.T) {
 	script := `local noise = require("xray.finalmask.noise")
 function HandleNoise(plan, address) plan:Add("n") end`
 	raw := &fakePacketConn{}
-	conn, err := NewConnClient(t.Context(), &Config{Script: writeScript(t, script), ResetMin: 0, ResetMax: 0}, raw)
+	conn, err := NewConnClient(&Config{Script: writeScript(t, script), ResetMin: 0, ResetMax: 0}, raw)
 	require.NoError(t, err)
 
 	addr := &net.UDPAddr{Port: 1}
@@ -182,7 +182,7 @@ func TestScriptRunsAgainAfterReset(t *testing.T) {
 	script := `local noise = require("xray.finalmask.noise")
 function HandleNoise(plan, address) plan:Add("n") end`
 	raw := &fakePacketConn{}
-	conn, err := NewConnClient(t.Context(), &Config{Script: writeScript(t, script), ResetMin: 0, ResetMax: 1}, raw)
+	conn, err := NewConnClient(&Config{Script: writeScript(t, script), ResetMin: 0, ResetMax: 1}, raw)
 	require.NoError(t, err)
 	noiseConn := conn.(*noiseConn)
 
@@ -250,7 +250,7 @@ func writeScript(t testing.TB, script string) string {
 
 func TestScriptFromAFile(t *testing.T) {
 	raw := &fakePacketConn{}
-	conn, err := NewConnClient(t.Context(), &Config{Script: writeScript(t, `
+	conn, err := NewConnClient(&Config{Script: writeScript(t, `
 local noise = require("xray.finalmask.noise")
 
 function HandleNoise(plan, address)
@@ -265,7 +265,7 @@ end
 }
 
 func TestScriptFileIsMissing(t *testing.T) {
-	_, err := NewConnClient(t.Context(), &Config{Script: filepath.Join(t.TempDir(), "absent.lua")}, &fakePacketConn{})
+	_, err := NewConnClient(&Config{Script: filepath.Join(t.TempDir(), "absent.lua")}, &fakePacketConn{})
 	require.Error(t, err)
 }
 
@@ -274,9 +274,9 @@ func TestConnReusesTheEngine(t *testing.T) {
 function HandleNoise(plan, address) plan:Add("n") end`
 
 	config := &Config{Script: writeScript(t, script)}
-	first, err := NewConnClient(t.Context(), config, &fakePacketConn{})
+	first, err := NewConnClient(config, &fakePacketConn{})
 	require.NoError(t, err)
-	second, err := NewConnClient(t.Context(), config, &fakePacketConn{})
+	second, err := NewConnClient(config, &fakePacketConn{})
 	require.NoError(t, err)
 	require.Same(t, first.(*noiseConn).script, second.(*noiseConn).script, "two connections share one pool")
 }
@@ -287,14 +287,14 @@ function HandleNoise(plan, address) plan:Add("n") end`
 
 	path := writeScript(t, script)
 	config := &Config{Script: path}
-	first, err := NewConnClient(t.Context(), config, &fakePacketConn{})
+	first, err := NewConnClient(config, &fakePacketConn{})
 	require.NoError(t, err)
-	second, err := NewConnClient(t.Context(), config, &fakePacketConn{})
+	second, err := NewConnClient(config, &fakePacketConn{})
 	require.NoError(t, err)
 	require.Same(t, first.(*noiseConn).script, second.(*noiseConn).script,
 		"the same config reuses its pool")
 
-	other, err := NewConnClient(t.Context(), &Config{Script: path}, &fakePacketConn{})
+	other, err := NewConnClient(&Config{Script: path}, &fakePacketConn{})
 	require.NoError(t, err)
 	require.NotSame(t, first.(*noiseConn).script, other.(*noiseConn).script,
 		"another config naming the same file gets its own pool")
@@ -313,7 +313,7 @@ end
 	path := writeScript(t, script)
 	for i := 0; i < 2; i++ {
 		raw := &fakePacketConn{}
-		conn, err := NewConnClient(t.Context(), &Config{Script: path}, raw)
+		conn, err := NewConnClient(&Config{Script: path}, raw)
 		require.NoError(t, err)
 		_, err = conn.WriteTo([]byte("p"), &net.UDPAddr{Port: 1})
 		require.NoError(t, err)
@@ -412,7 +412,7 @@ func TestScriptRandomRejectsBadArguments(t *testing.T) {
 
 func TestScriptStaticNoiseStillWorks(t *testing.T) {
 	raw := &fakePacketConn{}
-	conn, err := NewConnClient(t.Context(), &Config{Items: []*Item{{Packet: []byte("static")}}}, raw)
+	conn, err := NewConnClient(&Config{Items: []*Item{{Packet: []byte("static")}}}, raw)
 	require.NoError(t, err)
 	_, err = conn.WriteTo([]byte("p"), &net.UDPAddr{Port: 1})
 	require.NoError(t, err)
@@ -452,7 +452,7 @@ func TestScriptOnServerConn(t *testing.T) {
 	script := `local noise = require("xray.finalmask.noise")
 function HandleNoise(plan, address) plan:Add("n") end`
 	raw := &fakePacketConn{}
-	conn, err := NewConnServer(t.Context(), &Config{Script: writeScript(t, script)}, raw)
+	conn, err := NewConnServer(&Config{Script: writeScript(t, script)}, raw)
 	require.NoError(t, err)
 	_, err = conn.WriteTo([]byte("p"), &net.UDPAddr{Port: 1})
 	require.NoError(t, err)
@@ -655,7 +655,7 @@ assert(noise.RandomBetween(3, 3) == 3)
 }
 
 func TestEngineWithoutAScript(t *testing.T) {
-	_, err := (&Config{}).engine(t.Context())
+	_, err := (&Config{}).engine()
 	require.Error(t, err)
 }
 
@@ -670,7 +670,7 @@ end
 `
 	config := &Config{Script: writeScript(t, script)}
 	raw := &fakePacketConn{}
-	conn, err := NewConnClient(t.Context(), config, raw)
+	conn, err := NewConnClient(config, raw)
 	require.NoError(t, err)
 
 	const peers = 40
@@ -699,7 +699,7 @@ function HandleNoise(plan, address) plan:Add("n") end`
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			engine, err := config.engine(t.Context())
+			engine, err := config.engine()
 			require.NoError(t, err)
 			engines[i] = engine
 		}(i)
