@@ -57,6 +57,7 @@ func getHTTPClient(ctx context.Context, dest net.Destination, streamSettings *in
 	globalDialerAccess.Lock()
 	defer globalDialerAccess.Unlock()
 
+	// Reject canceled owners before cache lookup to avoid returning entries pending AfterFunc eviction.
 	if handler != nil {
 		if err := handler.Ctx.Err(); err != nil {
 			return nil, nil, err

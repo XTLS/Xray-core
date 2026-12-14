@@ -160,6 +160,7 @@ func (h *AlwaysOnInboundHandler) Start() error {
 	err := h.start()
 	h.mu.Unlock()
 	if err != nil {
+		// Release h.mu before Close so closeResources can acquire it without deadlocking.
 		return errors.Combine(err, h.Close())
 	}
 	return nil
@@ -192,6 +193,7 @@ func (h *AlwaysOnInboundHandler) Close() error {
 }
 
 func (h *AlwaysOnInboundHandler) closeResources() error {
+	// Cancel first so an in-flight Start observes h.Ctx.Err() and unwinds before we wait on h.mu.
 	h.cancel()
 
 	h.mu.Lock()

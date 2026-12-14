@@ -45,6 +45,7 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *finalmas
 	if config.TlsConfig == nil {
 		return nil, errors.New("empty tls config")
 	}
+	// Detach the long-lived resolver lifecycle from the initial dial ctx; Close() cancels it.
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	var tr http.RoundTripper
 	var setaddr func(addr net.Addr)
