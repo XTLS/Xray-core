@@ -149,6 +149,7 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 	}
 
 	h.closeOnce = sync.OnceValue(h.closeResources)
+	context.AfterFunc(h.Ctx, func() { _ = h.Close() })
 	return h, nil
 }
 

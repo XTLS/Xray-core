@@ -20,8 +20,9 @@ type inboundWorker struct {
 }
 
 func (w *inboundWorker) Start() error {
-	listenerCtx, cancel := context.WithCancel(w.handler.Ctx)
-	ctx := listenerCtx
+	// Each worker owns one listener and shares its lifetime with that listener.
+	workerCtx, cancel := context.WithCancel(w.handler.Ctx)
+	ctx := workerCtx
 	if provider, ok := w.handler.Proxy.(interface {
 		ListenerContext(context.Context) context.Context
 	}); ok {
@@ -45,7 +46,7 @@ func (w *inboundWorker) Start() error {
 	w.cancel = cancel
 	closeListener := sync.OnceValue(listener.Close)
 	w.closeListener = closeListener
-	context.AfterFunc(listenerCtx, func() { _ = closeListener() })
+	context.AfterFunc(workerCtx, func() { _ = closeListener() })
 	return nil
 }
 

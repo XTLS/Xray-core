@@ -160,6 +160,8 @@ func NewWithContext(ctx context.Context, config *Config) (*Instance, error) {
 		}
 		return nil, err
 	}
+	// Wait until the component list is complete before enabling automatic teardown.
+	context.AfterFunc(s.Ctx, func() { _ = s.Close() })
 	return s, nil
 }
 
