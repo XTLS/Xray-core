@@ -31,6 +31,7 @@ type DNS struct {
 	hosts                  *StaticHosts
 	clients                []*Client
 	ctx                    context.Context
+	cancel                 context.CancelFunc
 	domainMatcher          geodata.DomainMatcher
 	matcherInfos           []*DomainMatcherInfo
 	checkSystem            bool
@@ -192,7 +193,7 @@ func New(ctx context.Context, config *Config, dispatcher routing.Dispatcher, fak
 		checkSystem:            checkSystem,
 		script:                 script,
 	}
-	s.ctx = context.WithValue(ctx, dnsKey{}, s)
+	s.ctx, s.cancel = context.WithCancel(context.WithValue(ctx, dnsKey{}, s))
 	return s, nil
 }
 
@@ -208,6 +209,9 @@ func (s *DNS) Start() error {
 
 // Close implements common.Closable.
 func (s *DNS) Close() error {
+	if s.cancel != nil {
+		s.cancel()
+	}
 	if s.script != nil {
 		s.script.close()
 	}
@@ -506,7 +510,7 @@ func asyncQueryAll(domain string, option dns.IPOption, clients []*Client, ctx co
 		go func(i int, c *Client) {
 			qctx := ctx
 			if !c.server.IsDisableCache() {
-				nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeoutMs*2)
+				nctx, cancel := context.WithTimeout(ctx, c.timeoutMs*2)
 				qctx = nctx
 				defer cancel()
 			}

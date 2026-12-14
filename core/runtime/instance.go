@@ -26,6 +26,8 @@ type Instance struct {
 	Ctx        context.Context
 	cancel     context.CancelFunc
 	statusLock sync.Mutex
+	closed     bool
+	closeErr   error
 	running    atomic.Bool
 	components []common.Runnable
 
@@ -88,10 +90,13 @@ func (s *Instance) Start() error {
 	s.statusLock.Lock()
 	defer s.statusLock.Unlock()
 
+	if err := s.Ctx.Err(); err != nil {
+		return err
+	}
 	s.running.Store(true)
 	for _, component := range s.components {
 		if err := component.Start(); err != nil {
-			return err
+			return errors.Combine(err, s.closeLocked())
 		}
 	}
 	// Keep the core startup message used by launchers to detect readiness.
@@ -109,6 +114,14 @@ func (s *Instance) Close() error {
 	s.statusLock.Lock()
 	defer s.statusLock.Unlock()
 
+	return s.closeLocked()
+}
+
+func (s *Instance) closeLocked() error {
+	if s.closed {
+		return s.closeErr
+	}
+	s.closed = true
 	s.running.Store(false)
 	if s.cancel != nil {
 		s.cancel()
@@ -117,5 +130,6 @@ func (s *Instance) Close() error {
 	for i := len(s.components) - 1; i >= 0; i-- {
 		errs = append(errs, s.components[i].Close())
 	}
-	return errors.Combine(errs...)
+	s.closeErr = errors.Combine(errs...)
+	return s.closeErr
 }
