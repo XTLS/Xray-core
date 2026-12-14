@@ -102,6 +102,7 @@ func (s *Instance) Start() error {
 			return errors.Combine(err, s.closeLocked())
 		}
 	}
+	// Abort startup if the instance was canceled while the last component was starting.
 	if err := s.Ctx.Err(); err != nil {
 		return errors.Combine(err, s.closeLocked())
 	}

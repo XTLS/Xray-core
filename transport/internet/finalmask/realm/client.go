@@ -33,6 +33,7 @@ type realmConnClient struct {
 }
 
 func NewConnClient(ctx context.Context, config *Config, raw net.PacketConn) (net.PacketConn, error) {
+	// Detach long-lived port-mapping renewal from the single-dial ctx; Close() owns its lifetime.
 	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 
 	family := Family_Dual

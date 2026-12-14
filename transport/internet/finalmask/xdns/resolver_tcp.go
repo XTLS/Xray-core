@@ -79,6 +79,8 @@ func (r *TCPResolver) read(reader io.Reader, p []byte) (l int, err error) {
 	return l, nil
 }
 
+// tcpResolverConn pairs a worker TCP connection with its r.ctx AfterFunc cancel hook
+// so Close() immediately unblocks pending Read/Write calls without double-closing.
 type tcpResolverConn struct {
 	net.Conn
 	stop func() bool

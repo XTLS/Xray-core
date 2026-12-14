@@ -71,6 +71,7 @@ func dialgRPC(ctx context.Context, dest net.Destination, streamSettings *interne
 }
 
 func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (*grpc.ClientConn, error) {
+	// Pooled gRPC connections must be bound to an outbound handler so they are closed on removal.
 	handler := outbound.FromContext(ctx)
 	if handler == nil {
 		return nil, errors.New("gRPC dial requires an outbound handler")

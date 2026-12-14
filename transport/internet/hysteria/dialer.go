@@ -317,6 +317,7 @@ func (m *clientManager) clean() {
 			c.clean(force)
 			if force {
 				m.Lock()
+				// Match the exact client instance so a stale snapshot cannot evict a newer entry for the same key.
 				if m.m[k] == c {
 					delete(m.m, k)
 				}
