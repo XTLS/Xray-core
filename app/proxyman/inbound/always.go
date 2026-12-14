@@ -65,6 +65,7 @@ type AlwaysOnInboundHandler struct {
 	proxyConfig    proto.Message
 	receiverConfig *proxyman.ReceiverConfig
 	dispatcher     routing.Dispatcher
+	mu             sync.Mutex
 	workers        []*inboundWorker
 	cancel         context.CancelFunc
 	closeOnce      func() error
@@ -155,18 +156,34 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 
 // Start implements common.Runnable.
 func (h *AlwaysOnInboundHandler) Start() error {
+	h.mu.Lock()
+	err := h.start()
+	h.mu.Unlock()
+	if err != nil {
+		return errors.Combine(err, h.Close())
+	}
+	return nil
+}
+
+func (h *AlwaysOnInboundHandler) start() error {
+	if err := h.Ctx.Err(); err != nil {
+		return err
+	}
 	// Some inbounds, such as TUN, start their own listeners.
 	if run, ok := h.Proxy.(common.Runnable); ok {
 		if err := run.Start(); err != nil {
-			return errors.Combine(errors.New("failed to start proxy").Base(err), h.Close())
+			return errors.New("failed to start proxy").Base(err)
 		}
 	}
 	for _, worker := range h.workers {
+		if err := h.Ctx.Err(); err != nil {
+			return err
+		}
 		if err := worker.Start(); err != nil {
-			return errors.Combine(err, h.Close())
+			return err
 		}
 	}
-	return nil
+	return h.Ctx.Err()
 }
 
 // Close implements common.Closable.
@@ -176,6 +193,9 @@ func (h *AlwaysOnInboundHandler) Close() error {
 
 func (h *AlwaysOnInboundHandler) closeResources() error {
 	h.cancel()
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
 
 	var errs []error
 	for _, worker := range h.workers {
