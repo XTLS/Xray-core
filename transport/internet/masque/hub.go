@@ -18,6 +18,7 @@ import (
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
 	"github.com/xtls/xray-core/common"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
@@ -292,10 +293,8 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		remote:       addrs.remote,
 		done:         make(chan struct{}),
 	}
-	connCtx, cancel := context.WithCancel(l.ctx)
+	connCtx, cancel := xctx.ContextWithParents(l.ctx, r.Context())
 	defer cancel()
-	stop := context.AfterFunc(r.Context(), cancel)
-	defer stop()
 	l.addConn(connCtx, conn)
 	select {
 	case <-conn.done:

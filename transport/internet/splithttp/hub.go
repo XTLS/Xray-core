@@ -23,6 +23,7 @@ import (
 	goreality "github.com/xtls/reality"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	http_proto "github.com/xtls/xray-core/common/protocol/http"
@@ -403,10 +404,8 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		if dest, ok := internet.OriginalDestinationFromContext(request.Context()); ok {
 			parent = internet.ContextWithOriginalDestination(parent, dest)
 		}
-		connCtx, cancel := context.WithCancel(parent)
+		connCtx, cancel := xctx.ContextWithParents(parent, request.Context())
 		defer cancel()
-		stop := context.AfterFunc(request.Context(), cancel)
-		defer stop()
 		h.ln.addConn(connCtx, stat.Connection(&conn))
 
 		// "A ResponseWriter may not be used after [Handler.ServeHTTP] has returned."

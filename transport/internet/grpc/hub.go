@@ -5,6 +5,7 @@ import (
 	"time"
 
 	goreality "github.com/xtls/reality"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
@@ -27,20 +28,16 @@ type Listener struct {
 }
 
 func (l Listener) Tun(server encoding.GRPCService_TunServer) error {
-	tunCtx, cancel := context.WithCancel(l.ctx)
+	tunCtx, cancel := xctx.ContextWithParents(l.ctx, server.Context())
 	defer cancel()
-	stop := context.AfterFunc(server.Context(), cancel)
-	defer stop()
 	l.handler(tunCtx, encoding.NewHunkConn(server, cancel, l.trustedXForwardedFor))
 	<-tunCtx.Done()
 	return nil
 }
 
 func (l Listener) TunMulti(server encoding.GRPCService_TunMultiServer) error {
-	tunCtx, cancel := context.WithCancel(l.ctx)
+	tunCtx, cancel := xctx.ContextWithParents(l.ctx, server.Context())
 	defer cancel()
-	stop := context.AfterFunc(server.Context(), cancel)
-	defer stop()
 	l.handler(tunCtx, encoding.NewMultiHunkConn(server, cancel, l.trustedXForwardedFor))
 	<-tunCtx.Done()
 	return nil
