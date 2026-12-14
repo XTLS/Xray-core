@@ -68,6 +68,7 @@ func (s *Instance) DNS() dnstypes.Client               { return s.dns }
 func (s *Instance) Router() *router.Router             { return s.router }
 func (s *Instance) OutboundManager() *outbound.Manager { return s.outbound }
 func (s *Instance) Logger() *log.Instance              { return s.logger }
+func (s *Instance) Stats() *stats.Instance             { return s.stats }
 
 func (s *Instance) proxyDependencies() proxy.Dependencies {
 	var dispatch routing.Dispatcher
