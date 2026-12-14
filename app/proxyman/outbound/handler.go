@@ -6,6 +6,7 @@ import (
 	goerrors "errors"
 	"io"
 	"math/big"
+	"sync"
 
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/policy"
@@ -58,7 +59,7 @@ func FromContext(ctx context.Context) *Handler {
 // Handler implements outbound.Handler.
 type Handler struct {
 	Ctx             context.Context
-	cancel          context.CancelFunc
+	closeOnce       func() error
 	tag             string
 	senderSettings  *proxyman.SenderConfig
 	StreamSettings  *internet.MemoryStreamConfig
@@ -98,14 +99,20 @@ func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, pm 
 		}
 	}
 
-	h.Ctx, h.cancel = context.WithCancel(context.WithValue(ctx, handlerKey{}, h))
+	handlerCtx, cancel := context.WithCancel(context.WithValue(ctx, handlerKey{}, h))
+	h.Ctx = handlerCtx
 	proxyHandler, proxyConfig, err := create(h.Ctx, config.ProxySettings)
 	if err != nil {
-		h.cancel()
+		cancel()
 		return nil, err
 	}
 	h.Proxy = proxyHandler
 	h.proxyConfig = proxyConfig
+	h.closeOnce = sync.OnceValue(func() error {
+		cancel()
+		return common.Close(h.Proxy)
+	})
+	context.AfterFunc(h.Ctx, func() { _ = h.Close() })
 	return h, nil
 }
 
@@ -116,6 +123,26 @@ func (h *Handler) Tag() string {
 
 // Dispatch implements outbound.Handler.
 func (h *Handler) Dispatch(ctx context.Context, link *buf.Link) {
+	// Migrating flows can outlive their original stream, but never their outbound.
+	if session.TimeoutOnlyFromContext(ctx) {
+		ctx = session.ContextWithTimeoutOnly(context.WithoutCancel(ctx), false)
+	}
+	ctx, cancel := context.WithCancel(context.WithValue(ctx, handlerKey{}, h))
+	defer cancel()
+
+	reader, writer := link.Reader, link.Writer
+	abort := func() {
+		cancel()
+		common.Interrupt(reader)
+		common.Interrupt(writer)
+	}
+	if h.Ctx.Err() != nil || ctx.Err() != nil {
+		abort()
+		return
+	}
+	stop := context.AfterFunc(h.Ctx, abort)
+	defer stop()
+
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if h.senderSettings != nil && h.senderSettings.TargetStrategy.HasStrategy() && ob.Target.Address.Family().IsDomain() {
@@ -132,8 +159,9 @@ func (h *Handler) Dispatch(ctx context.Context, link *buf.Link) {
 				if h.senderSettings.TargetStrategy.ForceIP() {
 					err := errors.New("failed to resolve ip for target ", ob.Target.Address.Domain()).Base(err)
 					session.SubmitOutboundErrorToOriginator(ctx, err)
-					common.Interrupt(link.Writer)
-					common.Interrupt(link.Reader)
+					if stop() {
+						abort()
+					}
 					return
 				}
 			} else {
@@ -143,15 +171,15 @@ func (h *Handler) Dispatch(ctx context.Context, link *buf.Link) {
 			}
 		}
 	}
-	reader, writer := link.Reader, link.Writer
 	if ob.Target.Network == net.Network_UDP && ob.OriginalTarget.Address != nil && ob.OriginalTarget.Address != ob.Target.Address {
 		link.Reader = &buf.EndpointOverrideReader{Reader: link.Reader, Dest: ob.Target.Address, OriginalDest: ob.OriginalTarget.Address}
 		link.Writer = &buf.EndpointOverrideWriter{Writer: link.Writer, Dest: ob.Target.Address, OriginalDest: ob.OriginalTarget.Address}
 	}
 
-	// Keep the caller’s session and cancellation chain while selecting this outbound.
-	ctx = context.WithValue(ctx, handlerKey{}, h)
 	err := h.Proxy.Process(ctx, link, h)
+	if !stop() {
+		return
+	}
 	var completion interface{ DeferWriterClose() bool }
 	if goerrors.As(err, &completion) && completion.DeferWriterClose() {
 		go common.Close(writer)
@@ -245,8 +273,7 @@ func (h *Handler) Start() error {
 
 // Close implements common.Closable.
 func (h *Handler) Close() error {
-	h.cancel()
-	return common.Close(h.Proxy)
+	return h.closeOnce()
 }
 
 // SenderSettings implements outbound.Handler.

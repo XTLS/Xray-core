@@ -241,8 +241,9 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 		}
 	}
 	rawConn = conn
-	if native {
-		context.AfterFunc(ctx, func() { common.Interrupt(stat.TryUnwrapStatsConn(rawConn)) })
+	stopClose := context.AfterFunc(ctx, func() { common.Interrupt(stat.TryUnwrapStatsConn(rawConn)) })
+	if !native {
+		defer stopClose()
 	}
 
 	iConn := stat.TryUnwrapStatsConn(conn)
@@ -307,19 +308,8 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 		ob.CanSpliceCopy = 3
 	}
 
-	var newCtx context.Context
-	var newCancel context.CancelFunc
-	if !native && session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
-	}
-
 	sessionPolicy := h.policyManager.ForLevel(request.User.Level)
-	timer = signal.CancelAfterInactivity(ctx, func() {
-		cancel()
-		if newCancel != nil {
-			newCancel()
-		}
-	}, sessionPolicy.Timeouts.ConnectionIdle)
+	timer = signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 
 	if requestAddons.Flow == vless.XRV {
 		if outerTLS, ok := iConn.(interface {
@@ -450,10 +440,6 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 		}
 
 		return nil
-	}
-
-	if newCtx != nil {
-		ctx = newCtx
 	}
 
 	if err := task.Run(ctx, postRequest, task.OnSuccess(getResponse, task.Close(clientWriter))); err != nil {

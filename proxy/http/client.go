@@ -132,19 +132,8 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 		p = c.policyManager.ForLevel(user.Level)
 	}
 
-	var newCtx context.Context
-	var newCancel context.CancelFunc
-	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
-	}
-
 	ctx, cancel := context.WithCancel(ctx)
-	timer := signal.CancelAfterInactivity(ctx, func() {
-		cancel()
-		if newCancel != nil {
-			newCancel()
-		}
-	}, p.Timeouts.ConnectionIdle)
+	timer := signal.CancelAfterInactivity(ctx, cancel, p.Timeouts.ConnectionIdle)
 
 	requestFunc := func() error {
 		defer timer.SetTimeout(p.Timeouts.DownlinkOnly)
@@ -154,10 +143,6 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 		ob.CanSpliceCopy = 1
 		defer timer.SetTimeout(p.Timeouts.UplinkOnly)
 		return buf.Copy(buf.NewReader(conn), link.Writer, buf.UpdateActivity(timer))
-	}
-
-	if newCtx != nil {
-		ctx = newCtx
 	}
 
 	responseDonePost := task.OnSuccess(responseFunc, task.Close(link.Writer))
@@ -231,6 +216,7 @@ func setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, u
 	utils.TryDefaultHeadersWith(req.Header, "nav")
 
 	connectHTTP1 := func(rawConn net.Conn) (net.Conn, error) {
+		defer context.AfterFunc(ctx, func() { _ = rawConn.Close() })()
 		req.Header.Set("Proxy-Connection", "Keep-Alive")
 
 		err := req.Write(rawConn)
@@ -272,9 +258,10 @@ func setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, u
 			wg.Done()
 		}()
 
-		resp, err := h2clientConn.RoundTrip(req)
+		resp, err := h2clientConn.RoundTrip(req.WithContext(ctx))
 		if err != nil {
-			rawConn.Close()
+			_ = pr.CloseWithError(err)
+			_ = pw.Close()
 			return nil, err
 		}
 
