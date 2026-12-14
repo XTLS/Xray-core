@@ -24,7 +24,7 @@ type Listener struct {
 	sync.Mutex
 	ctx       context.Context
 	sessions  map[ConnectionID]*Connection
-	hub       *internet.PacketHub
+	conn      net.PacketConn
 	tlsConfig *gotls.Config
 	config    *Config
 	reader    PacketReader
@@ -33,6 +33,13 @@ type Listener struct {
 
 func NewListener(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (*Listener, error) {
 	kcpSettings := streamSettings.ProtocolSettings.(*Config)
+
+	if address.Family().IsDomain() && address.Domain() == "localhost" {
+		address = net.LocalHostIP
+	}
+	if address.Family().IsDomain() {
+		return nil, errors.New("domain address is not allowed for listening: ", address.Domain())
+	}
 
 	l := &Listener{
 		ctx:      ctx,
@@ -46,12 +53,23 @@ func NewListener(ctx context.Context, address net.Address, port net.Port, stream
 		l.tlsConfig = config.GetTLSConfig()
 	}
 
-	hub, err := internet.ListenPacket(ctx, address, port, streamSettings, internet.PacketHubCapacity(1024))
+	addr := &net.UDPAddr{IP: address.IP(), Port: int(port)}
+	var conn net.PacketConn
+	var err error
+	if streamSettings != nil && streamSettings.FinalMask != nil {
+		conn, err = streamSettings.FinalMask.ListenPacket(ctx, addr)
+	} else {
+		var sockopt *internet.SocketConfig
+		if streamSettings != nil {
+			sockopt = streamSettings.SocketSettings
+		}
+		conn, err = internet.ListenSystemUDP(ctx, addr, sockopt)
+	}
 	if err != nil {
 		return nil, err
 	}
 	l.Lock()
-	l.hub = hub
+	l.conn = conn
 	l.Unlock()
 	errors.LogInfo(ctx, "listening on ", address, ":", port)
 
@@ -61,9 +79,15 @@ func NewListener(ctx context.Context, address net.Address, port net.Port, stream
 }
 
 func (l *Listener) handlePackets() {
-	receive := l.hub.Receive()
-	for payload := range receive {
-		l.OnReceive(payload.Payload, payload.Source)
+	for {
+		payload := buf.New()
+		n, addr, err := l.conn.ReadFrom(payload.Extend(buf.Size))
+		if err != nil {
+			payload.Release()
+			return
+		}
+		payload.Resize(0, int32(n))
+		l.OnReceive(payload, net.DestinationFromAddr(addr))
 	}
 }
 
@@ -94,17 +118,17 @@ func (l *Listener) OnReceive(payload *buf.Buffer, src net.Destination) {
 		if cmd == CommandTerminate {
 			return
 		}
-		writer := &Writer{
-			id:       id,
-			hub:      l.hub,
-			dest:     src,
-			listener: l,
-		}
 		remoteAddr := &net.UDPAddr{
 			IP:   src.Address.IP(),
 			Port: int(src.Port),
 		}
-		localAddr := l.hub.Addr()
+		writer := &Writer{
+			id:       id,
+			conn:     l.conn,
+			dest:     remoteAddr,
+			listener: l,
+		}
+		localAddr := l.conn.LocalAddr()
 		conn = NewConnection(ConnMetadata{
 			LocalAddr:    localAddr,
 			RemoteAddr:   remoteAddr,
@@ -129,7 +153,7 @@ func (l *Listener) Remove(id ConnectionID) {
 
 // Close stops listening on the UDP address. Already Accepted connections are not closed.
 func (l *Listener) Close() error {
-	l.hub.Close()
+	l.conn.Close()
 
 	l.Lock()
 	defer l.Unlock()
@@ -150,18 +174,18 @@ func (l *Listener) ActiveConnections() int {
 
 // Addr returns the listener's network address, The Addr returned is shared by all invocations of Addr, so do not modify it.
 func (l *Listener) Addr() net.Addr {
-	return l.hub.Addr()
+	return l.conn.LocalAddr()
 }
 
 type Writer struct {
 	id       ConnectionID
-	dest     net.Destination
-	hub      *internet.PacketHub
+	dest     *net.UDPAddr
+	conn     net.PacketConn
 	listener *Listener
 }
 
 func (w *Writer) Write(payload []byte) (int, error) {
-	return w.hub.WriteTo(payload, w.dest)
+	return w.conn.WriteTo(payload, w.dest)
 }
 
 func (w *Writer) Close() error {

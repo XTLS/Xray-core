@@ -166,7 +166,7 @@ func WrapLink(ctx context.Context, policyManager *policy.Instance, statsManager 
 	uplinkCounter := bindUserStats(ctx, policyManager, statsManager, link)
 	if reader, ok := link.Reader.(nativeReader); ok {
 		reader.SetUplinkCounter(uplinkCounter)
-	} else if _, timed := link.Reader.(buf.TimeoutReader); !timed || uplinkCounter != nil {
+	} else {
 		link.Reader = &buf.TimeoutWrapperReader{Reader: link.Reader, Counter: uplinkCounter}
 	}
 	return link

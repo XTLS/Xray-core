@@ -65,7 +65,7 @@ func (c *Commander) Start() error {
 			}
 			addr = tcpAddr
 		}
-		l, err := internet.ListenSystem(c.ctx, addr, nil)
+		l, err := internet.ListenSystemTCP(c.ctx, addr, nil)
 		if err != nil {
 			errors.LogErrorInner(c.ctx, err, "API server failed to listen on ", c.listen)
 			return err

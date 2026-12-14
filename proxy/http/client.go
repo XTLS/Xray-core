@@ -307,7 +307,7 @@ func (c *Client) setUpHTTPTunnel(ctx context.Context, dest net.Destination, targ
 	}
 
 	// An H2 tunnel connection is cached across requests; mark TimeoutOnly so dialerProxy is not closed with the first request.
-	rawConn, err := dialer.Dial(session.ContextWithTimeoutOnly(ctx, true), dest)
+	rawConn, err := dialer.DialTCP(session.ContextWithTimeoutOnly(ctx, true), dest)
 	if err != nil {
 		return nil, err
 	}

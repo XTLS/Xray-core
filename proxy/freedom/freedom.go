@@ -408,7 +408,13 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.D
 			}
 		}
 
-		rawConn, err := dialer.Dial(ctx, destination)
+		var rawConn stat.Connection
+		var err error
+		if destination.Network == net.Network_UDP {
+			rawConn, err = dialer.DialUDP(ctx, destination)
+		} else {
+			rawConn, err = dialer.DialTCP(ctx, destination)
+		}
 		if err != nil {
 			return err
 		}

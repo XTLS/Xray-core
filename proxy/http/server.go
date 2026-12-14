@@ -254,14 +254,11 @@ func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, wri
 
 	requestDone := func() error {
 		requestWriter := buf.NewBufferedWriter(link.Writer)
-		// A streaming request must send its headers before the client sends the body.
-		if request.ContentLength != 0 {
-			common.Must(requestWriter.SetBuffered(false))
-		}
+		common.Must(requestWriter.SetBuffered(false))
 		if err := request.Write(requestWriter); err != nil {
 			return errors.New("failed to write whole request").Base(err)
 		}
-		return requestWriter.Flush()
+		return nil
 	}
 
 	responseDone := func() error {

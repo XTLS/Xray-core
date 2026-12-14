@@ -62,7 +62,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 	var conn stat.Connection
 
 	if err := retry.ExponentialBackoff(5, 100).On(func() error {
-		rawConn, err := dialer.Dial(ctx, dest)
+		rawConn, err := dialer.DialTCP(ctx, dest)
 		if err != nil {
 			return err
 		}
@@ -133,7 +133,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 			return buf.Copy(buf.NewReader(conn), link.Writer, buf.UpdateActivity(timer))
 		}
 	} else if request.Command == protocol.RequestCommandUDP {
-		udpConn, err := dialer.Dial(ctx, udpRequest.Destination())
+		udpConn, err := dialer.DialUDP(ctx, udpRequest.Destination())
 		if err != nil {
 			return errors.New("failed to create UDP connection").Base(err)
 		}

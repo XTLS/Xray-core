@@ -50,7 +50,7 @@ func TestOutboundWithoutStatCounter(t *testing.T) {
 	t.Cleanup(func() { _ = v.Close() })
 	h := v.Outbound.GetHandler("tag").(*Handler)
 	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{}})
-	conn, _ := h.Dial(ctx, net.TCPDestination(net.DomainAddress("localhost"), 13146))
+	conn, _ := h.DialTCP(ctx, net.TCPDestination(net.DomainAddress("localhost"), 13146))
 	_, ok := conn.(*stat.CounterConnection)
 	if ok {
 		t.Errorf("Expected conn to not be CounterConnection")
@@ -83,7 +83,7 @@ func TestOutboundWithStatCounter(t *testing.T) {
 	t.Cleanup(func() { _ = v.Close() })
 	h := v.Outbound.GetHandler("tag").(*Handler)
 	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{}})
-	conn, _ := h.Dial(ctx, net.TCPDestination(net.DomainAddress("localhost"), 13146))
+	conn, _ := h.DialTCP(ctx, net.TCPDestination(net.DomainAddress("localhost"), 13146))
 	_, ok := conn.(*stat.CounterConnection)
 	if !ok {
 		t.Errorf("Expected conn to be CounterConnection")

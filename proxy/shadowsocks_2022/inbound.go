@@ -129,17 +129,17 @@ func (i *Inbound) processTCP(ctx context.Context, conn net.Conn, dispatcher rout
 		return err
 	}
 	link, route := routing.NewLinkPair(ctx, dispatcher)
+
 	if len(reqHeader.EarlyData) > 0 {
-		if err := link.Writer.WriteMultiBuffer(reqHeader.earlyBuffers()); err != nil {
+		mb := buf.MergeBytes(nil, reqHeader.EarlyData)
+		if err := link.Writer.WriteMultiBuffer(mb); err != nil {
 			return err
 		}
 	}
+
 	go routing.RunLink(ctx, dispatcher, dest, route)
 
-	if i.user.Level != 0 {
-		sessionPolicy = i.policyManager.ForLevel(i.user.Level)
-	}
-	return TransportTCP(ctx, sessionPolicy, reader, writer, link)
+	return TransportTCP(ctx, i.policyManager.ForLevel(uint32(i.user.Level)), reader, writer, link)
 }
 
 func (i *Inbound) processUDP(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {

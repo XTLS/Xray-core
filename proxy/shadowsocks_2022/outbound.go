@@ -80,7 +80,13 @@ func (o *Outbound) Process(ctx context.Context, link *buf.Link, dialer internet.
 
 	var conn net.Conn
 	if err := retry.ExponentialBackoff(5, 100).On(func() error {
-		rawConn, err := dialer.Dial(ctx, serverDestination)
+		var rawConn net.Conn
+		var err error
+		if network == net.Network_UDP {
+			rawConn, err = dialer.DialUDP(ctx, serverDestination)
+		} else {
+			rawConn, err = dialer.DialTCP(ctx, serverDestination)
+		}
 		if err != nil {
 			return err
 		}

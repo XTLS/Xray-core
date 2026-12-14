@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	mrand "math/rand/v2"
-	"slices"
 	"sync"
 	"time"
 
@@ -625,16 +624,6 @@ func InitServerStream(conn net.Conn, method *CipherMethod, psk, saltSlice []byte
 		return nil, nil, ErrSaltNotUnique
 	}
 	return reader, reqHeader, nil
-}
-
-// The decrypted header has its own storage. Hand off disjoint views of it
-// with the same chunk boundaries as the rest of the stream.
-func (h *ClientRequestHeader) earlyBuffers() buf.MultiBuffer {
-	var first buf.MultiBuffer
-	for part := range slices.Chunk(h.EarlyData, buf.Size) {
-		first = append(first, buf.FromBytes(part))
-	}
-	return first
 }
 
 func TransportTCP(ctx context.Context, sessionPolicy policy.Session, reader buf.Reader, writer buf.Writer, link *buf.Link) error {

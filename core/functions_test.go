@@ -10,10 +10,14 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/xtls/xray-core/app/dispatcher"
+	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
+	"github.com/xtls/xray-core/common/session"
 	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy/freedom"
 	"github.com/xtls/xray-core/testing/servers/tcp"
@@ -169,6 +173,10 @@ func TestXrayDialUDP(t *testing.T) {
 	config := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&dispatcher.Config{}),
+			serial.ToTypedMessage(&stats.Config{}),
+			serial.ToTypedMessage(&policy.Config{Level: map[uint32]*policy.Policy{
+				0: {Stats: &policy.Policy_Stats{UserUplink: true}},
+			}}),
 			serial.ToTypedMessage(&proxyman.InboundConfig{}),
 			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
 		},
@@ -188,7 +196,8 @@ func TestXrayDialUDP(t *testing.T) {
 	common.Must(err)
 	defer server.Close()
 
-	conn, err := core.DialUDP(context.Background(), server)
+	ctx := session.ContextWithInbound(t.Context(), &session.Inbound{User: &protocol.MemoryUser{Email: "udp@example.test"}})
+	conn, err := core.DialUDP(ctx, server)
 	common.Must(err)
 	defer conn.Close()
 
@@ -204,6 +213,10 @@ func TestXrayDialUDP(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		// WriteTo must account the first packet even if the caller closes immediately.
+		if counter := server.Stats.GetCounter("user>>>udp@example.test>>>traffic>>>uplink"); counter == nil || counter.Value() != size {
+			t.Fatalf("first UDP write not accounted before return: %v", counter)
+		}
 		receive := make([]byte, size)
 		if _, _, err := conn.ReadFrom(receive); err != nil {
 			t.Fatal(err)
@@ -233,5 +246,9 @@ func TestXrayDialUDP(t *testing.T) {
 		if r := cmp.Diff(xor2(receive), payload); r != "" {
 			t.Error(r)
 		}
+	}
+
+	if got := server.Stats.GetCounter("user>>>udp@example.test>>>traffic>>>uplink").Value(); got != 2*size {
+		t.Fatalf("uplink = %d, want %d", got, 2*size)
 	}
 }

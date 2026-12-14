@@ -19,20 +19,20 @@ const (
 	packetSessionIdleTimeout     = 2 * time.Minute
 )
 
-// PacketSessionOption configures a UDP session listener.
-type PacketSessionOption func(*packetSessionListener)
+// UDPSessionOption configures a UDP session listener.
+type UDPSessionOption func(*packetSessionListener)
 
-// PacketSessionCounters sets the counters for bytes read and written by UDP sessions.
-func PacketSessionCounters(uplink, downlink stats.Counter) PacketSessionOption {
+// UDPSessionCounters sets the counters for bytes read and written by UDP sessions.
+func UDPSessionCounters(uplink, downlink stats.Counter) UDPSessionOption {
 	return func(l *packetSessionListener) {
 		l.uplink = uplink
 		l.downlink = downlink
 	}
 }
 
-// ListenPacketSessions dispatches one connection per active UDP source address.
-func ListenPacketSessions(ctx context.Context, address net.Address, port net.Port, settings *MemoryStreamConfig, handler ConnHandler, opts ...PacketSessionOption) (Listener, error) {
-	hub, err := ListenPacket(ctx, address, port, settings)
+// ListenUDP dispatches one connection per active UDP source address.
+func ListenUDP(ctx context.Context, address net.Address, port net.Port, settings *MemoryStreamConfig, handler ConnHandler, opts ...UDPSessionOption) (Listener, error) {
+	hub, err := listenUDPHub(ctx, address, port, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +57,7 @@ func ListenPacketSessions(ctx context.Context, address net.Address, port net.Por
 type packetSessionListener struct {
 	ctx              context.Context
 	cancel           context.CancelFunc
-	hub              *PacketHub
+	hub              *udpHub
 	local            net.Destination
 	handler          ConnHandler
 	uplink, downlink stats.Counter

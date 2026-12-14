@@ -183,18 +183,18 @@ func (i *RelayInbound) processTCP(ctx context.Context, conn net.Conn, dispatcher
 
 	// Unwrap outer EIH: send client salt and remaining handshake bytes to next hop
 	// in a single write call, satisfying downstream server's single-read handshake expectation (SIP022 §3.1.3).
-	copy(headerSlice[AESBlockSize:], salt)
+	var saltCopy [32]byte
+	copy(saltCopy[:i.method.KeySaltLength], salt)
+	copy(requestHeader.Bytes()[AESBlockSize:AESBlockSize+i.method.KeySaltLength], saltCopy[:i.method.KeySaltLength])
 	requestHeader.Advance(AESBlockSize)
 
 	if err := link.Writer.WriteMultiBuffer(buf.MultiBuffer{requestHeader}); err != nil {
 		return err
 	}
+
 	go routing.RunLink(ctx, dispatcher, targetDest.destination, route)
 
-	if targetDest.level != 0 {
-		sessionPolicy = i.policyManager.ForLevel(targetDest.level)
-	}
-	return TransportTCP(ctx, sessionPolicy, buf.NewReader(conn), buf.NewWriter(conn), link)
+	return TransportTCP(ctx, i.policyManager.ForLevel(targetDest.level), buf.NewReader(conn), buf.NewWriter(conn), link)
 }
 
 func (i *RelayInbound) processUDP(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {

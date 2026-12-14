@@ -5,11 +5,10 @@ import (
 	"context"
 
 	"github.com/xtls/xray-core/app/routing"
-	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	xruntime "github.com/xtls/xray-core/core/runtime"
-	"github.com/xtls/xray-core/transport/internet/udp"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 // StartInstance starts a new Xray instance with given serialized config.
@@ -62,6 +61,5 @@ func DialUDP(ctx context.Context, v *Instance) (net.PacketConn, error) {
 		return nil, errors.New("routing.Dispatcher is not registered in Xray core")
 	}
 	// Before the first WriteTo there is no outbound to propagate shutdown.
-	ctx, cancel := xctx.ContextWithParents(ctx, v.Ctx)
-	return udp.NewPacketConn(ctx, cancel, dispatcher), nil
+	return internet.DialUDPDispatcher(ctx, dispatcher, v.Ctx)
 }

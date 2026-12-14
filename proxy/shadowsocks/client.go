@@ -60,7 +60,13 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 	var conn stat.Connection
 
 	err := retry.ExponentialBackoff(5, 100).On(func() error {
-		rawConn, err := dialer.Dial(ctx, dest)
+		var rawConn stat.Connection
+		var err error
+		if network == net.Network_UDP {
+			rawConn, err = dialer.DialUDP(ctx, dest)
+		} else {
+			rawConn, err = dialer.DialTCP(ctx, dest)
+		}
 		if err != nil {
 			return err
 		}

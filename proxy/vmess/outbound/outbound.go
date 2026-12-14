@@ -97,7 +97,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 	var conn stat.Connection
 
 	err = retry.ExponentialBackoff(5, 200).On(func() error {
-		rawConn, err := dialer.Dial(ctx, rec.Destination)
+		rawConn, err := dialer.DialTCP(ctx, rec.Destination)
 		if err != nil {
 			return err
 		}

@@ -25,22 +25,18 @@ type PipeAccounting interface {
 	WrapPipe(context.Context, *pipe.Reader, *pipe.Writer, buf.Writer) (*buf.Link, buf.Writer)
 }
 
-// NewUplink connects a new upload pipe to the caller's reply writer.
-func NewUplink(ctx context.Context, dispatcher Dispatcher, opts []pipe.Option, reply buf.Writer) (*buf.Link, buf.Writer) {
-	r, w := pipe.New(opts...)
-	if d, ok := dispatcher.(PipeAccounting); ok {
-		return d.WrapPipe(ctx, r, w, reply)
-	}
-	return &buf.Link{Reader: r, Writer: reply}, w
-}
-
 // NewLinkPair creates the application and route ends of a buffered connection.
 // The caller owns dispatch timing, early writes, and the lifetime of its endpoints.
 func NewLinkPair(ctx context.Context, dispatcher Dispatcher) (*buf.Link, *buf.Link) {
 	opts := pipe.OptionsFromContext(ctx)
 	download, output := pipe.New(opts...)
-	route, upload := NewUplink(ctx, dispatcher, opts, output)
-	return &buf.Link{Reader: download, Writer: upload}, route
+	input, upload := pipe.New(opts...)
+	route := &buf.Link{Reader: input, Writer: output}
+	var writer buf.Writer = upload
+	if d, ok := dispatcher.(PipeAccounting); ok {
+		route, writer = d.WrapPipe(ctx, input, upload, output)
+	}
+	return &buf.Link{Reader: download, Writer: writer}, route
 }
 
 // RunLink routes the prepared end of a buffered pair. On failure wake both
