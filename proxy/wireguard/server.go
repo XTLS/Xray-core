@@ -246,7 +246,7 @@ func (s *Server) Start() error {
 		if s.streamSettings.FinalMask != nil {
 			pktConn, err = s.streamSettings.FinalMask.ListenPacket(ctx, &net.UDPAddr{IP: s.src.Address.IP(), Port: int(s.src.Port)})
 		} else {
-			pktConn, err = internet.ListenSystemPacket(ctx, &net.UDPAddr{IP: s.src.Address.IP(), Port: int(s.src.Port)}, s.streamSettings.SocketSettings)
+			pktConn, err = internet.ListenSystemUDP(ctx, &net.UDPAddr{IP: s.src.Address.IP(), Port: int(s.src.Port)}, s.streamSettings.SocketSettings)
 		}
 		if err != nil {
 			return nil, err

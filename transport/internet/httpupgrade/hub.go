@@ -173,7 +173,7 @@ func ListenHTTPUpgrade(ctx context.Context, address net.Address, port net.Port, 
 	if streamSettings.FinalMask != nil {
 		listener, err = streamSettings.FinalMask.Listen(ctx, addr)
 	} else {
-		listener, err = internet.ListenSystem(ctx, addr, streamSettings.SocketSettings)
+		listener, err = internet.ListenSystemTCP(ctx, addr, streamSettings.SocketSettings)
 	}
 	if err != nil {
 		return nil, errors.New("failed to listen ", addr.Network(), "(for HttpUpgrade) on ", address, ":", port).Base(err)

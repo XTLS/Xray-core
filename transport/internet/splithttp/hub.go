@@ -489,7 +489,7 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 		if streamSettings.FinalMask != nil {
 			pktConn, err = streamSettings.FinalMask.ListenPacket(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)})
 		} else {
-			pktConn, err = internet.ListenSystemPacket(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)}, streamSettings.SocketSettings)
+			pktConn, err = internet.ListenSystemUDP(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)}, streamSettings.SocketSettings)
 		}
 		if err != nil {
 			return nil, errors.New("failed to listen UDP for XHTTP/3 on ", address, ":", port).Base(err)
@@ -554,7 +554,7 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 		if streamSettings.FinalMask != nil {
 			l.listener, err = streamSettings.FinalMask.Listen(ctx, addr)
 		} else {
-			l.listener, err = internet.ListenSystem(ctx, addr, streamSettings.SocketSettings)
+			l.listener, err = internet.ListenSystemTCP(ctx, addr, streamSettings.SocketSettings)
 		}
 		if err != nil {
 			return nil, errors.New("failed to listen ", addr.Network(), " for XHTTP on ", address, ":", port).Base(err)

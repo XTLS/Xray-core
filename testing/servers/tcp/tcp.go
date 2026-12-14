@@ -30,7 +30,7 @@ func (server *Server) StartContext(ctx context.Context, sockopt *internet.Socket
 	if listenerAddr == nil {
 		listenerAddr = net.LocalHostIP
 	}
-	listener, err := internet.ListenSystem(ctx, &net.TCPAddr{
+	listener, err := internet.ListenSystemTCP(ctx, &net.TCPAddr{
 		IP:   listenerAddr.IP(),
 		Port: int(server.Port),
 	}, sockopt)

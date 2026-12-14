@@ -192,7 +192,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 				go func() {
 					ctx := xctx.ContextWithID(h.ctx, session.NewID())
 					for ctx.Err() == nil {
-						conn, err := dialer.DialStream(ctx, rec.Destination)
+						conn, err := dialer.DialTCP(ctx, rec.Destination)
 						if err != nil {
 							errors.LogWarningInner(ctx, err, "pre-connect failed")
 							continue
@@ -228,7 +228,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 	if conn == nil {
 		if err := retry.ExponentialBackoff(5, 200).On(func() error {
 			var err error
-			conn, err = dialer.DialStream(ctx, rec.Destination)
+			conn, err = dialer.DialTCP(ctx, rec.Destination)
 			if err != nil {
 				return err
 			}

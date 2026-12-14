@@ -172,9 +172,9 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, d internet.Dialer
 	conn := &outboundConn{
 		dialer: func() (stat.Connection, error) {
 			if dest.Network == net.Network_UDP {
-				return d.DialPacket(ctx, dest)
+				return d.DialUDP(ctx, dest)
 			}
-			return d.DialStream(ctx, dest)
+			return d.DialTCP(ctx, dest)
 		},
 		connReady: make(chan struct{}, 1),
 	}

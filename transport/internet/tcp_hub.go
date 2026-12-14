@@ -32,8 +32,8 @@ func NewOnceCloseListener(listener net.Listener) net.Listener {
 	return &onceCloseListener{Listener: listener, close: sync.OnceValue(listener.Close)}
 }
 
-// ListenStream listens for stream connections on an IP address or Unix socket.
-func ListenStream(ctx context.Context, address net.Address, port net.Port, settings *MemoryStreamConfig, handler ConnHandler) (Listener, error) {
+// ListenTCP listens for stream connections on an IP address or Unix socket.
+func ListenTCP(ctx context.Context, address net.Address, port net.Port, settings *MemoryStreamConfig, handler ConnHandler) (Listener, error) {
 	if settings == nil {
 		s, err := ToMemoryStreamConfig(nil)
 		if err != nil {
@@ -80,13 +80,13 @@ func ListenStream(ctx context.Context, address net.Address, port net.Port, setti
 // ListenSystem listens on a local address for incoming TCP connections.
 //
 // xray:api:beta
-func ListenSystem(ctx context.Context, addr net.Addr, sockopt *SocketConfig) (net.Listener, error) {
+func ListenSystemTCP(ctx context.Context, addr net.Addr, sockopt *SocketConfig) (net.Listener, error) {
 	return effectiveListener.Listen(ctx, addr, sockopt)
 }
 
-// ListenSystemPacket listens on a local address for incoming UDP connections.
+// ListenSystemUDP listens on a local address for incoming UDP connections.
 //
 // xray:api:beta
-func ListenSystemPacket(ctx context.Context, addr net.Addr, sockopt *SocketConfig) (net.PacketConn, error) {
+func ListenSystemUDP(ctx context.Context, addr net.Addr, sockopt *SocketConfig) (net.PacketConn, error) {
 	return effectiveListener.ListenPacket(ctx, addr, sockopt)
 }

@@ -46,19 +46,26 @@ func (c *TransportConfig) GetTypedSettings() (interface{}, error) {
 	return c.Settings.GetInstance()
 }
 
-func (c *TransportConfig) GetUnifiedProtocolName() string {
-	if c.ProtocolName == "tcp" {
+func normalizeProtocolName(name string) string {
+	switch name {
+	case "", "tcp":
 		return "raw"
+	case "splithttp":
+		return "xhttp"
+	default:
+		return name
 	}
-	return c.ProtocolName
+}
+
+func (c *TransportConfig) GetUnifiedProtocolName() string {
+	return normalizeProtocolName(c.ProtocolName)
 }
 
 func (c *StreamConfig) GetEffectiveProtocol() string {
-	if c == nil || len(c.ProtocolName) == 0 || c.ProtocolName == "tcp" {
+	if c == nil {
 		return "raw"
 	}
-
-	return c.ProtocolName
+	return normalizeProtocolName(c.ProtocolName)
 }
 
 func (c *StreamConfig) GetEffectiveTransportSettings() (interface{}, error) {

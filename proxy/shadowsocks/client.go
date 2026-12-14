@@ -63,9 +63,9 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 		var rawConn stat.Connection
 		var err error
 		if network == net.Network_UDP {
-			rawConn, err = dialer.DialPacket(ctx, dest)
+			rawConn, err = dialer.DialUDP(ctx, dest)
 		} else {
-			rawConn, err = dialer.DialStream(ctx, dest)
+			rawConn, err = dialer.DialTCP(ctx, dest)
 		}
 		if err != nil {
 			return err
