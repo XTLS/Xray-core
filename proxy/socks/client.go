@@ -101,7 +101,9 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 	if err := conn.SetDeadline(time.Now().Add(p.Timeouts.Handshake)); err != nil {
 		errors.LogInfoInner(ctx, err, "failed to set deadline for handshake")
 	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	udpRequest, err := ClientHandshake(request, conn, conn)
+	stop()
 	if err != nil {
 		return errors.New("failed to establish connection to server").Base(err)
 	}
@@ -115,19 +117,8 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 		errors.LogInfoInner(ctx, err, "failed to clear deadline after handshake")
 	}
 
-	var newCtx context.Context
-	var newCancel context.CancelFunc
-	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
-	}
-
 	ctx, cancel := context.WithCancel(ctx)
-	timer := signal.CancelAfterInactivity(ctx, func() {
-		cancel()
-		if newCancel != nil {
-			newCancel()
-		}
-	}, p.Timeouts.ConnectionIdle)
+	timer := signal.CancelAfterInactivity(ctx, cancel, p.Timeouts.ConnectionIdle)
 
 	var requestFunc func() error
 	var responseFunc func() error
@@ -158,10 +149,6 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 			reader := &UDPReader{Reader: udpConn}
 			return buf.Copy(reader, link.Writer, buf.UpdateActivity(timer))
 		}
-	}
-
-	if newCtx != nil {
-		ctx = newCtx
 	}
 
 	responseDonePost := task.OnSuccess(responseFunc, task.Close(link.Writer))

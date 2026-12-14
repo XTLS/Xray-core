@@ -113,6 +113,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 	}
 	if !native {
 		defer conn.Close()
+		defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	}
 
 	target := ob.Target
@@ -155,9 +156,6 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 
 	clientSession := encoding.NewClientSession(ctx, int64(behaviorSeed))
 	sessionPolicy := h.policyManager.ForLevel(request.User.Level)
-	if session.TimeoutOnlyFromContext(ctx) {
-		ctx = context.WithoutCancel(ctx)
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 	if native {

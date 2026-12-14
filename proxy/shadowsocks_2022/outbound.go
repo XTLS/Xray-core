@@ -91,26 +91,11 @@ func (o *Outbound) Process(ctx context.Context, link *buf.Link, dialer internet.
 	}
 	defer conn.Close()
 
-	var newCtx context.Context
-	var newCancel context.CancelFunc
-	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.WithoutCancel(ctx))
-	}
-
 	sessionPolicy := o.policyManager.ForLevel(0)
 	ctx, cancel := context.WithCancel(ctx)
-	timer := signal.CancelAfterInactivity(ctx, func() {
-		cancel()
-		if newCancel != nil {
-			newCancel()
-		}
-	}, sessionPolicy.Timeouts.ConnectionIdle)
+	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 
 	ctx = policy.ContextWithBufferPolicy(ctx, sessionPolicy.Buffer)
-
-	if newCtx != nil {
-		ctx = newCtx
-	}
 
 	if network == net.Network_TCP {
 		var clientSalt [32]byte
