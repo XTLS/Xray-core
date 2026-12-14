@@ -27,6 +27,8 @@ Packets are handled by Xray-core's own lightweight TCP/IP stack, which replaced 
 
 On Linux, as on Android, the TUN can also be a file descriptor handed over through the environment variable `xray.tun.fd` (or `XRAY_TUN_FD`), e.g. for lightweight or unprivileged setups.
 
+On Linux, set `XRAY_TUN_NAMESPACE=1` (or `xray.tun.namespace=1`) when that file descriptor belongs to a TUN in another network namespace. Set the inbound `name` to the actual interface name and `mtu` to the interface's MTU. Xray uses the descriptor for packet I/O without looking up the interface in its own namespace. Configure the interface, addresses, routes, and DNS in the TUN's namespace before starting Xray. This mode rejects `autoSystemRoutingTable`, `autoOutboundsInterface`, and `autoSystemDnsToGateway`.
+
 With `autoSystemRoutingTable`, Xray's own connections are kept out of the TUN through `autoOutboundsInterface` (then `"auto"` by default): each of their sockets is bound to another interface, the one named there, or with `"auto"` the one of the default route (Android needs the name). Linux and Android bind with `SO_BINDTODEVICE`, Windows with `IP_UNICAST_IF` and `IPV6_UNICAST_IF`, macOS and iOS with `IP_BOUND_IF` and `IPV6_BOUND_IF`, and FreeBSD switches them to another routing table (see [FreeBSD SUPPORT](#freebsd-support)). Connections to loopback addresses, TCP and UDP, stay unbound. If a socket cannot be bound, the connection fails rather than leave unbound, where it could loop back into the TUN (XTLS/Xray-core#7173).
 
 ### SYSTEM DNS ON LINUX AND FREEBSD (`autoSystemDnsToGateway`)
