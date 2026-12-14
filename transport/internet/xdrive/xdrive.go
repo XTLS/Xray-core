@@ -134,7 +134,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		r := lazyRing(session, depth, ids)
 		errors.LogInfo(ctx, "opened session ", session, " in ", depth, " slots")
 		first := make(chan []byte, 1) // Slot zero can arrive after the announcement deadline.
-		conn := newSlotConn(context.Background(), slots, r.Up, r.Down, p, nil, first, release)
+		conn := newSlotConn(ctx, slots, r.Up, r.Down, p, nil, first, release)
 		conn.publishWG.Go(func() {
 			announce, _ := json.Marshal(r)
 			file := driveFile{}
@@ -165,7 +165,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		return nil, errors.New("failed to announce session ", session).Base(err)
 	}
 	errors.LogInfo(ctx, "opened session ", session)
-	return newConn(context.Background(), wal, uplinkPrefix(session), downlinkPrefix(session), p, false, release), nil
+	return newConn(ctx, wal, uplinkPrefix(session), downlinkPrefix(session), p, false, release), nil
 }
 
 type Listener struct {

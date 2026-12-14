@@ -142,7 +142,7 @@ func (r *Router) ReloadRules(config *Config, shouldAppend bool) error {
 		}
 		existTags[rr.RuleTag] = true
 		if wh := rule.GetWebhook(); wh != nil {
-			notifier, err := NewWebhookNotifier(wh)
+			notifier, err := NewWebhookNotifier(r.ctx, wh)
 			if err != nil {
 				return err
 			}

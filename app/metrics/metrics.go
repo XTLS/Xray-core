@@ -19,6 +19,7 @@ import (
 )
 
 type MetricsHandler struct {
+	ctx          context.Context
 	ohm          outbound.Manager
 	statsManager *feature_stats.Instance
 	observer     observatory.Observatory
@@ -30,8 +31,9 @@ type MetricsHandler struct {
 }
 
 // NewMetricsHandler creates a new MetricsHandler based on the given config.
-func NewMetricsHandler(config *Config, manager outbound.Manager, stats *feature_stats.Instance, observer observatory.Observatory) *MetricsHandler {
+func NewMetricsHandler(ctx context.Context, config *Config, manager outbound.Manager, stats *feature_stats.Instance, observer observatory.Observatory) *MetricsHandler {
 	return &MetricsHandler{
+		ctx:          ctx,
 		ohm:          manager,
 		statsManager: stats,
 		observer:     observer,
@@ -51,7 +53,7 @@ func (p *MetricsHandler) Start() error {
 			return err
 		}
 		p.tcpListener = TCPlistener
-		errors.LogInfo(context.Background(), "Metrics server listening on ", p.listen)
+		errors.LogInfo(p.ctx, "Metrics server listening on ", p.listen)
 
 		go p.serve(TCPlistener, server)
 	}
@@ -71,16 +73,16 @@ func (p *MetricsHandler) Start() error {
 
 	go p.serve(listener, server)
 
-	if err := p.ohm.RemoveHandler(context.Background(), p.tag); err != nil {
-		errors.LogInfo(context.Background(), "failed to remove existing handler")
+	if err := p.ohm.RemoveHandler(p.ctx, p.tag); err != nil {
+		errors.LogInfo(p.ctx, "failed to remove existing handler")
 	}
 
-	if err := p.ohm.AddHandler(context.Background(), &Outbound{
+	if err := p.ohm.AddHandler(p.ctx, &Outbound{
 		tag:      p.tag,
 		listener: listener,
 	}); err != nil {
 		if closeErr := p.Close(); closeErr != nil {
-			errors.LogErrorInner(context.Background(), closeErr, "failed to close metrics server after start failure")
+			errors.LogErrorInner(p.ctx, closeErr, "failed to close metrics server after start failure")
 		}
 		return err
 	}
@@ -105,8 +107,8 @@ func (p *MetricsHandler) Close() error {
 		p.server = nil
 	}
 	if p.ohm != nil && p.tag != "" {
-		if err := p.ohm.RemoveHandler(context.Background(), p.tag); err != nil {
-			errors.LogInfo(context.Background(), "failed to remove metrics handler")
+		if err := p.ohm.RemoveHandler(p.ctx, p.tag); err != nil {
+			errors.LogInfo(p.ctx, "failed to remove metrics handler")
 		}
 	}
 	return errors.Combine(errs...)
@@ -114,7 +116,7 @@ func (p *MetricsHandler) Close() error {
 
 func (p *MetricsHandler) serve(listener xnet.Listener, server *http.Server) {
 	if err := server.Serve(listener); err != nil && !isClosedListenerError(err) {
-		errors.LogErrorInner(context.Background(), err, "failed to start metrics server")
+		errors.LogErrorInner(p.ctx, err, "failed to start metrics server")
 	}
 }
 
@@ -204,7 +206,7 @@ func (p *MetricsHandler) observatoryStatus() interface{} {
 		return nil
 	}
 	resp := map[string]*observatory.OutboundStatus{}
-	if o, err := p.observer.GetObservation(context.Background()); err != nil {
+	if o, err := p.observer.GetObservation(p.ctx); err != nil {
 		return err
 	} else {
 		for _, x := range o.(*observatory.ObservationResult).GetStatus() {
