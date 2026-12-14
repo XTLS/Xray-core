@@ -79,34 +79,48 @@ func (r *TCPResolver) read(reader io.Reader, p []byte) (l int, err error) {
 	return l, nil
 }
 
-func (r *TCPResolver) do(conn *net.Conn, buf *[4096 + 2]byte, p []byte) error {
-	var err error
-	if *conn == nil {
-		*conn, err = r.dialer.DialTCP(r.ctx, r.dest)
+type tcpResolverConn struct {
+	net.Conn
+	stop func() bool
+}
+
+func (c *tcpResolverConn) close() {
+	if c.Conn == nil {
+		return
+	}
+	conn := c.Conn
+	c.Conn = nil
+	stop := c.stop
+	c.stop = nil
+	if stop == nil || stop() {
+		_ = conn.Close()
+	}
+}
+
+func (r *TCPResolver) do(conn *tcpResolverConn, buf *[4096 + 2]byte, p []byte) error {
+	if conn.Conn == nil {
+		c, err := r.dialer.DialTCP(r.ctx, r.dest)
 		if err != nil {
-			*conn = nil
 			return err
 		}
-		r.setaddr((*conn).RemoteAddr())
+		conn.Conn = c
+		conn.stop = context.AfterFunc(r.ctx, func() { _ = c.Close() })
+		r.setaddr(c.RemoteAddr())
 	}
 
-	c := *conn
 	l := len(p)
 	buf[0] = byte(l >> 8)
 	buf[1] = byte(l)
 	copy(buf[2:], p)
-	_, err = c.Write(buf[:2+len(p)])
-	if err != nil {
-		c.Close()
-		*conn = nil
+	if _, err := conn.Write(buf[:2+len(p)]); err != nil {
+		conn.close()
 		return err
 	}
 
 	b := pool4K.Get().([]byte)
-	l, err = r.read(c, b)
+	l, err := r.read(conn, b)
 	if err != nil {
-		c.Close()
-		*conn = nil
+		conn.close()
 		pool4K.Put(b[:cap(b)])
 		return err
 	}
@@ -121,12 +135,8 @@ func (r *TCPResolver) do(conn *net.Conn, buf *[4096 + 2]byte, p []byte) error {
 func (r *TCPResolver) worker() {
 	defer r.wg.Done()
 
-	var conn net.Conn
-	defer func() {
-		if conn != nil {
-			_ = conn.Close()
-		}
-	}()
+	var conn tcpResolverConn
+	defer conn.close()
 	var buf [4096 + 2]byte
 	var p []byte
 	for {
