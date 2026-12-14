@@ -317,7 +317,9 @@ func (m *clientManager) clean() {
 			c.clean(force)
 			if force {
 				m.Lock()
-				delete(m.m, k)
+				if m.m[k] == c {
+					delete(m.m, k)
+				}
 				m.Unlock()
 			}
 		}
