@@ -17,6 +17,7 @@ import (
 	"github.com/apernet/quic-go/http3"
 	"github.com/apernet/quic-go/quicvarint"
 	"github.com/xtls/xray-core/common"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
@@ -166,10 +167,8 @@ type Listener struct {
 }
 
 func (l *Listener) handleClient(conn *quic.Conn) {
-	clientCtx, cancel := context.WithCancel(l.ctx)
+	clientCtx, cancel := xctx.ContextWithParents(l.ctx, conn.Context())
 	defer cancel()
-	stop := context.AfterFunc(conn.Context(), cancel)
-	defer stop()
 	handler := &httpHandler{
 		ctx:         clientCtx,
 		validator:   l.validator,
