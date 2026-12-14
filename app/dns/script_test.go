@@ -171,8 +171,10 @@ end
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	server := &DNS{
-		ctx:      context.Background(),
+		ctx:      ctx,
+		cancel:   cancel,
 		hosts:    hosts,
 		ipOption: &option,
 		script:   engine,
@@ -300,8 +302,10 @@ end
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	server := &DNS{
-		ctx:      context.Background(),
+		ctx:      ctx,
+		cancel:   cancel,
 		hosts:    hosts,
 		ipOption: &option,
 		script:   engine,
