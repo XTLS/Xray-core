@@ -1,4 +1,4 @@
-package udp
+package internet
 
 import (
 	"context"
@@ -18,21 +18,21 @@ import (
 	"github.com/xtls/xray-core/common/signal/done"
 )
 
-type ResponseCallback func(ctx context.Context, packet *udp.Packet)
+type UDPResponseCallback func(ctx context.Context, packet *udp.Packet)
 
-type connEntry struct {
+type udpConnEntry struct {
 	link   *buf.Link
 	timer  *signal.ActivityTimer
 	cancel context.CancelFunc
 	closed atomic.Bool
 }
 
-func (c *connEntry) Close() error {
+func (c *udpConnEntry) Close() error {
 	c.timer.SetTimeout(0)
 	return nil
 }
 
-func (c *connEntry) terminate() {
+func (c *udpConnEntry) terminate() {
 	if c.closed.Swap(true) {
 		panic("terminate called more than once")
 	}
@@ -41,23 +41,23 @@ func (c *connEntry) terminate() {
 	common.Interrupt(c.link.Writer)
 }
 
-type Dispatcher struct {
+type UDPDispatcher struct {
 	sync.RWMutex
-	conn       *connEntry
+	conn       *udpConnEntry
 	dispatcher routing.Dispatcher
-	callback   ResponseCallback
+	callback   UDPResponseCallback
 	callClose  func() error
 	closed     bool
 }
 
-func NewDispatcher(dispatcher routing.Dispatcher, callback ResponseCallback) *Dispatcher {
-	return &Dispatcher{
+func NewUDPDispatcher(dispatcher routing.Dispatcher, callback UDPResponseCallback) *UDPDispatcher {
+	return &UDPDispatcher{
 		dispatcher: dispatcher,
 		callback:   callback,
 	}
 }
 
-func (v *Dispatcher) RemoveRay() {
+func (v *UDPDispatcher) RemoveRay() {
 	v.Lock()
 	defer v.Unlock()
 	v.closed = true
@@ -67,7 +67,7 @@ func (v *Dispatcher) RemoveRay() {
 	}
 }
 
-func (v *Dispatcher) getInboundRay(ctx context.Context, dest net.Destination) (*connEntry, error) {
+func (v *UDPDispatcher) getInboundRay(ctx context.Context, dest net.Destination) (*udpConnEntry, error) {
 	v.Lock()
 	defer v.Unlock()
 
@@ -93,18 +93,18 @@ func (v *Dispatcher) getInboundRay(ctx context.Context, dest net.Destination) (*
 		return nil, errors.New("failed to dispatch request to ", dest).Base(err)
 	}
 
-	entry := &connEntry{
+	entry := &udpConnEntry{
 		link:   link,
 		cancel: cancel,
 	}
 
 	entry.timer = signal.CancelAfterInactivity(ctx, entry.terminate, time.Minute)
 	v.conn = entry
-	go handleInput(ctx, entry, dest, v.callback, v.callClose)
+	go handleUDPInput(ctx, entry, dest, v.callback, v.callClose)
 	return entry, nil
 }
 
-func (v *Dispatcher) Dispatch(ctx context.Context, destination net.Destination, payload *buf.Buffer) {
+func (v *UDPDispatcher) Dispatch(ctx context.Context, destination net.Destination, payload *buf.Buffer) {
 	// TODO: Add user to destString
 	errors.LogDebug(ctx, "dispatch request to: ", destination)
 
@@ -123,7 +123,7 @@ func (v *Dispatcher) Dispatch(ctx context.Context, destination net.Destination, 
 	}
 }
 
-func handleInput(ctx context.Context, conn *connEntry, dest net.Destination, callback ResponseCallback, callClose func() error) {
+func handleUDPInput(ctx context.Context, conn *udpConnEntry, dest net.Destination, callback UDPResponseCallback, callClose func() error) {
 	defer func() {
 		conn.Close()
 		if callClose != nil {
@@ -163,21 +163,21 @@ func handleInput(ctx context.Context, conn *connEntry, dest net.Destination, cal
 	}
 }
 
-type dispatcherConn struct {
-	dispatcher *Dispatcher
+type udpDispatcherConn struct {
+	dispatcher *UDPDispatcher
 	cache      chan *udp.Packet
 	done       *done.Instance
 	ctx        context.Context
 }
 
-func DialDispatcher(ctx context.Context, dispatcher routing.Dispatcher) (net.PacketConn, error) {
-	c := &dispatcherConn{
+func DialUDPDispatcher(ctx context.Context, dispatcher routing.Dispatcher) (net.PacketConn, error) {
+	c := &udpDispatcherConn{
 		cache: make(chan *udp.Packet, 16),
 		done:  done.New(),
 		ctx:   ctx,
 	}
 
-	d := &Dispatcher{
+	d := &UDPDispatcher{
 		dispatcher: dispatcher,
 		callback:   c.callback,
 		callClose:  c.Close,
@@ -186,7 +186,7 @@ func DialDispatcher(ctx context.Context, dispatcher routing.Dispatcher) (net.Pac
 	return c, nil
 }
 
-func (c *dispatcherConn) callback(ctx context.Context, packet *udp.Packet) {
+func (c *udpDispatcherConn) callback(ctx context.Context, packet *udp.Packet) {
 	select {
 	case <-c.done.Wait():
 		packet.Payload.Release()
@@ -198,7 +198,7 @@ func (c *dispatcherConn) callback(ctx context.Context, packet *udp.Packet) {
 	}
 }
 
-func (c *dispatcherConn) ReadFrom(p []byte) (int, net.Addr, error) {
+func (c *udpDispatcherConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	var packet *udp.Packet
 s:
 	select {
@@ -217,7 +217,7 @@ s:
 	}, nil
 }
 
-func (c *dispatcherConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+func (c *udpDispatcherConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	buffer := buf.New()
 	raw := buffer.Extend(buf.Size)
 	n := copy(raw, p)
@@ -229,25 +229,25 @@ func (c *dispatcherConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	return n, nil
 }
 
-func (c *dispatcherConn) Close() error {
+func (c *udpDispatcherConn) Close() error {
 	return c.done.Close()
 }
 
-func (c *dispatcherConn) LocalAddr() net.Addr {
+func (c *udpDispatcherConn) LocalAddr() net.Addr {
 	return &net.UDPAddr{
 		IP:   []byte{0, 0, 0, 0},
 		Port: 0,
 	}
 }
 
-func (c *dispatcherConn) SetDeadline(t time.Time) error {
+func (c *udpDispatcherConn) SetDeadline(t time.Time) error {
 	return nil
 }
 
-func (c *dispatcherConn) SetReadDeadline(t time.Time) error {
+func (c *udpDispatcherConn) SetReadDeadline(t time.Time) error {
 	return nil
 }
 
-func (c *dispatcherConn) SetWriteDeadline(t time.Time) error {
+func (c *udpDispatcherConn) SetWriteDeadline(t time.Time) error {
 	return nil
 }

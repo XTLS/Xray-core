@@ -1,4 +1,4 @@
-package udp_test
+package internet_test
 
 import (
 	"context"
@@ -11,26 +11,26 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol/udp"
-	. "github.com/xtls/xray-core/transport/internet/udp"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
-type TestDispatcher struct {
+type testUDPDispatcher struct {
 	OnDispatch func(ctx context.Context, dest net.Destination) (*buf.Link, error)
 }
 
-func (d *TestDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
+func (d *testUDPDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	return d.OnDispatch(ctx, dest)
 }
 
-func (d *TestDispatcher) DispatchLink(ctx context.Context, destination net.Destination, outbound *buf.Link) error {
+func (d *testUDPDispatcher) DispatchLink(ctx context.Context, destination net.Destination, outbound *buf.Link) error {
 	return nil
 }
 
-func (d *TestDispatcher) Start() error {
+func (d *testUDPDispatcher) Start() error {
 	return nil
 }
 
-func (d *TestDispatcher) Close() error {
+func (d *testUDPDispatcher) Close() error {
 	return nil
 }
 
@@ -51,7 +51,7 @@ func TestSameDestinationDispatching(t *testing.T) {
 	}()
 
 	var count uint32
-	td := &TestDispatcher{
+	td := &testUDPDispatcher{
 		OnDispatch: func(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 			atomic.AddUint32(&count, 1)
 			return &buf.Link{Reader: downlinkReader, Writer: uplinkWriter}, nil
@@ -63,7 +63,7 @@ func TestSameDestinationDispatching(t *testing.T) {
 	b.WriteString("abcd")
 
 	var msgCount uint32
-	dispatcher := NewDispatcher(td, func(ctx context.Context, packet *udp.Packet) {
+	dispatcher := internet.NewUDPDispatcher(td, func(ctx context.Context, packet *udp.Packet) {
 		atomic.AddUint32(&msgCount, 1)
 	})
 
