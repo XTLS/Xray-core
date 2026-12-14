@@ -112,7 +112,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 	instance := runtime.MustFromContext(ctx)
 	handler := &Handler{
 		policyManager:  instance.Policy,
-		clients:        vmess.NewTimedUserValidator(),
+		clients:        vmess.NewTimedUserValidator(ctx),
 		usersByEmail:   newUserByEmail(config.GetDefaultValue()),
 		sessionHistory: encoding.NewSessionHistory(),
 	}

@@ -38,7 +38,7 @@ type Server struct {
 // NewServer creates a new trojan inbound handler.
 func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	instance := runtime.MustFromContext(ctx)
-	validator := new(Validator)
+	validator := NewValidator(ctx)
 	for _, user := range config.Users {
 		u, err := user.ToMemoryUser()
 		if err != nil {

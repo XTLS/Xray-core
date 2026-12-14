@@ -31,7 +31,7 @@ type Server struct {
 // NewServer create a new Shadowsocks server.
 func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	instance := runtime.MustFromContext(ctx)
-	validator := new(Validator)
+	validator := NewValidator(ctx)
 	for _, user := range config.Users {
 		u, err := user.ToMemoryUser()
 		if err != nil {
@@ -150,7 +150,7 @@ func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dis
 			var err error
 
 			if inbound.User != nil {
-				validator := new(Validator)
+				validator := NewValidator(ctx)
 				validator.Add(inbound.User)
 				request, data, err = DecodeUDPPacket(validator, payload)
 			} else {

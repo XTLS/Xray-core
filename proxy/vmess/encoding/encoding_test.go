@@ -51,7 +51,7 @@ func TestRequestSerialization(t *testing.T) {
 	sessionHistory := NewSessionHistory()
 	defer common.Close(sessionHistory)
 
-	userValidator := vmess.NewTimedUserValidator()
+	userValidator := vmess.NewTimedUserValidator(t.Context())
 	userValidator.Add(user)
 	defer common.Close(userValidator)
 
@@ -100,7 +100,7 @@ func TestInvalidRequest(t *testing.T) {
 	sessionHistory := NewSessionHistory()
 	defer common.Close(sessionHistory)
 
-	userValidator := vmess.NewTimedUserValidator()
+	userValidator := vmess.NewTimedUserValidator(t.Context())
 	userValidator.Add(user)
 	defer common.Close(userValidator)
 
@@ -140,7 +140,7 @@ func TestMuxRequest(t *testing.T) {
 	sessionHistory := NewSessionHistory()
 	defer common.Close(sessionHistory)
 
-	userValidator := vmess.NewTimedUserValidator()
+	userValidator := vmess.NewTimedUserValidator(t.Context())
 	userValidator.Add(user)
 	defer common.Close(userValidator)
 
