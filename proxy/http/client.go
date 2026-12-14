@@ -34,6 +34,10 @@ type Client struct {
 	server        *protocol.ServerSpec
 	policyManager *policy.Instance
 	header        []*Header
+
+	cachedH2Mu sync.Mutex
+	cachedH2   *h2Conn
+	closed     bool
 }
 
 type h2Conn struct {
@@ -41,10 +45,18 @@ type h2Conn struct {
 	h2Conn  *http2.ClientConn
 }
 
-var (
-	cachedH2Mutex sync.Mutex
-	cachedH2Conns map[net.Destination]h2Conn
-)
+// Close implements common.Closable.
+func (c *Client) Close() error {
+	c.cachedH2Mu.Lock()
+	c.closed = true
+	cached := c.cachedH2
+	c.cachedH2 = nil
+	c.cachedH2Mu.Unlock()
+	if cached != nil {
+		return cached.h2Conn.Close()
+	}
+	return nil
+}
 
 // NewClient create a new http client based on the given config.
 func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
@@ -106,7 +118,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 	}
 
 	if err := retry.ExponentialBackoff(5, 100).On(func() error {
-		netConn, err := setUpHTTPTunnel(ctx, dest, targetAddr, user, dialer, header, firstPayload)
+		netConn, err := c.setUpHTTPTunnel(ctx, dest, targetAddr, user, dialer, header, firstPayload)
 		if netConn != nil {
 			if _, ok := netConn.(*http2Conn); !ok {
 				if _, err := netConn.Write(firstPayload); err != nil {
@@ -196,7 +208,7 @@ func fillRequestHeader(ctx context.Context, header []*Header) ([]*Header, error)
 }
 
 // setUpHTTPTunnel will create a socket tunnel via HTTP CONNECT method
-func setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, user *protocol.MemoryUser, dialer internet.Dialer, header []*Header, firstPayload []byte) (net.Conn, error) {
+func (c *Client) setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, user *protocol.MemoryUser, dialer internet.Dialer, header []*Header, firstPayload []byte) (net.Conn, error) {
 	req := &http.Request{
 		Method: http.MethodConnect,
 		URL:    &url.URL{Host: target},
@@ -278,11 +290,11 @@ func setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, u
 		return newHTTP2Conn(rawConn, pw, resp.Body), nil
 	}
 
-	cachedH2Mutex.Lock()
-	cachedConn, cachedConnFound := cachedH2Conns[dest]
-	cachedH2Mutex.Unlock()
+	c.cachedH2Mu.Lock()
+	cachedConn := c.cachedH2
+	c.cachedH2Mu.Unlock()
 
-	if cachedConnFound {
+	if cachedConn != nil {
 		rc, cc := cachedConn.rawConn, cachedConn.h2Conn
 		if cc.CanTakeNewRequest() {
 			proxyConn, err := connectHTTP2(rc, cc)
@@ -333,16 +345,17 @@ func setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, u
 			return nil, err
 		}
 
-		cachedH2Mutex.Lock()
-		if cachedH2Conns == nil {
-			cachedH2Conns = make(map[net.Destination]h2Conn)
+		c.cachedH2Mu.Lock()
+		if c.closed {
+			c.cachedH2Mu.Unlock()
+			_ = h2clientConn.Close()
+			return nil, context.Canceled
 		}
-
-		cachedH2Conns[dest] = h2Conn{
+		c.cachedH2 = &h2Conn{
 			rawConn: rawConn,
 			h2Conn:  h2clientConn,
 		}
-		cachedH2Mutex.Unlock()
+		c.cachedH2Mu.Unlock()
 
 		return proxyConn, err
 	default:

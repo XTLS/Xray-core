@@ -13,6 +13,7 @@ import (
 
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
+	"github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
@@ -336,6 +337,12 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 
 	datagram := DatagramFromContext(ctx)
 	dest.Network = net.Network_UDP
+	handler := outbound.FromContext(ctx)
+	if handler != nil {
+		if err := handler.Ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 
 	initmanager.Do(func() {
 		manager = &clientManager{
@@ -365,6 +372,16 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 				quicParams:   streamSettings.QuicParams,
 			}
 			manager.m[dialerConfKey] = c
+			if handler != nil {
+				context.AfterFunc(handler.Ctx, func() {
+					manager.Lock()
+					if manager.m[dialerConfKey] == c {
+						delete(manager.m, dialerConfKey)
+					}
+					manager.Unlock()
+					c.clean(true)
+				})
+			}
 		}
 		manager.Unlock()
 	}

@@ -28,6 +28,11 @@ type TCPNameServer struct {
 	clientIP        net.IP
 }
 
+// Close implements common.Closable.
+func (s *TCPNameServer) Close() error {
+	return s.cacheController.Close()
+}
+
 // NewTCPNameServer creates DNS over TCP server object for remote resolving.
 func NewTCPNameServer(
 	url *url.URL,
