@@ -3,9 +3,12 @@ package routing
 import (
 	"context"
 	"io"
+	"sync"
+	"sync/atomic"
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/pipe"
@@ -31,12 +34,11 @@ func NewLinkPair(ctx context.Context, dispatcher Dispatcher) (*buf.Link, *buf.Li
 	opts := pipe.OptionsFromContext(ctx)
 	download, output := pipe.New(opts...)
 	input, upload := pipe.New(opts...)
-	route := &buf.Link{Reader: input, Writer: output}
-	var writer buf.Writer = upload
 	if d, ok := dispatcher.(PipeAccounting); ok {
-		route, writer = d.WrapPipe(ctx, input, upload, output)
+		route, writer := d.WrapPipe(ctx, input, upload, output)
+		return &buf.Link{Reader: download, Writer: writer}, route
 	}
-	return &buf.Link{Reader: download, Writer: writer}, route
+	return &buf.Link{Reader: download, Writer: upload}, &buf.Link{Reader: input, Writer: output}
 }
 
 // RunLink routes the prepared end of a buffered pair. On failure wake both
@@ -50,13 +52,10 @@ func RunLink(ctx context.Context, dispatcher Dispatcher, dest net.Destination, r
 	}
 }
 
-type dialStops struct {
-	caller, owner func() bool
-}
+type dialClose func()
 
-func (s dialStops) Close() error {
-	s.caller()
-	s.owner()
+func (close dialClose) Close() error {
+	close()
 	return nil
 }
 
@@ -67,21 +66,38 @@ func Dial(ctx context.Context, dispatcher Dispatcher, dest net.Destination, owne
 	if !dest.IsValid() {
 		panic("Dispatcher: Invalid destination.")
 	}
+	var cancel context.CancelFunc
+	if owner != nil {
+		ctx, cancel = xctx.ContextWithParents(ctx, owner)
+	}
 	link, route := NewLinkPair(ctx, dispatcher)
 	reader := cnc.ConnectionOutputMulti(link.Reader)
 	if dest.Network != net.Network_TCP {
 		reader = cnc.ConnectionOutputMultiUDP(link.Reader)
 	}
-	var stops io.Closer
-	if owner != nil {
-		// A deferred reply can outlive DispatchLink. On an ordinary Close,
-		// detach both hooks and let the outbound drain the queued upload.
-		abort := func() {
+	var onClose io.Closer
+	dispatch := func() { RunLink(ctx, dispatcher, dest, route) }
+	if cancel != nil {
+		stop := context.AfterFunc(ctx, func() {
 			common.Interrupt(link.Reader)
 			common.Interrupt(link.Writer)
+		})
+		// Ordinary Close lets accepted upload drain. A reply can outlive
+		// DispatchLink, so release the owner binding after both sides finish.
+		var halfDone atomic.Bool
+		finish := func() {
+			if halfDone.Swap(true) {
+				stop()
+				cancel()
+			}
 		}
-		stops = dialStops{context.AfterFunc(ctx, abort), context.AfterFunc(owner, abort)}
+		onClose = dialClose(sync.OnceFunc(finish))
+		go func() {
+			defer finish()
+			dispatch()
+		}()
+	} else {
+		go dispatch()
 	}
-	go RunLink(ctx, dispatcher, dest, route)
-	return cnc.NewConnection(cnc.ConnectionInputMulti(link.Writer), reader, cnc.ConnectionOnClose(stops))
+	return cnc.NewConnection(cnc.ConnectionInputMulti(link.Writer), reader, cnc.ConnectionOnClose(onClose))
 }

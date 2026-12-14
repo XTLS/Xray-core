@@ -204,7 +204,7 @@ type udpDispatcherConn struct {
 	cacheMu    sync.Mutex
 }
 
-func DialUDPDispatcher(ctx context.Context, dispatcher routing.Dispatcher, owner context.Context) (net.PacketConn, error) {
+func DialUDPDispatcher(ctx context.Context, dispatcher routing.Dispatcher, owner context.Context) net.PacketConn {
 	ctx, cancel := xctx.ContextWithParents(ctx, owner)
 	c := &udpDispatcherConn{
 		cache:  make(chan *udp.Packet, 16),
@@ -220,7 +220,7 @@ func DialUDPDispatcher(ctx context.Context, dispatcher routing.Dispatcher, owner
 	}
 	c.dispatcher = d
 	context.AfterFunc(ctx, func() { c.Close() })
-	return c, nil
+	return c
 }
 
 func (c *udpDispatcherConn) callback(ctx context.Context, packet *udp.Packet) {

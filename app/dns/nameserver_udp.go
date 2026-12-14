@@ -39,6 +39,10 @@ type udpDnsRequest struct {
 
 // NewClassicNameServer creates udp server object for remote resolving.
 func NewClassicNameServer(address net.Destination, dispatcher routing.Dispatcher, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) *ClassicNameServer {
+	return newClassicNameServer(address, dispatcher, false, disableCache, serveStale, serveExpiredTTL, clientIP)
+}
+
+func newClassicNameServer(address net.Destination, dispatcher routing.Dispatcher, local bool, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) *ClassicNameServer {
 	// default to 53 if unspecific
 	if address.Port == 0 {
 		address.Port = net.Port(53)
@@ -54,7 +58,12 @@ func NewClassicNameServer(address net.Destination, dispatcher routing.Dispatcher
 		Interval: time.Minute,
 		Execute:  s.RequestsCleanup,
 	}
-	s.udpServer = internet.NewUDPDispatcher(dispatcher, s.HandleResponse)
+	if local {
+		s.udpServer = internet.NewLocalUDPDispatcher(s.HandleResponse)
+		s.cacheController.name = "UDPL//" + s.address.NetAddr()
+	} else {
+		s.udpServer = internet.NewUDPDispatcher(dispatcher, s.HandleResponse)
+	}
 
 	errors.LogInfo(context.Background(), "DNS: created UDP client initialized for ", address.NetAddr())
 	return s
@@ -78,12 +87,7 @@ func NewUDPNameServer(url *url.URL, dispatcher routing.Dispatcher, local bool, d
 			return nil, err
 		}
 	}
-	s := NewClassicNameServer(net.UDPDestination(net.ParseAddress(url.Hostname()), port), dispatcher, disableCache, serveStale, serveExpiredTTL, clientIP)
-	if local {
-		s.udpServer = internet.NewLocalUDPDispatcher(s.HandleResponse)
-		s.cacheController.name = "UDPL//" + s.address.NetAddr()
-	}
-	return s, nil
+	return newClassicNameServer(net.UDPDestination(net.ParseAddress(url.Hostname()), port), dispatcher, local, disableCache, serveStale, serveExpiredTTL, clientIP), nil
 }
 
 // Name implements Server.

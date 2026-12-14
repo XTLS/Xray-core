@@ -61,5 +61,5 @@ func DialUDP(ctx context.Context, v *Instance) (net.PacketConn, error) {
 		return nil, errors.New("routing.Dispatcher is not registered in Xray core")
 	}
 	// Before the first WriteTo there is no outbound to propagate shutdown.
-	return internet.DialUDPDispatcher(ctx, dispatcher, v.Ctx)
+	return internet.DialUDPDispatcher(ctx, dispatcher, v.Ctx), nil
 }
