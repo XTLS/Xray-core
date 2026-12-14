@@ -287,7 +287,7 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 		s.AddComponents(commander.New(ctx, apps.commander, services))
 	}
 	if apps.metrics != nil {
-		handler := metrics.NewMetricsHandler(apps.metrics, s.Outbound, s.Stats, s.Observatory)
+		handler := metrics.NewMetricsHandler(ctx, apps.metrics, s.Outbound, s.Stats, s.Observatory)
 		s.AddComponents(handler)
 	}
 	s.AddComponents(observers...)

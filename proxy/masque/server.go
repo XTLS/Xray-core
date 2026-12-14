@@ -175,7 +175,7 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 		local:      local,
 		tunnels:    make(map[netip.Addr]*serverTunnel),
 	}
-	dev, _, err := wireguard.CreateNetTUN(local, nil, mtu, s)
+	dev, _, err := wireguard.CreateNetTUN(ctx, local, nil, mtu, s)
 	if err != nil {
 		return nil, err
 	}

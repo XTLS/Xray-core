@@ -116,7 +116,7 @@ func (s *Server) processTCP(ctx context.Context, conn stat.Connection, dispatche
 		Reader: buf.NewReader(conn),
 		Buffer: buf.MultiBuffer{buf.FromBytes(firstbyte)},
 	}
-	request, tempUDPConn, err := svrSession.Handshake(reader, conn)
+	request, tempUDPConn, err := svrSession.Handshake(ctx, reader, conn)
 	defer common.CloseIfExists(tempUDPConn)
 	if err != nil {
 		if inbound.Source.IsValid() {
