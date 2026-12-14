@@ -95,9 +95,15 @@ func (s *Instance) Start() error {
 	}
 	s.running.Store(true)
 	for _, component := range s.components {
+		if err := s.Ctx.Err(); err != nil {
+			return errors.Combine(err, s.closeLocked())
+		}
 		if err := component.Start(); err != nil {
 			return errors.Combine(err, s.closeLocked())
 		}
+	}
+	if err := s.Ctx.Err(); err != nil {
+		return errors.Combine(err, s.closeLocked())
 	}
 	// Keep the core startup message used by launchers to detect readiness.
 	if xlog.GetSeverity() >= xlog.Severity_Warning {
