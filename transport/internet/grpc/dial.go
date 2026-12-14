@@ -71,13 +71,17 @@ func dialgRPC(ctx context.Context, dest net.Destination, streamSettings *interne
 }
 
 func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (*grpc.ClientConn, error) {
-	ownerCtx := outbound.FromContext(ctx).Ctx
-	if err := ownerCtx.Err(); err != nil {
-		return nil, err
+	handler := outbound.FromContext(ctx)
+	if handler == nil {
+		return nil, errors.New("gRPC dial requires an outbound handler")
 	}
 
 	globalDialerAccess.Lock()
 	defer globalDialerAccess.Unlock()
+
+	if err := handler.Ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	if globalDialerMap == nil {
 		globalDialerMap = make(map[dialerConf]*grpc.ClientConn)
@@ -201,7 +205,7 @@ func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *in
 	setUserAgent(conn, userAgent)
 	conn.Connect()
 	globalDialerMap[key] = conn
-	context.AfterFunc(ownerCtx, func() {
+	context.AfterFunc(handler.Ctx, func() {
 		globalDialerAccess.Lock()
 		if globalDialerMap[key] == conn {
 			delete(globalDialerMap, key)
