@@ -725,7 +725,7 @@ func UnwrapRawConn(conn net.Conn) (net.Conn, stats.Counter, stats.Counter) {
 }
 
 // spliceChunkSize bounds one splice ReadFrom call so traffic stats are updated while a long connection is still open.
-const spliceChunkSize = 64 * 1024
+const spliceChunkSize = 5 * 1024 * 1024
 
 // CopyRawConnIfExist use the most efficient copy method.
 // - If caller don't want to turn on splice, do not pass in both reader conn and writer conn
