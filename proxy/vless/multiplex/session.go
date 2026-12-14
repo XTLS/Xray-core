@@ -190,8 +190,8 @@ func (s *Session) closeLocked(x *inboundFlow, failed, local bool) {
 
 var XUDPManager = struct {
 	sync.Mutex
-	Map map[[8]byte]*inboundFlow
-}{Map: make(map[[8]byte]*inboundFlow)}
+	Map map[xudpKey]*inboundFlow
+}{Map: make(map[xudpKey]*inboundFlow)}
 
 func init() { time.AfterFunc(time.Minute, scheduleXUDPSweep) }
 
@@ -203,11 +203,11 @@ func scheduleXUDPSweep() {
 func sweepXUDP(now time.Time) {
 	var expired []*inboundFlow
 	XUDPManager.Lock()
-	for id, x := range XUDPManager.Map {
+	for key, x := range XUDPManager.Map {
 		x.access.Lock()
 		if x.binding == nil && !x.Expire.IsZero() && now.After(x.Expire) {
 			expired = append(expired, x)
-			delete(XUDPManager.Map, id)
+			delete(XUDPManager.Map, key)
 		}
 		x.access.Unlock()
 	}

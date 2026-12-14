@@ -11,8 +11,24 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 )
+
+// xudpKey names a flow by its user and its global ID. A global ID comes from
+// the client, so it only rebinds a flow of the same user.
+type xudpKey struct {
+	user     *protocol.MemoryUser
+	globalID [8]byte
+}
+
+func xudpKeyFromContext(ctx context.Context, globalID [8]byte) xudpKey {
+	key := xudpKey{globalID: globalID}
+	if inbound := session.InboundFromContext(ctx); inbound != nil {
+		key.user = inbound.User
+	}
+	return key
+}
 
 // inboundFlow owns native route input and persistent binding state. Its response
 // packet response mailbox retains native bytes until the physical sender claims them.
@@ -29,11 +45,12 @@ type inboundFlow struct {
 	limit                     int32
 	binding                   *Session
 	GlobalID                  [8]byte
+	key                       xudpKey
 	Expire                    time.Time
 }
 
 func newInboundFlow(ctx context.Context, id [8]byte) *inboundFlow {
-	x := &inboundFlow{limit: policy.BufferPolicyFromContext(ctx).PerConnection, GlobalID: id}
+	x := &inboundFlow{limit: policy.BufferPolicyFromContext(ctx).PerConnection, GlobalID: id, key: xudpKeyFromContext(ctx, id)}
 	x.requestWake.L, x.responseWake.L = &x.access, &x.access
 	return x
 }
@@ -259,9 +276,10 @@ func (w *ServerWorker) bindXUDP(ctx context.Context, meta *FrameMetadata, reader
 		return err
 	}
 	ctx = session.ContextWithTimeoutOnly(ctx, true)
+	key := xudpKeyFromContext(ctx, meta.GlobalID)
 	XUDPManager.Lock()
 	for {
-		x := XUDPManager.Map[meta.GlobalID]
+		x := XUDPManager.Map[key]
 		fresh := x == nil
 		if fresh {
 			x = newInboundFlow(ctx, meta.GlobalID)
@@ -294,7 +312,7 @@ func (w *ServerWorker) bindXUDP(ctx context.Context, meta *FrameMetadata, reader
 		}
 		w.invalidateUnknownLocked(s.ID)
 		w.sessions[s.ID] = s
-		XUDPManager.Map[meta.GlobalID] = x
+		XUDPManager.Map[key] = x
 		x.binding, x.Expire = s, time.Time{}
 		w.scheduleLocked(s)
 		w.Unlock()
@@ -309,7 +327,7 @@ func (w *ServerWorker) bindXUDP(ctx context.Context, meta *FrameMetadata, reader
 		x.access.Lock()
 		w.Lock()
 		live := !w.Closed() && w.sessions[s.ID] == s && x.binding == s && s.phase == outputStarting
-		current := XUDPManager.Map[meta.GlobalID]
+		current := XUDPManager.Map[key]
 		restart := err != nil && !fresh
 		retry := restart && live && (current == x || current == nil)
 		admitted := live && current == x
@@ -319,7 +337,7 @@ func (w *ServerWorker) bindXUDP(ctx context.Context, meta *FrameMetadata, reader
 				x.responseErr = io.ErrClosedPipe
 				x.response = buf.ReleaseMulti(x.response)
 				x.responseWake.Broadcast()
-				delete(XUDPManager.Map, meta.GlobalID)
+				delete(XUDPManager.Map, key)
 			}
 		} else if admitted {
 			w.count++

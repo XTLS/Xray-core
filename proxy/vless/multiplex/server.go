@@ -27,8 +27,8 @@ func (w *ServerWorker) dispatchFlow(ctx context.Context, dest net.Destination, f
 	if err := w.dispatch(ctx, dest, &buf.Link{Reader: flow, Writer: output}); err != nil {
 		if flow.GlobalID != [8]byte{} {
 			XUDPManager.Lock()
-			if XUDPManager.Map[flow.GlobalID] == flow {
-				delete(XUDPManager.Map, flow.GlobalID)
+			if XUDPManager.Map[flow.key] == flow {
+				delete(XUDPManager.Map, flow.key)
 			}
 			XUDPManager.Unlock()
 		}
