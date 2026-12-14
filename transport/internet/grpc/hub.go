@@ -54,9 +54,6 @@ func (l Listener) Addr() net.Addr {
 }
 
 func Listen(ctx context.Context, address net.Address, port net.Port, settings *internet.MemoryStreamConfig, handler internet.ConnHandler) (internet.Listener, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	grpcSettings := settings.ProtocolSettings.(*Config)
 	var addr net.Addr
 	if port == 0 {

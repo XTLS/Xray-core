@@ -60,9 +60,6 @@ type ConnExpire struct {
 func New(ctx context.Context, config *Config) (*Handler, error) {
 	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
-	if parent == nil {
-		return nil, errors.New("VLESS requires an outbound handler")
-	}
 	streamSettings := parent.StreamSettings
 	if config.Vnext == nil {
 		return nil, errors.New(`no vnext found`)

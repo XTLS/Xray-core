@@ -209,9 +209,6 @@ func (l *Listener) Close() error {
 }
 
 func Listen(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, handler internet.ConnHandler) (internet.Listener, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if address.Family().IsDomain() {
 		return nil, errors.New("address is domain")
 	}

@@ -62,11 +62,11 @@ func (s *ServerUDPSession) EnsureLink(
 	s.currentConn.Store(conn)
 
 	// A logical session can move between peers. Its user or inbound owns the link.
-	owner := ctx
+	var owner context.Context
 	if s.User != nil && s.User.Account != nil {
 		owner = s.User.Account.(*MemoryAccount).Ctx
-	} else if handler := inbound.FromContext(ctx); handler != nil {
-		owner = handler.Ctx
+	} else {
+		owner = inbound.FromContext(ctx).Ctx
 	}
 	if err := owner.Err(); err != nil {
 		return nil, err

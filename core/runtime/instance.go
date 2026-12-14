@@ -123,9 +123,7 @@ func (s *Instance) closeLocked() error {
 	}
 	s.closed = true
 	s.running.Store(false)
-	if s.cancel != nil {
-		s.cancel()
-	}
+	s.cancel()
 	var errs []error
 	for i := len(s.components) - 1; i >= 0; i-- {
 		errs = append(errs, s.components[i].Close())

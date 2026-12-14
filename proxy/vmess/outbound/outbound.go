@@ -54,9 +54,6 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		policyManager: instance.Policy,
 	}
 	if config.Multiplex != nil {
-		if parent == nil {
-			return nil, errors.New("VMess multiplex requires an outbound dialer")
-		}
 		poolCtx, stop := context.WithCancel(ctx)
 		handler.stopMultiplex = stop
 		handler.multiplex = multiplex.NewClient(poolCtx, config.Multiplex, "", func(ctx context.Context) (context.Context, *buf.Link, error) {

@@ -86,9 +86,6 @@ type Listener struct {
 }
 
 func ListenWS(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (internet.Listener, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	l := &Listener{
 		ctx:     ctx,
 		addConn: addConn,

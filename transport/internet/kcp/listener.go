@@ -32,9 +32,6 @@ type Listener struct {
 }
 
 func NewListener(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (*Listener, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	kcpSettings := streamSettings.ProtocolSettings.(*Config)
 
 	l := &Listener{
