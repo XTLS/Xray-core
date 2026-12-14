@@ -118,6 +118,9 @@ func (s *Instance) Start() error {
 
 // Close shuts down the instance in reverse startup order.
 func (s *Instance) Close() error {
+	// Cancel first so an in-flight Start observes s.Ctx.Err() and unwinds before we wait on statusLock.
+	s.cancel()
+
 	s.statusLock.Lock()
 	defer s.statusLock.Unlock()
 
