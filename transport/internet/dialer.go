@@ -21,11 +21,11 @@ import (
 
 // Dialer is the interface for dialing outbound connections.
 type Dialer interface {
-	// DialStream dials a stream transport connection to the given destination.
-	DialStream(ctx context.Context, destination net.Destination) (stat.Connection, error)
+	// DialTCP dials a stream transport connection to the given destination.
+	DialTCP(ctx context.Context, destination net.Destination) (stat.Connection, error)
 
-	// DialPacket dials a UDP packet connection to the given destination.
-	DialPacket(ctx context.Context, destination net.Destination) (stat.Connection, error)
+	// DialUDP dials a UDP packet connection to the given destination.
+	DialUDP(ctx context.Context, destination net.Destination) (stat.Connection, error)
 
 	// DestIpAddress returns the ip of proxy server. It is useful in case of Android client, which prepare an IP before proxy connection is established
 	DestIpAddress() net.IP
@@ -37,8 +37,8 @@ type Dialer interface {
 // DialFunc dials a network connection to a specific destination.
 type DialFunc func(ctx context.Context, dest net.Destination, streamSettings *MemoryStreamConfig) (stat.Connection, error)
 
-// DialStream dials a stream transport connection towards the given destination.
-func DialStream(ctx context.Context, dest net.Destination, streamSettings *MemoryStreamConfig) (stat.Connection, error) {
+// DialTCP dials a stream transport connection towards the given destination.
+func DialTCP(ctx context.Context, dest net.Destination, streamSettings *MemoryStreamConfig) (stat.Connection, error) {
 	if streamSettings == nil {
 		s, err := ToMemoryStreamConfig(nil)
 		if err != nil {
@@ -55,8 +55,8 @@ func DialStream(ctx context.Context, dest net.Destination, streamSettings *Memor
 	return dialer(ctx, dest, streamSettings)
 }
 
-// DialPacket dials a UDP packet connection towards the given destination.
-func DialPacket(ctx context.Context, dest net.Destination, streamSettings *MemoryStreamConfig) (stat.Connection, error) {
+// DialUDP dials a UDP packet connection towards the given destination.
+func DialUDP(ctx context.Context, dest net.Destination, streamSettings *MemoryStreamConfig) (stat.Connection, error) {
 	dest.Network = net.Network_UDP
 	var sockopt *SocketConfig
 	if streamSettings != nil {

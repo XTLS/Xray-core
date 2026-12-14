@@ -20,7 +20,7 @@ func (p TransportProtocol) Build() (string, error) {
 	case "raw", "tcp":
 		return "raw", nil
 	case "xhttp", "splithttp":
-		return "splithttp", nil
+		return "xhttp", nil
 	case "kcp", "mkcp":
 		return "mkcp", nil
 	case "grpc":
@@ -115,7 +115,7 @@ func (c *StreamConfig) Build() (*internet.StreamConfig, error) {
 			}
 		}
 	case "reality":
-		if config.ProtocolName != "raw" && config.ProtocolName != "splithttp" && config.ProtocolName != "grpc" {
+		if config.ProtocolName != "raw" && config.ProtocolName != "xhttp" && config.ProtocolName != "grpc" {
 			return nil, errors.New("REALITY only supports RAW, XHTTP and gRPC for now.")
 		}
 		if c.REALITYSettings == nil {
@@ -156,7 +156,7 @@ func (c *StreamConfig) Build() (*internet.StreamConfig, error) {
 			return nil, errors.New("Failed to build XHTTP config.").Base(err)
 		}
 		config.TransportSettings = append(config.TransportSettings, &internet.TransportConfig{
-			ProtocolName: "splithttp",
+			ProtocolName: "xhttp",
 			Settings:     serial.ToTypedMessage(hs),
 		})
 	}
@@ -277,7 +277,7 @@ func (c *StreamConfig) Build() (*internet.StreamConfig, error) {
 			return nil, errors.New(`XDRIVE: brutal is for Hysteria servers, over h3 "congestion" is "bbr" or "reno", not "`, config.QuicParams.Congestion, `"`)
 		}
 	}
-	if config.ProtocolName == "splithttp" && config.QuicParams != nil && config.QuicParams.Congestion == "brutal" {
+	if config.ProtocolName == "xhttp" && config.QuicParams != nil && config.QuicParams.Congestion == "brutal" {
 		return nil, errors.New(`XHTTP: "brutal" is for Hysteria, use "force-brutal", "bbr" or "reno"`)
 	}
 

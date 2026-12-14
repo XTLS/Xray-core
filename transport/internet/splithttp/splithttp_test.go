@@ -27,7 +27,7 @@ import (
 func Test_ListenXHAndDial(t *testing.T) {
 	listenPort := tcp.PickPort()
 	listen, err := ListenXH(context.Background(), net.LocalHostIP, listenPort, &internet.MemoryStreamConfig{
-		ProtocolName: "splithttp",
+		ProtocolName: "xhttp",
 		ProtocolSettings: &Config{
 			Path: "/sh",
 		},
@@ -48,7 +48,7 @@ func Test_ListenXHAndDial(t *testing.T) {
 	common.Must(err)
 	ctx := context.Background()
 	streamSettings := &internet.MemoryStreamConfig{
-		ProtocolName:     "splithttp",
+		ProtocolName:     "xhttp",
 		ProtocolSettings: &Config{Path: "sh"},
 	}
 	conn, err := Dial(ctx, net.TCPDestination(net.DomainAddress("localhost"), listenPort), streamSettings)
@@ -84,7 +84,7 @@ func Test_ListenXHAndDial(t *testing.T) {
 func TestDialWithRemoteAddr(t *testing.T) {
 	listenPort := tcp.PickPort()
 	listen, err := ListenXH(context.Background(), net.LocalHostIP, listenPort, &internet.MemoryStreamConfig{
-		ProtocolName: "splithttp",
+		ProtocolName: "xhttp",
 		ProtocolSettings: &Config{
 			Path: "sh",
 		},
@@ -109,7 +109,7 @@ func TestDialWithRemoteAddr(t *testing.T) {
 	common.Must(err)
 
 	conn, err := Dial(context.Background(), net.TCPDestination(net.DomainAddress("localhost"), listenPort), &internet.MemoryStreamConfig{
-		ProtocolName:     "splithttp",
+		ProtocolName:     "xhttp",
 		ProtocolSettings: &Config{Path: "sh", Headers: map[string]string{"X-Forwarded-For": "1.1.1.1"}},
 	})
 
@@ -138,7 +138,7 @@ func Test_ListenXHAndDial_TLS(t *testing.T) {
 	ct, ctHash := cert.MustGenerate(nil, cert.CommonName("localhost"))
 
 	streamSettings := &internet.MemoryStreamConfig{
-		ProtocolName: "splithttp",
+		ProtocolName: "xhttp",
 		ProtocolSettings: &Config{
 			Path: "shs",
 		},
@@ -191,7 +191,7 @@ func Test_ListenXHAndDial_H2C(t *testing.T) {
 	listenPort := tcp.PickPort()
 
 	streamSettings := &internet.MemoryStreamConfig{
-		ProtocolName: "splithttp",
+		ProtocolName: "xhttp",
 		ProtocolSettings: &Config{
 			Path: "shs",
 		},
@@ -236,7 +236,7 @@ func Test_ListenXHAndDial_QUIC(t *testing.T) {
 	ct, ctHash := cert.MustGenerate(nil, cert.CommonName("localhost"))
 
 	streamSettings := &internet.MemoryStreamConfig{
-		ProtocolName: "splithttp",
+		ProtocolName: "xhttp",
 		ProtocolSettings: &Config{
 			Path: "shs",
 		},
@@ -313,7 +313,7 @@ func Test_ListenXHAndDial_Unix(t *testing.T) {
 	tempSocket := tempDir + "/server.sock"
 
 	listen, err := ListenXH(context.Background(), net.DomainAddress(tempSocket), 0, &internet.MemoryStreamConfig{
-		ProtocolName: "splithttp",
+		ProtocolName: "xhttp",
 		ProtocolSettings: &Config{
 			Path: "/sh",
 		},
@@ -334,7 +334,7 @@ func Test_ListenXHAndDial_Unix(t *testing.T) {
 	common.Must(err)
 	ctx := context.Background()
 	streamSettings := &internet.MemoryStreamConfig{
-		ProtocolName: "splithttp",
+		ProtocolName: "xhttp",
 		ProtocolSettings: &Config{
 			Host: "example.com",
 			Path: "sh",
@@ -373,7 +373,7 @@ func Test_ListenXHAndDial_Unix(t *testing.T) {
 func Test_queryString(t *testing.T) {
 	listenPort := tcp.PickPort()
 	listen, err := ListenXH(context.Background(), net.LocalHostIP, listenPort, &internet.MemoryStreamConfig{
-		ProtocolName: "splithttp",
+		ProtocolName: "xhttp",
 		ProtocolSettings: &Config{
 			// this querystring does not have any effect, but sometimes people blindly copy it from websocket config. make sure the outbound doesn't break
 			Path: "/sh?ed=2048",
@@ -395,7 +395,7 @@ func Test_queryString(t *testing.T) {
 	common.Must(err)
 	ctx := context.Background()
 	streamSettings := &internet.MemoryStreamConfig{
-		ProtocolName:     "splithttp",
+		ProtocolName:     "xhttp",
 		ProtocolSettings: &Config{Path: "sh?ed=2048"},
 	}
 	conn, err := Dial(ctx, net.TCPDestination(net.DomainAddress("localhost"), listenPort), streamSettings)
@@ -419,7 +419,7 @@ func Test_queryString(t *testing.T) {
 func Test_maxUpload(t *testing.T) {
 	listenPort := tcp.PickPort()
 	streamSettings := &internet.MemoryStreamConfig{
-		ProtocolName: "splithttp",
+		ProtocolName: "xhttp",
 		ProtocolSettings: &Config{
 			Path: "/sh",
 			ScMaxEachPostBytes: &RangeConfig{
@@ -470,7 +470,7 @@ func newPacketUpEchoServer(t *testing.T, serverCfg *Config) net.Port {
 	t.Helper()
 	port := tcp.PickPort()
 	listen, err := ListenXH(context.Background(), net.LocalHostIP, port, &internet.MemoryStreamConfig{
-		ProtocolName:     "splithttp",
+		ProtocolName:     "xhttp",
 		ProtocolSettings: serverCfg,
 	}, func(_ context.Context, conn stat.Connection) {
 		go func(c stat.Connection) {
@@ -504,11 +504,11 @@ func uplinkEcho(t *testing.T, mode, method, transport string) error {
 func uplinkEchoOnce(mode, method, transport string) error {
 	port := tcp.PickPort()
 	serverCfg := &internet.MemoryStreamConfig{
-		ProtocolName:     "splithttp",
+		ProtocolName:     "xhttp",
 		ProtocolSettings: &Config{Path: "/sh", Mode: mode},
 	}
 	clientCfg := &internet.MemoryStreamConfig{
-		ProtocolName:     "splithttp",
+		ProtocolName:     "xhttp",
 		ProtocolSettings: &Config{Path: "/sh", Mode: mode, UplinkHTTPMethod: method},
 	}
 	if transport == "tls" {

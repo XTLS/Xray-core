@@ -19,7 +19,7 @@ func TestRegisterListenerController(t *testing.T) {
 		})
 	}))
 
-	conn, err := internet.ListenSystemPacket(context.Background(), &net.UDPAddr{
+	conn, err := internet.ListenSystemUDP(context.Background(), &net.UDPAddr{
 		IP: net.IPv4zero,
 	}, nil)
 	common.Must(err)

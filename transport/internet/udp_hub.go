@@ -9,15 +9,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol/udp"
 )
 
-type PacketHubOption func(h *PacketHub)
-
-func PacketHubCapacity(capacity int) PacketHubOption {
-	return func(h *PacketHub) {
-		h.capacity = capacity
-	}
-}
-
-type PacketHub struct {
+type udpHub struct {
 	conn         net.PacketConn
 	udpConn      *net.UDPConn
 	cache        chan *udp.Packet
@@ -25,13 +17,10 @@ type PacketHub struct {
 	recvOrigDest bool
 }
 
-func ListenPacket(ctx context.Context, address net.Address, port net.Port, streamSettings *MemoryStreamConfig, options ...PacketHubOption) (*PacketHub, error) {
-	hub := &PacketHub{
+func listenUDPHub(ctx context.Context, address net.Address, port net.Port, streamSettings *MemoryStreamConfig) (*udpHub, error) {
+	hub := &udpHub{
 		capacity:     256,
 		recvOrigDest: false,
-	}
-	for _, opt := range options {
-		opt(hub)
 	}
 
 	if address.Family().IsDomain() && address.Domain() == "localhost" {
@@ -54,7 +43,7 @@ func ListenPacket(ctx context.Context, address net.Address, port net.Port, strea
 	if streamSettings != nil && streamSettings.FinalMask != nil {
 		hub.conn, err = streamSettings.FinalMask.ListenPacket(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)})
 	} else {
-		hub.conn, err = ListenSystemPacket(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)}, sockopt)
+		hub.conn, err = ListenSystemUDP(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)}, sockopt)
 	}
 	if err != nil {
 		return nil, err
@@ -69,18 +58,18 @@ func ListenPacket(ctx context.Context, address net.Address, port net.Port, strea
 }
 
 // Close implements net.Listener.
-func (h *PacketHub) Close() error {
+func (h *udpHub) Close() error {
 	return h.conn.Close()
 }
 
-func (h *PacketHub) WriteTo(payload []byte, dest net.Destination) (int, error) {
+func (h *udpHub) WriteTo(payload []byte, dest net.Destination) (int, error) {
 	return h.conn.WriteTo(payload, &net.UDPAddr{
 		IP:   dest.Address.IP(),
 		Port: int(dest.Port),
 	})
 }
 
-func (h *PacketHub) start() {
+func (h *udpHub) start() {
 	c := h.cache
 	defer close(c)
 
@@ -139,10 +128,10 @@ func (h *PacketHub) start() {
 }
 
 // Addr implements net.Listener.
-func (h *PacketHub) Addr() net.Addr {
+func (h *udpHub) Addr() net.Addr {
 	return h.conn.LocalAddr()
 }
 
-func (h *PacketHub) Receive() <-chan *udp.Packet {
+func (h *udpHub) Receive() <-chan *udp.Packet {
 	return h.cache
 }

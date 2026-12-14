@@ -19,7 +19,7 @@ var Transports = map[string]internet.Transport{
 	"raw":            {NewConfig: func() interface{} { return new(raw.Config) }, Dial: raw.Dial, Listen: raw.ListenTCP},
 	"websocket":      {NewConfig: func() interface{} { return new(websocket.Config) }, Dial: websocket.Dial, Listen: websocket.ListenWS},
 	"httpupgrade":    {NewConfig: func() interface{} { return new(httpupgrade.Config) }, Dial: httpupgrade.Dial, Listen: httpupgrade.ListenHTTPUpgrade},
-	"splithttp":      {NewConfig: func() interface{} { return new(splithttp.Config) }, Dial: splithttp.Dial, Listen: splithttp.ListenXH},
+	"xhttp":          {NewConfig: func() interface{} { return new(splithttp.Config) }, Dial: splithttp.Dial, Listen: splithttp.ListenXH},
 	"grpc":           {NewConfig: func() interface{} { return new(grpc.Config) }, Dial: grpc.Dial, Listen: grpc.Listen},
 	kcp.ProtocolName: {NewConfig: kcp.NewConfig, Dial: kcp.DialKCP, Listen: kcp.ListenKCP},
 	"hysteria":       {NewConfig: hysteria.NewConfig, Dial: hysteria.Dial, Listen: hysteria.Listen},

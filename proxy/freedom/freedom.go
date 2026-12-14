@@ -411,9 +411,9 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.D
 		var rawConn stat.Connection
 		var err error
 		if destination.Network == net.Network_UDP {
-			rawConn, err = dialer.DialPacket(ctx, destination)
+			rawConn, err = dialer.DialUDP(ctx, destination)
 		} else {
-			rawConn, err = dialer.DialStream(ctx, destination)
+			rawConn, err = dialer.DialTCP(ctx, destination)
 		}
 		if err != nil {
 			return err

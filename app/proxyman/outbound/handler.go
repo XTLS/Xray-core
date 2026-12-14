@@ -221,17 +221,17 @@ func (h *Handler) prepareGateway(ctx context.Context) {
 	}
 }
 
-// DialStream implements internet.Dialer.
-func (h *Handler) DialStream(ctx context.Context, dest net.Destination) (stat.Connection, error) {
+// DialTCP implements internet.Dialer.
+func (h *Handler) DialTCP(ctx context.Context, dest net.Destination) (stat.Connection, error) {
 	h.prepareGateway(ctx)
-	conn, err := internet.DialStream(ctx, dest, h.StreamSettings)
+	conn, err := internet.DialTCP(ctx, dest, h.StreamSettings)
 	return h.getStatCouterConnection(conn), err
 }
 
-// DialPacket implements internet.Dialer.
-func (h *Handler) DialPacket(ctx context.Context, dest net.Destination) (stat.Connection, error) {
+// DialUDP implements internet.Dialer.
+func (h *Handler) DialUDP(ctx context.Context, dest net.Destination) (stat.Connection, error) {
 	h.prepareGateway(ctx)
-	conn, err := internet.DialPacket(ctx, dest, h.StreamSettings)
+	conn, err := internet.DialUDP(ctx, dest, h.StreamSettings)
 	return h.getStatCouterConnection(conn), err
 }
 

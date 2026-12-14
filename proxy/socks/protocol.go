@@ -203,7 +203,7 @@ func (s *ServerSession) handshake5(ctx context.Context, nMethod byte, reader io.
 			// Use conn.LocalAddr() IP as remote address in the response by default
 			responseAddress = s.localAddress
 		}
-		udpHub, err := internet.ListenSystemPacket(ctx, &net.UDPAddr{IP: responseAddress.IP(), Port: 0}, nil)
+		udpHub, err := internet.ListenSystemUDP(ctx, &net.UDPAddr{IP: responseAddress.IP(), Port: 0}, nil)
 		if err != nil {
 			return nil, nil, errors.New("failed to create UDP listener").Base(err)
 		}
