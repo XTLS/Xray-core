@@ -241,7 +241,7 @@ func (c *Client) establish(ctx context.Context, dialer internet.Dialer) (*tunnel
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), establishTimeout)
 	defer cancel()
 	defer context.AfterFunc(c.ctx, cancel)()
-	conn, err := dialer.Dial(ctx, c.server.Destination)
+	conn, err := dialer.DialStream(ctx, c.server.Destination)
 	if err != nil {
 		return nil, err
 	}

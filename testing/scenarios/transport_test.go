@@ -19,7 +19,7 @@ import (
 	"github.com/xtls/xray-core/testing/servers/tcp"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/headers/http"
-	tcptransport "github.com/xtls/xray-core/transport/internet/tcp"
+	tcptransport "github.com/xtls/xray-core/transport/internet/raw"
 )
 
 func TestHTTPConnectionHeader(t *testing.T) {

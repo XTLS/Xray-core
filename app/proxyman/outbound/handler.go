@@ -213,17 +213,26 @@ func (h *Handler) DestIpAddress() net.IP {
 	return internet.DestIpAddress()
 }
 
-// Dial implements internet.Dialer.
-func (h *Handler) Dial(ctx context.Context, dest net.Destination) (stat.Connection, error) {
+func (h *Handler) prepareGateway(ctx context.Context) {
 	if h.senderSettings != nil && h.senderSettings.Via != nil {
 		outbounds := session.OutboundsFromContext(ctx)
 		ob := outbounds[len(outbounds)-1]
 		h.SetOutboundGateway(ctx, ob)
 	}
+}
 
-	conn, err := internet.Dial(ctx, dest, h.StreamSettings)
-	conn = h.getStatCouterConnection(conn)
-	return conn, err
+// DialStream implements internet.Dialer.
+func (h *Handler) DialStream(ctx context.Context, dest net.Destination) (stat.Connection, error) {
+	h.prepareGateway(ctx)
+	conn, err := internet.DialStream(ctx, dest, h.StreamSettings)
+	return h.getStatCouterConnection(conn), err
+}
+
+// DialPacket implements internet.Dialer.
+func (h *Handler) DialPacket(ctx context.Context, dest net.Destination) (stat.Connection, error) {
+	h.prepareGateway(ctx)
+	conn, err := internet.DialPacket(ctx, dest, h.StreamSettings)
+	return h.getStatCouterConnection(conn), err
 }
 
 func (h *Handler) SetOutboundGateway(ctx context.Context, ob *session.Outbound) {

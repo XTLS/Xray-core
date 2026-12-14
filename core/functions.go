@@ -8,7 +8,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
 	xruntime "github.com/xtls/xray-core/core/runtime"
-	"github.com/xtls/xray-core/transport/internet/udp"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 // StartInstance starts a new Xray instance with given serialized config.
@@ -70,5 +70,5 @@ func DialUDP(ctx context.Context, v *Instance) (net.PacketConn, error) {
 	if dispatcher == nil {
 		return nil, errors.New("routing.Dispatcher is not registered in Xray core")
 	}
-	return udp.DialDispatcher(ctx, dispatcher)
+	return internet.DialUDPDispatcher(ctx, dispatcher)
 }

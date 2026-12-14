@@ -21,8 +21,11 @@ import (
 
 // Dialer is the interface for dialing outbound connections.
 type Dialer interface {
-	// Dial dials a system connection to the given destination.
-	Dial(ctx context.Context, destination net.Destination) (stat.Connection, error)
+	// DialStream dials a stream transport connection to the given destination.
+	DialStream(ctx context.Context, destination net.Destination) (stat.Connection, error)
+
+	// DialPacket dials a UDP packet connection to the given destination.
+	DialPacket(ctx context.Context, destination net.Destination) (stat.Connection, error)
 
 	// DestIpAddress returns the ip of proxy server. It is useful in case of Android client, which prepare an IP before proxy connection is established
 	DestIpAddress() net.IP
@@ -34,34 +37,35 @@ type Dialer interface {
 // DialFunc dials a network connection to a specific destination.
 type DialFunc func(ctx context.Context, dest net.Destination, streamSettings *MemoryStreamConfig) (stat.Connection, error)
 
-// Dial dials a internet connection towards the given destination.
-func Dial(ctx context.Context, dest net.Destination, streamSettings *MemoryStreamConfig) (stat.Connection, error) {
-	if dest.Network == net.Network_TCP {
-		if streamSettings == nil {
-			s, err := ToMemoryStreamConfig(nil)
-			if err != nil {
-				return nil, errors.New("failed to create default stream settings").Base(err)
-			}
-			streamSettings = s
+// DialStream dials a stream transport connection towards the given destination.
+func DialStream(ctx context.Context, dest net.Destination, streamSettings *MemoryStreamConfig) (stat.Connection, error) {
+	if streamSettings == nil {
+		s, err := ToMemoryStreamConfig(nil)
+		if err != nil {
+			return nil, errors.New("failed to create default stream settings").Base(err)
 		}
-
-		protocol := streamSettings.ProtocolName
-		dialer := Transports[protocol].Dial
-		if dialer == nil {
-			return nil, errors.New(protocol, " dialer not registered")
-		}
-		return dialer(ctx, dest, streamSettings)
+		streamSettings = s
 	}
 
-	if dest.Network == net.Network_UDP {
-		udpDialer := Transports["udp"].Dial
-		if udpDialer == nil {
-			return nil, errors.New("UDP dialer not registered")
-		}
-		return udpDialer(ctx, dest, streamSettings)
+	protocol := streamSettings.ProtocolName
+	dialer := Transports[protocol].Dial
+	if dialer == nil {
+		return nil, errors.New(protocol, " dialer not registered")
 	}
+	return dialer(ctx, dest, streamSettings)
+}
 
-	return nil, errors.New("unknown network ", dest.Network)
+// DialPacket dials a UDP packet connection towards the given destination.
+func DialPacket(ctx context.Context, dest net.Destination, streamSettings *MemoryStreamConfig) (stat.Connection, error) {
+	dest.Network = net.Network_UDP
+	var sockopt *SocketConfig
+	if streamSettings != nil {
+		if streamSettings.FinalMask != nil {
+			return streamSettings.FinalMask.DialUDP(ctx, dest)
+		}
+		sockopt = streamSettings.SocketSettings
+	}
+	return DialSystem(ctx, dest, sockopt)
 }
 
 // DestIpAddress returns the ip of proxy server. It is useful in case of Android client, which prepare an IP before proxy connection is established

@@ -47,12 +47,15 @@ func (c *TransportConfig) GetTypedSettings() (interface{}, error) {
 }
 
 func (c *TransportConfig) GetUnifiedProtocolName() string {
+	if c.ProtocolName == "tcp" {
+		return "raw"
+	}
 	return c.ProtocolName
 }
 
 func (c *StreamConfig) GetEffectiveProtocol() string {
-	if c == nil || len(c.ProtocolName) == 0 {
-		return "tcp"
+	if c == nil || len(c.ProtocolName) == 0 || c.ProtocolName == "tcp" {
+		return "raw"
 	}
 
 	return c.ProtocolName
