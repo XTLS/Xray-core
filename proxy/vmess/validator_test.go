@@ -17,7 +17,7 @@ func toAccount(a *Account) protocol.Account {
 
 func BenchmarkUserValidator(b *testing.B) {
 	for i := 0; i < b.N; i++ {
-		v := NewTimedUserValidator()
+		v := NewTimedUserValidator(b.Context())
 
 		for j := 0; j < 1500; j++ {
 			id := uuid.New()

@@ -61,7 +61,7 @@ type Handler struct {
 func New(ctx context.Context, config *Config) (*Handler, error) {
 	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
-	validator := new(vless.MemoryValidator)
+	validator := vless.NewMemoryValidator(ctx)
 	for _, user := range config.Users {
 		u, err := user.ToMemoryUser()
 		if err != nil {

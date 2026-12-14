@@ -27,15 +27,20 @@ func ProcessUUID(id [16]byte) [16]byte {
 
 // MemoryValidator stores valid VLESS users.
 type MemoryValidator struct {
+	ctx context.Context
 	// Considering email's usage here, map + sync.Mutex/RWMutex may have better performance.
 	email utils.TypedSyncMap[string, *protocol.MemoryUser]
 	users utils.TypedSyncMap[[16]byte, *protocol.MemoryUser]
 }
 
+func NewMemoryValidator(ctx context.Context) *MemoryValidator {
+	return &MemoryValidator{ctx: ctx}
+}
+
 // Add a VLESS user, Email must be empty or unique.
 func (v *MemoryValidator) Add(u *protocol.MemoryUser) error {
 	a := u.Account.(*MemoryAccount)
-	a.Ctx, a.Cancel = context.WithCancel(context.Background())
+	a.Ctx, a.Cancel = context.WithCancel(v.ctx)
 	if u.Email != "" {
 		_, loaded := v.email.LoadOrStore(strings.ToLower(u.Email), u)
 		if loaded {

@@ -17,6 +17,7 @@ import (
 // TimedUserValidator is a user Validator based on time.
 type TimedUserValidator struct {
 	sync.RWMutex
+	ctx   context.Context
 	users []*protocol.MemoryUser
 
 	behaviorSeed  uint64
@@ -26,8 +27,9 @@ type TimedUserValidator struct {
 }
 
 // NewTimedUserValidator creates a new TimedUserValidator.
-func NewTimedUserValidator() *TimedUserValidator {
+func NewTimedUserValidator(ctx context.Context) *TimedUserValidator {
 	tuv := &TimedUserValidator{
+		ctx:               ctx,
 		users:             make([]*protocol.MemoryUser, 0, 16),
 		aeadDecoderHolder: aead.NewAuthIDDecoderHolder(),
 	}
@@ -44,7 +46,7 @@ func (v *TimedUserValidator) Add(u *protocol.MemoryUser) error {
 	if !ok {
 		return errors.New("account type is incorrect")
 	}
-	account.Ctx, account.Cancel = context.WithCancel(context.Background())
+	account.Ctx, account.Cancel = context.WithCancel(v.ctx)
 	if !v.behaviorFused {
 		hashkdf := hmac.New(sha256.New, []byte("VMESSBSKDF"))
 		hashkdf.Write(account.ID.Bytes())

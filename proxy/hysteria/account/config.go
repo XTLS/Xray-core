@@ -45,19 +45,20 @@ func (a *MemoryAccount) ToProto() proto.Message {
 }
 
 type Validator struct {
+	ctx   context.Context
 	users utils.TypedSyncMap[string, *protocol.MemoryUser]
 	ids   utils.TypedSyncMap[uuid.UUID, *protocol.MemoryUser]
 	mu    sync.Mutex
 }
 
-func NewValidator() *Validator {
-	return &Validator{}
+func NewValidator(ctx context.Context) *Validator {
+	return &Validator{ctx: ctx}
 }
 
 func (v *Validator) Add(user *protocol.MemoryUser) (err error) {
 	v.mu.Lock()
 	a := user.Account.(*MemoryAccount)
-	a.Ctx, a.Cancel = context.WithCancel(context.Background())
+	a.Ctx, a.Cancel = context.WithCancel(v.ctx)
 	v.users.Store(a.Auth, user)
 	if id, err := uuid.Parse(a.Auth); err == nil {
 		id[6] = 0
