@@ -52,9 +52,6 @@ func serverVersions(config *tls.Config) (h2, h3 bool) {
 }
 
 func Listen(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, handler internet.ConnHandler) (internet.Listener, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if address.Family().IsDomain() {
 		return nil, errors.New("address is domain")
 	}

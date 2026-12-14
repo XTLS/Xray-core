@@ -39,9 +39,6 @@ var verifyDNSRouting = func(ctx context.Context, inboundTag, source, address str
 	}
 
 	instance := runtime.FromContext(ctx)
-	if instance == nil {
-		return errors.New("DNS route verification requires an Xray instance")
-	}
 
 	// Any resolution path that could still reach the system resolver has to be
 	// refused, because pointing the system resolver at the TUN would close a

@@ -209,9 +209,7 @@ func (s *DNS) Start() error {
 
 // Close implements common.Closable.
 func (s *DNS) Close() error {
-	if s.cancel != nil {
-		s.cancel()
-	}
+	s.cancel()
 	if s.script != nil {
 		s.script.close()
 	}

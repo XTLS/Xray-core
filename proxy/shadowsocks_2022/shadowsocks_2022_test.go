@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
@@ -29,7 +30,8 @@ func newTestContext(t *testing.T) context.Context {
 	instance := runtime.NewInstance(context.Background())
 	instance.Policy = new(policy.Instance)
 	t.Cleanup(func() { _ = instance.Close() })
-	return session.ContextWithInbound(instance.Ctx, &session.Inbound{})
+	handler := &inbound.AlwaysOnInboundHandler{Ctx: instance.Ctx}
+	return session.ContextWithInbound(inbound.ContextWithHandler(instance.Ctx, handler), &session.Inbound{})
 }
 
 func generateRandomKey(size int) string {
