@@ -1471,49 +1471,34 @@ var (
 	errReqBodyTooLong = errors.New("http2: request body larger than specified content length")
 )
 
-// frameScratchBufferLen returns the length of a buffer to use for
-// outgoing request bodies to read/write to/from.
-//
-// It returns max(1, min(peer's advertised max frame size,
-// Request.ContentLength+1, 8KB)).
-func (cs *clientStream) frameScratchBufferLen(maxFrameSize int) int {
-	// Match Xray's 8 KiB relay chunks:
+const (
+	// Match Xray's relay chunks
 	// https://github.com/XTLS/Xray-core/blob/5d8b20239ff6/common/buf/buffer.go#L11-L14
-	const max = 8 << 10
-	n := int64(maxFrameSize)
-	if n > max {
-		n = max
+	maxStreamBuffer      = 8 << 10
+	maxKnownLengthBuffer = 128 << 10
+)
+
+// frameScratchBufferLen keeps long-lived streams small while allowing
+// larger reads for request bodies with a known length.
+func (cs *clientStream) frameScratchBufferLen(maxFrameSize int) int {
+	n := min(maxFrameSize, maxStreamBuffer)
+	if cl := cs.reqBodyContentLength; cl >= 0 {
+		// Leave room for the DATA header to avoid a short extra TLS record.
+		n = min(maxFrameSize, maxKnownLengthBuffer) - frameHeaderLen
+		if cl < int64(n) {
+			// Read one extra byte to detect bodies longer than declared.
+			n = int(cl) + 1
+		}
 	}
-	if cl := cs.reqBodyContentLength; cl != -1 && cl+1 < n {
-		// Add an extra byte past the declared content-length to
-		// give the caller's Request.Body io.Reader a chance to
-		// give us more bytes than they declared, so we can catch it
-		// early.
-		n = cl + 1
-	}
-	if n < 1 {
-		return 1
-	}
-	return int(n) // doesn't truncate; max is 8K
+	return max(1, n)
 }
 
-// Seven bufPools manage different frame sizes. This helps to avoid scenarios where long-running
-// streaming requests using small frame sizes occupy large buffers initially allocated for prior
-// requests needing big buffers. The size ranges are as follows:
-// {0 KB, 16 KB], {16 KB, 32 KB], {32 KB, 64 KB], {64 KB, 128 KB], {128 KB, 256 KB],
-// {256 KB, 512 KB], {512 KB, infinity}
-var bufPools [7]sync.Pool // of *[]byte
+// Keep streams from retaining larger buffers used by previous requests.
+// Pool upper bounds are 8, 16, 32, 64 and 128 KiB.
+var bufPools [5]sync.Pool // of *[]byte
+
 func bufPoolIndex(size int) int {
-	if size <= 16384 {
-		return 0
-	}
-	size -= 1
-	bits := bits.Len(uint(size))
-	index := bits - 14
-	if index >= len(bufPools) {
-		return len(bufPools) - 1
-	}
-	return index
+	return bits.Len(uint((size - 1) / maxStreamBuffer))
 }
 
 func (cs *clientStream) writeRequestBody(req *http.Request) (err error) {
@@ -1535,7 +1520,7 @@ func (cs *clientStream) writeRequestBody(req *http.Request) (err error) {
 	index := bufPoolIndex(scratchLen)
 	if bp, ok := bufPools[index].Get().(*[]byte); ok && len(*bp) >= scratchLen {
 		defer bufPools[index].Put(bp)
-		buf = *bp
+		buf = (*bp)[:scratchLen]
 	} else {
 		buf = make([]byte, scratchLen)
 		defer bufPools[index].Put(&buf)
