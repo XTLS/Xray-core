@@ -11,6 +11,8 @@ import (
 )
 
 type TCPResolver struct {
+	ctx    context.Context
+	cancel context.CancelFunc
 	dest   net.Destination
 	dialer *finalmask.Dialer
 
@@ -22,12 +24,15 @@ type TCPResolver struct {
 	mu      sync.Mutex
 }
 
-func NewTCPResolver(config *ResolverProto, dialer *finalmask.Dialer) (Resolver, error) {
+func NewTCPResolver(ctx context.Context, config *ResolverProto, dialer *finalmask.Dialer) (Resolver, error) {
 	dest, err := net.ParseDestination("tcp:" + config.Addr)
 	if err != nil {
 		return nil, err
 	}
+	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	r := &TCPResolver{
+		ctx:     connCtx,
+		cancel:  cancel,
 		dest:    dest,
 		dialer:  dialer,
 		readCh:  make(chan []byte),
@@ -77,7 +82,7 @@ func (r *TCPResolver) read(reader io.Reader, p []byte) (l int, err error) {
 func (r *TCPResolver) do(conn *net.Conn, buf *[4096 + 2]byte, p []byte) error {
 	var err error
 	if *conn == nil {
-		*conn, err = r.dialer.DialTCP(r.dest)
+		*conn, err = r.dialer.DialTCP(r.ctx, r.dest)
 		if err != nil {
 			*conn = nil
 			return err
@@ -189,4 +194,5 @@ func (r *TCPResolver) Close() {
 		return
 	}
 	close(r.closeCh)
+	r.cancel()
 }

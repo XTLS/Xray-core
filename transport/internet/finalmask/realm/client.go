@@ -32,8 +32,8 @@ type realmConnClient struct {
 	punchInterval time.Duration
 }
 
-func NewConnClient(config *Config, raw net.PacketConn) (net.PacketConn, error) {
-	ctx, cancel := context.WithCancel(context.Background())
+func NewConnClient(ctx context.Context, config *Config, raw net.PacketConn) (net.PacketConn, error) {
+	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 
 	family := Family_Dual
 	switch config.IPMode {
@@ -48,7 +48,7 @@ func NewConnClient(config *Config, raw net.PacketConn) (net.PacketConn, error) {
 	if config.PortMapping != nil && config.PortMapping.Enabled {
 		var err error
 		start := time.Now()
-		mapper, err = NewPortMapper(context.Background(), raw.LocalAddr().(*net.UDPAddr).Port, PortMapConfig{Timeout: time.Duration(config.PortMapping.Timeout) * time.Second, Lifetime: time.Duration(config.PortMapping.Lifetime) * time.Second})
+		mapper, err = NewPortMapper(ctx, raw.LocalAddr().(*net.UDPAddr).Port, PortMapConfig{Timeout: time.Duration(config.PortMapping.Timeout) * time.Second, Lifetime: time.Duration(config.PortMapping.Lifetime) * time.Second})
 		if err != nil {
 			errors.LogErrorInner(context.Background(), err, "[realm] [port mapping] [", raw.LocalAddr().(*net.UDPAddr).Port, "] init failed after ", time.Since(start))
 		} else {
@@ -58,7 +58,7 @@ func NewConnClient(config *Config, raw net.PacketConn) (net.PacketConn, error) {
 	}
 
 	conn := &realmConnClient{
-		ctx:        ctx,
+		ctx:        connCtx,
 		cancel:     cancel,
 		PacketConn: raw,
 
@@ -71,12 +71,12 @@ func NewConnClient(config *Config, raw net.PacketConn) (net.PacketConn, error) {
 		punchTimeout:  defaultPunchTimeout,
 		punchInterval: defaultPunchInterval,
 	}
-	return conn.getpeer()
+	return conn.getpeer(ctx)
 }
 
-func (c *realmConnClient) getpeer() (net.PacketConn, error) {
+func (c *realmConnClient) getpeer(ctx context.Context) (net.PacketConn, error) {
 	start := time.Now()
-	servers := resolveSTUNServers(c.PacketConn.LocalAddr().(*net.UDPAddr).IP, c.stunServers, c.family)
+	servers := resolveSTUNServers(ctx, c.PacketConn.LocalAddr().(*net.UDPAddr).IP, c.stunServers, c.family)
 	errors.LogDebug(context.Background(), "[realm] update stun servers ", servers, " with ", time.Since(start))
 	if len(servers) == 0 {
 		return nil, errors.New("empty locals")
@@ -92,7 +92,7 @@ func (c *realmConnClient) getpeer() (net.PacketConn, error) {
 	meta := common.Must2(NewPunchMetadata())
 
 	start = time.Now()
-	resp, err := c.realmClient.Connect(context.Background(), c.realmID, ConnectRequest{
+	resp, err := c.realmClient.Connect(ctx, c.realmID, ConnectRequest{
 		Addresses:     addrPortStrings(locals),
 		PunchMetadata: meta,
 	})

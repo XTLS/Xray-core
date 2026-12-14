@@ -598,7 +598,7 @@ func (a *yggdrasilAuth) join(ctx context.Context, serverID string) (yggdrasilTok
 
 // verifyLoginProfile validates the signature of the signed textures property
 // returned in Login Success, like a vanilla Minecraft client does.
-func (a *yggdrasilAuth) verifyLoginProfile(profile loginProfile) error {
+func (a *yggdrasilAuth) verifyLoginProfile(ctx context.Context, profile loginProfile) error {
 	textures, found := profile.textures()
 	if !found {
 		return fmt.Errorf("login success has no textures property")
@@ -607,7 +607,7 @@ func (a *yggdrasilAuth) verifyLoginProfile(profile loginProfile) error {
 		return fmt.Errorf("textures property is not signed")
 	}
 
-	key, err := a.signaturePublicKey()
+	key, err := a.signaturePublicKey(ctx)
 	if err == nil {
 		if verifyErr := verifyYggdrasilProperty(key, textures.Value, textures.Signature); verifyErr == nil {
 			return nil
@@ -615,7 +615,7 @@ func (a *yggdrasilAuth) verifyLoginProfile(profile loginProfile) error {
 	}
 
 	// The API may have rotated its key pair, so fetch it again and retry once.
-	key, refreshErr := a.refreshSignaturePublicKey()
+	key, refreshErr := a.refreshSignaturePublicKey(ctx)
 	if refreshErr != nil {
 		if err != nil {
 			return fmt.Errorf("fetch texture signature key: %w", err)
@@ -628,14 +628,14 @@ func (a *yggdrasilAuth) verifyLoginProfile(profile loginProfile) error {
 	return nil
 }
 
-func (a *yggdrasilAuth) signaturePublicKey() (*rsa.PublicKey, error) {
+func (a *yggdrasilAuth) signaturePublicKey(ctx context.Context) (*rsa.PublicKey, error) {
 	a.keyMu.Lock()
 	defer a.keyMu.Unlock()
 
 	if a.signatureKey != nil {
 		return a.signatureKey, nil
 	}
-	key, err := a.fetchSignaturePublicKeyLocked()
+	key, err := a.fetchSignaturePublicKeyLocked(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -643,11 +643,11 @@ func (a *yggdrasilAuth) signaturePublicKey() (*rsa.PublicKey, error) {
 	return key, nil
 }
 
-func (a *yggdrasilAuth) refreshSignaturePublicKey() (*rsa.PublicKey, error) {
+func (a *yggdrasilAuth) refreshSignaturePublicKey(ctx context.Context) (*rsa.PublicKey, error) {
 	a.keyMu.Lock()
 	defer a.keyMu.Unlock()
 
-	key, err := a.fetchSignaturePublicKeyLocked()
+	key, err := a.fetchSignaturePublicKeyLocked(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -655,8 +655,8 @@ func (a *yggdrasilAuth) refreshSignaturePublicKey() (*rsa.PublicKey, error) {
 	return key, nil
 }
 
-func (a *yggdrasilAuth) fetchSignaturePublicKeyLocked() (*rsa.PublicKey, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), yggdrasilRequestTimeout)
+func (a *yggdrasilAuth) fetchSignaturePublicKeyLocked(ctx context.Context) (*rsa.PublicKey, error) {
+	ctx, cancel := context.WithTimeout(ctx, yggdrasilRequestTimeout)
 	defer cancel()
 
 	metadata, err := a.config.metadata(ctx, a.client)

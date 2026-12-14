@@ -4,7 +4,7 @@ import "testing"
 
 func benchmarkEngine(b *testing.B, script string) *scriptEngine {
 	b.Helper()
-	engine, err := newScriptEngine(writeScript(b, script))
+	engine, err := newScriptEngine(b.Context(), writeScript(b, script))
 	if err != nil {
 		b.Fatal(err)
 	}

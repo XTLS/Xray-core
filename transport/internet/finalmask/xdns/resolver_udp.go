@@ -1,6 +1,7 @@
 package xdns
 
 import (
+	"context"
 	"errors"
 	"io"
 	"sync"
@@ -10,6 +11,8 @@ import (
 )
 
 type UDPResolver struct {
+	ctx    context.Context
+	cancel context.CancelFunc
 	dest   net.Destination
 	dialer *finalmask.Dialer
 
@@ -22,18 +25,21 @@ type UDPResolver struct {
 	mu      sync.Mutex
 }
 
-func NewUDPResolver(config *ResolverProto, dialer *finalmask.Dialer) (Resolver, error) {
+func NewUDPResolver(ctx context.Context, config *ResolverProto, dialer *finalmask.Dialer) (Resolver, error) {
 	dest, err := net.ParseDestination("udp:" + config.Addr)
 	if err != nil {
 		return nil, err
 	}
+	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	r := &UDPResolver{
+		ctx:     connCtx,
+		cancel:  cancel,
 		dest:    dest,
 		dialer:  dialer,
 		readCh:  make(chan []byte),
 		closeCh: make(chan struct{}),
 	}
-	if err := r.dial(); err != nil {
+	if err := r.dial(ctx); err != nil {
 		r.Close()
 		return nil, err
 	}
@@ -49,14 +55,14 @@ func (r *UDPResolver) closed() bool {
 	}
 }
 
-func (r *UDPResolver) dial() error {
+func (r *UDPResolver) dial(ctx context.Context) error {
 	if r.closed() {
 		return errors.New("closed")
 	}
 	if r.conn != nil {
 		return nil
 	}
-	conn, err := r.dialer.DialUDP(r.dest)
+	conn, err := r.dialer.DialUDP(ctx, r.dest)
 	if err != nil {
 		return err
 	}
@@ -109,7 +115,7 @@ func (r *UDPResolver) Read(p []byte) (n int, err error) {
 func (r *UDPResolver) Send(p []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.dial(); err != nil {
+	if err := r.dial(r.ctx); err != nil {
 		return
 	}
 	_, _ = r.conn.WriteTo(p, r.udpAddr)
@@ -122,6 +128,7 @@ func (r *UDPResolver) Close() {
 		return
 	}
 	close(r.closeCh)
+	r.cancel()
 	conn := r.conn
 	r.mu.Unlock()
 	if conn != nil {

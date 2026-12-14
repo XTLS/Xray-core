@@ -26,14 +26,14 @@ type noiseConn struct {
 	counter atomic.Uint32
 }
 
-func NewConnClient(c *Config, raw net.PacketConn) (net.PacketConn, error) {
+func NewConnClient(ctx context.Context, c *Config, raw net.PacketConn) (net.PacketConn, error) {
 	conn := &noiseConn{
 		PacketConn: raw,
 		config:     c,
 		m:          make(map[string]time.Time),
 	}
 	if c.Script != "" {
-		engine, err := c.engine()
+		engine, err := c.engine(ctx)
 		if err != nil {
 			return nil, errors.New("failed to initialize the noise script ", c.Script).Base(err)
 		}
@@ -42,8 +42,8 @@ func NewConnClient(c *Config, raw net.PacketConn) (net.PacketConn, error) {
 	return conn, nil
 }
 
-func NewConnServer(c *Config, raw net.PacketConn) (net.PacketConn, error) {
-	return NewConnClient(c, raw)
+func NewConnServer(ctx context.Context, c *Config, raw net.PacketConn) (net.PacketConn, error) {
+	return NewConnClient(ctx, c, raw)
 }
 
 func (c *noiseConn) buildPacket(item *Item) []byte {

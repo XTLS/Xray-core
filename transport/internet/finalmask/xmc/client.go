@@ -42,6 +42,8 @@ type clientConn struct {
 	packet          *tickStream
 	deadlines       *connectionDeadlines
 
+	ctx       context.Context
+	cancel    context.CancelFunc
 	done      chan struct{}
 	closeOnce sync.Once
 }
@@ -53,7 +55,7 @@ var (
 	clientStateProxy     clientState = 2
 )
 
-func newClientConn(c net.Conn, protocol protocolVersion, profiles []loginProfile, password string, rsaPublicKey []byte, hostname string, paddingSchedule []paddingTurn, yggdrasil *yggdrasilAuth, dataChannel, paddingChannel string) (*clientConn, error) {
+func newClientConn(ctx context.Context, c net.Conn, protocol protocolVersion, profiles []loginProfile, password string, rsaPublicKey []byte, hostname string, paddingSchedule []paddingTurn, yggdrasil *yggdrasilAuth, dataChannel, paddingChannel string) (*clientConn, error) {
 	if len(rsaPublicKey) == 0 && yggdrasil == nil {
 		return nil, fmt.Errorf("empty rsa public key")
 	}
@@ -63,6 +65,7 @@ func newClientConn(c net.Conn, protocol protocolVersion, profiles []loginProfile
 	if len(password) > MaxLegacyPasswordLength {
 		return nil, fmt.Errorf("password is longer than %d bytes", MaxLegacyPasswordLength)
 	}
+	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	return &clientConn{
 		reader:          bufio.NewReader(c),
 		writer:          c,
@@ -79,6 +82,8 @@ func newClientConn(c net.Conn, protocol protocolVersion, profiles []loginProfile
 		yggdrasil:       yggdrasil,
 		paddingSchedule: paddingSchedule,
 		deadlines:       newConnectionDeadlines(c),
+		ctx:             connCtx,
+		cancel:          cancel,
 		done:            make(chan struct{}),
 	}, nil
 }
@@ -154,7 +159,7 @@ func (c *clientConn) handshake() error {
 	// Login Start
 	var selectedProfile loginProfile
 	if c.yggdrasil != nil {
-		token, loginErr := c.yggdrasil.login(context.Background())
+		token, loginErr := c.yggdrasil.login(c.ctx)
 		if loginErr != nil {
 			return fmt.Errorf("yggdrasil login: %w", loginErr)
 		}
@@ -366,7 +371,7 @@ func (c *clientConn) handleEncryptionRequest(pkt *mcPacket, profile loginProfile
 	}
 
 	serverID := minecraftServerID(string(serverId), sharedSecret, publicKey)
-	token, joinErr := c.yggdrasil.join(context.Background(), serverID)
+	token, joinErr := c.yggdrasil.join(c.ctx, serverID)
 	if joinErr != nil {
 		return profile, false, fmt.Errorf("yggdrasil session join: %w", joinErr)
 	}
@@ -438,7 +443,7 @@ func (c *clientConn) verifyLoginProfile(received, selected loginProfile, joinedS
 		if !sameProfileIdentity(received, selected) {
 			return fmt.Errorf("login profile mismatch")
 		}
-		if err := c.yggdrasil.verifyLoginProfile(received); err != nil {
+		if err := c.yggdrasil.verifyLoginProfile(c.ctx, received); err != nil {
 			return fmt.Errorf("verify login profile: %w", err)
 		}
 	case c.yggdrasil == nil:
@@ -497,7 +502,10 @@ func (c *clientConn) Close() error {
 	c.closed = true
 	packet := c.packet
 	c.lifecycleMu.Unlock()
-	c.closeOnce.Do(func() { close(c.done) })
+	c.closeOnce.Do(func() {
+		c.cancel()
+		close(c.done)
+	})
 	if packet != nil {
 		// Write returns once data is queued for the next tick, so a graceful
 		// close has to flush the last tick instead of dropping it.
