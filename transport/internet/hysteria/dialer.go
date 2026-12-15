@@ -5,7 +5,6 @@ import (
 	gotls "crypto/tls"
 	"net/http"
 	"net/url"
-	"reflect"
 	"runtime"
 	"strconv"
 	"sync"
@@ -16,11 +15,9 @@ import (
 	"github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/session"
 	xruntime "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion/bbr"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -28,15 +25,14 @@ import (
 )
 
 type client struct {
-	lock         chan struct{}
-	instance     *xruntime.Instance
-	forced       bool
-	dest         net.Destination
-	config       *Config
-	tlsConfig    *gotls.Config
-	socketConfig *internet.SocketConfig
-	finalMask    *finalmask.FinalMask
-	quicParams   *internet.QuicParams
+	lock       chan struct{}
+	instance   *xruntime.Instance
+	forced     bool
+	dest       net.Destination
+	config     *Config
+	tlsConfig  *gotls.Config
+	finalMask  internet.FinalMask
+	quicParams *internet.QuicParams
 
 	conn    *quic.Conn
 	tr      *quic.Transport
@@ -120,31 +116,11 @@ func (c *client) dial(ctx context.Context) error {
 
 	// Shared QUIC transport outlives the first caller's ctx; mark TimeoutOnly so dialerProxy stays open.
 	dialCtx := session.ContextWithTimeoutOnly(ctx, true)
-	var pktConn net.PacketConn
-	var udpAddr net.Addr
-	if c.finalMask != nil {
-		conn, err := c.finalMask.DialUDP(dialCtx, c.dest)
-		if err != nil {
-			return errors.New("failed to dial to dest").Base(err)
-		}
-		pktConn = conn.(*net.PacketConnWrapper).PacketConn
-		udpAddr = conn.RemoteAddr()
-	} else {
-		conn, err := internet.DialSystem(dialCtx, c.dest, c.socketConfig)
-		if err != nil {
-			return errors.New("failed to dial to dest").Base(err)
-		}
-		switch c := conn.(type) {
-		case *net.PacketConnWrapper:
-			pktConn = c.PacketConn
-			udpAddr = c.RemoteAddr()
-		case *cnc.Connection:
-			pktConn = &internet.FakePacketConn{Conn: c}
-			udpAddr = &net.UDPAddr{IP: []byte{0, 0, 0, 0}}
-		default:
-			panic(reflect.TypeOf(c))
-		}
+	rawConn, err := c.finalMask.DialUDP(dialCtx, c.dest)
+	if err != nil {
+		return errors.New("failed to dial to dest").Base(err)
 	}
+	pktConn, udpAddr := internet.PacketConnFromConn(rawConn)
 
 	tr := &quic.Transport{Conn: pktConn, DisableGSO: quicParams.DisableGSO}
 
@@ -368,14 +344,13 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		c = manager.m[dialerConfKey]
 		if c == nil {
 			c = &client{
-				lock:         make(chan struct{}, 1),
-				instance:     xruntime.FromContext(ctx),
-				dest:         dest,
-				config:       streamSettings.ProtocolSettings.(*Config),
-				tlsConfig:    tlsConfig.GetTLSConfig(tls.WithDestination(dest)),
-				socketConfig: streamSettings.SocketSettings,
-				finalMask:    streamSettings.FinalMask,
-				quicParams:   streamSettings.QuicParams,
+				lock:       make(chan struct{}, 1),
+				instance:   xruntime.FromContext(ctx),
+				dest:       dest,
+				config:     streamSettings.ProtocolSettings.(*Config),
+				tlsConfig:  tlsConfig.GetTLSConfig(tls.WithDestination(dest)),
+				finalMask:  streamSettings.FinalMask,
+				quicParams: streamSettings.QuicParams,
 			}
 			manager.m[dialerConfKey] = c
 			if handler != nil {

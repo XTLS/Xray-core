@@ -106,11 +106,7 @@ func ListenWS(ctx context.Context, address net.Address, port net.Port, streamSet
 	} else { // tcp
 		addr = &net.TCPAddr{IP: address.IP(), Port: int(port)}
 	}
-	if streamSettings.FinalMask != nil {
-		listener, err = streamSettings.FinalMask.Listen(ctx, addr)
-	} else {
-		listener, err = internet.ListenSystemTCP(ctx, addr, streamSettings.SocketSettings)
-	}
+	listener, err = streamSettings.FinalMask.ListenTCP(ctx, addr)
 	if err != nil {
 		return nil, errors.New("failed to listen ", addr.Network(), "(for WS) on ", address, ":", port).Base(err)
 	}

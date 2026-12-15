@@ -38,19 +38,13 @@ func ListenTCP(ctx context.Context, address net.Address, port net.Port, streamSe
 		}
 		streamSettings.SocketSettings.AcceptProxyProtocol = l.config.AcceptProxyProtocol || streamSettings.SocketSettings.AcceptProxyProtocol
 	}
-	var listener net.Listener
-	var err error
 	var addr net.Addr
 	if port == net.Port(0) { // unix
 		addr = &net.UnixAddr{Name: address.Domain(), Net: "unix"}
 	} else { // tcp
 		addr = &net.TCPAddr{IP: address.IP(), Port: int(port)}
 	}
-	if streamSettings.FinalMask != nil {
-		listener, err = streamSettings.FinalMask.Listen(ctx, addr)
-	} else {
-		listener, err = internet.ListenSystemTCP(ctx, addr, streamSettings.SocketSettings)
-	}
+	listener, err := streamSettings.FinalMask.ListenTCP(ctx, addr)
 	if err != nil {
 		return nil, errors.New("failed to listen ", addr.Network(), " on ", address, ":", port).Base(err)
 	}

@@ -241,13 +241,7 @@ func (s *Server) Start() error {
 		return errors.New("address is domain")
 	}
 	listenFunc := func(ctx context.Context) (net.PacketConn, error) {
-		var pktConn net.PacketConn
-		var err error
-		if s.streamSettings.FinalMask != nil {
-			pktConn, err = s.streamSettings.FinalMask.ListenPacket(ctx, &net.UDPAddr{IP: s.src.Address.IP(), Port: int(s.src.Port)})
-		} else {
-			pktConn, err = internet.ListenSystemUDP(ctx, &net.UDPAddr{IP: s.src.Address.IP(), Port: int(s.src.Port)}, s.streamSettings.SocketSettings)
-		}
+		pktConn, err := s.streamSettings.FinalMask.ListenUDP(ctx, &net.UDPAddr{IP: s.src.Address.IP(), Port: int(s.src.Port)})
 		if err != nil {
 			return nil, err
 		}

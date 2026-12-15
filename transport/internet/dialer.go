@@ -58,14 +58,10 @@ func DialTCP(ctx context.Context, dest net.Destination, streamSettings *MemorySt
 // DialUDP dials a UDP packet connection towards the given destination.
 func DialUDP(ctx context.Context, dest net.Destination, streamSettings *MemoryStreamConfig) (stat.Connection, error) {
 	dest.Network = net.Network_UDP
-	var sockopt *SocketConfig
 	if streamSettings != nil {
-		if streamSettings.FinalMask != nil {
-			return streamSettings.FinalMask.DialUDP(ctx, dest)
-		}
-		sockopt = streamSettings.SocketSettings
+		return streamSettings.FinalMask.DialUDP(ctx, dest)
 	}
-	return DialSystem(ctx, dest, sockopt)
+	return FinalMask{}.DialUDP(ctx, dest)
 }
 
 // DestIpAddress returns the ip of proxy server. It is useful in case of Android client, which prepare an IP before proxy connection is established

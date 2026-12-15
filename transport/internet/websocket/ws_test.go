@@ -79,8 +79,10 @@ func TestDialWithRemoteAddr(t *testing.T) {
 		ProtocolSettings: &Config{
 			Path: "ws",
 		},
-		SocketSettings: &internet.SocketConfig{
-			TrustedXForwardedFor: []string{"X-Forwarded-For"},
+		FinalMask: internet.FinalMask{
+			SocketSettings: &internet.SocketConfig{
+				TrustedXForwardedFor: []string{"X-Forwarded-For"},
+			},
 		},
 	}, func(_ context.Context, conn stat.Connection) {
 		go func(c stat.Connection) {

@@ -54,17 +54,11 @@ func NewListener(ctx context.Context, address net.Address, port net.Port, stream
 	}
 
 	addr := &net.UDPAddr{IP: address.IP(), Port: int(port)}
-	var conn net.PacketConn
-	var err error
-	if streamSettings != nil && streamSettings.FinalMask != nil {
-		conn, err = streamSettings.FinalMask.ListenPacket(ctx, addr)
-	} else {
-		var sockopt *internet.SocketConfig
-		if streamSettings != nil {
-			sockopt = streamSettings.SocketSettings
-		}
-		conn, err = internet.ListenSystemUDP(ctx, addr, sockopt)
+	var fm internet.FinalMask
+	if streamSettings != nil {
+		fm = streamSettings.FinalMask
 	}
+	conn, err := fm.ListenUDP(ctx, addr)
 	if err != nil {
 		return nil, err
 	}

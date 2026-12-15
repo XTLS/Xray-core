@@ -72,12 +72,11 @@ func NewUDPHopConn(ctx context.Context, c *Config, dest *net.Destination, dialer
 			dest.Port = net.Port(remotePorts[mrand.Intn(len(remotePorts))])
 		}
 	}
-	conn, err := dialer.DialUDP(ctx, *dest)
+	cur, remoteAddr, err := dialer.DialUDP(ctx, *dest)
 	if err != nil {
 		return nil, err
 	}
-	cur := conn.(*net.PacketConnWrapper).PacketConn
-	addr := conn.RemoteAddr().(*net.UDPAddr)
+	addr := remoteAddr.(*net.UDPAddr)
 	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	client := &udpHopConn{
 		ctx:    connCtx,
@@ -142,7 +141,7 @@ func (c *udpHopConn) hop() {
 		}
 	}
 	if c.local {
-		conn, err := c.dialer.DialUDP(c.ctx, net.UDPDestination(net.IPAddress(c.addr.IP), net.Port(c.addr.Port)))
+		conn, _, err := c.dialer.DialUDP(c.ctx, net.UDPDestination(net.IPAddress(c.addr.IP), net.Port(c.addr.Port)))
 		if err != nil {
 			c.addr.IP = oldIP
 			c.addr.Port = oldPort
@@ -156,7 +155,7 @@ func (c *udpHopConn) hop() {
 			_ = c.pre.Close()
 		}
 		c.pre = c.cur
-		c.cur = conn.(*net.PacketConnWrapper).PacketConn
+		c.cur = conn
 		c.wg.Add(1)
 		go c.recv(c.cur)
 	}

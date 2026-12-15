@@ -61,13 +61,7 @@ func Listen(ctx context.Context, address net.Address, port net.Port, settings *i
 	} else {
 		addr = &net.TCPAddr{IP: address.IP(), Port: int(port)}
 	}
-	var streamListener net.Listener
-	var err error
-	if settings.FinalMask != nil {
-		streamListener, err = settings.FinalMask.Listen(ctx, addr)
-	} else {
-		streamListener, err = internet.ListenSystemTCP(ctx, addr, settings.SocketSettings)
-	}
+	streamListener, err := settings.FinalMask.ListenTCP(ctx, addr)
 	if err != nil {
 		return nil, err
 	}

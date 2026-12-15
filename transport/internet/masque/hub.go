@@ -120,11 +120,7 @@ func (l *Listener) listenHTTP3(address net.Address, port net.Port, streamSetting
 
 	udpAddr := &net.UDPAddr{IP: address.IP(), Port: int(port)}
 	var err error
-	if streamSettings.FinalMask != nil {
-		l.pktConn, err = streamSettings.FinalMask.ListenPacket(l.ctx, udpAddr)
-	} else {
-		l.pktConn, err = internet.ListenSystemUDP(l.ctx, udpAddr, streamSettings.SocketSettings)
-	}
+	l.pktConn, err = streamSettings.FinalMask.ListenUDP(l.ctx, udpAddr)
 	if err != nil {
 		return errors.New("failed to listen UDP on ", address, ":", port).Base(err)
 	}
@@ -166,11 +162,7 @@ func (l *Listener) listenHTTP3(address net.Address, port net.Port, streamSetting
 func (l *Listener) listenHTTP2(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, tlsConfig *tls.Config) error {
 	tcpAddr := &net.TCPAddr{IP: address.IP(), Port: int(port)}
 	var err error
-	if streamSettings.FinalMask != nil {
-		l.tcpListener, err = streamSettings.FinalMask.Listen(ctx, tcpAddr)
-	} else {
-		l.tcpListener, err = internet.ListenSystemTCP(ctx, tcpAddr, streamSettings.SocketSettings)
-	}
+	l.tcpListener, err = streamSettings.FinalMask.ListenTCP(ctx, tcpAddr)
 	if err != nil {
 		return errors.New("failed to listen TCP on ", address, ":", port).Base(err)
 	}

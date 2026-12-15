@@ -47,7 +47,7 @@ type Storage interface {
 func newStorage(streamSettings *internet.MemoryStreamConfig, config *Config) (*storageOwner, error) {
 	var key string
 	// Local stores and opaque masks do not share a transport profile.
-	if config.Service != "local" && (streamSettings == nil || streamSettings.FinalMask == nil) {
+	if config.Service != "local" && (streamSettings == nil || !streamSettings.FinalMask.HasMasks()) {
 		key = shareKey(streamSettings, config)
 		sharedMu.Lock()
 		defer sharedMu.Unlock()

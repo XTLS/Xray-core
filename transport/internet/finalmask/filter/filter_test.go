@@ -11,6 +11,7 @@ import (
 	"github.com/pires/go-proxyproto"
 	"github.com/xtls/xray-core/common/geodata"
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask"
 )
 
@@ -25,9 +26,8 @@ func TestTCPFilterBeforeOtherMasks(t *testing.T) {
 			allowed6 := sourceConn("2001:db8:1::1")
 			raw := &testListener{conns: []net.Conn{blocked4, blocked6, unknown, missing, allowed, allowed6}}
 			spy := new(recordMask)
-			fm := finalmask.NewFinalMask([]finalmask.TCPMask{spy, policy.config}, nil, nil,
-				func(context.Context, net.Addr) (net.Listener, error) { return raw, nil }, nil, nil)
-			l, err := fm.Listen(context.Background(), &net.TCPAddr{})
+			fm := internet.NewFinalMask([]finalmask.TCPMask{spy, policy.config}, nil, nil)
+			l, err := fm.WrapTCPListener(context.Background(), raw)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -125,9 +125,8 @@ func TestUDPFilter(t *testing.T) {
 				{data: []byte("allowed6"), addr: allowed6},
 				{data: []byte("blocked again"), addr: &net.UDPAddr{IP: net.ParseIP("192.0.2.2"), Port: 1234}},
 			}}
-			fm := finalmask.NewFinalMask(nil, []finalmask.UDPMask{policy.config}, nil, nil, nil,
-				func(context.Context, net.Addr) (net.PacketConn, error) { return raw, nil })
-			conn, err := fm.ListenPacket(context.Background(), &net.UDPAddr{})
+			fm := internet.NewFinalMask(nil, []finalmask.UDPMask{policy.config}, nil)
+			conn, err := fm.WrapUDPPacketConn(context.Background(), raw, &net.UDPAddr{})
 			if err != nil {
 				t.Fatal(err)
 			}

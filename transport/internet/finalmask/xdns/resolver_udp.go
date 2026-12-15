@@ -62,14 +62,14 @@ func (r *UDPResolver) dial(ctx context.Context) error {
 	if r.conn != nil {
 		return nil
 	}
-	conn, err := r.dialer.DialUDP(ctx, r.dest)
+	conn, remoteAddr, err := r.dialer.DialUDP(ctx, r.dest)
 	if err != nil {
 		return err
 	}
-	r.conn = conn.(*net.PacketConnWrapper).PacketConn
-	r.udpAddr = conn.RemoteAddr().(*net.UDPAddr)
+	r.conn = conn
+	r.udpAddr = remoteAddr.(*net.UDPAddr)
 	r.wg.Add(1)
-	go r.recv(conn.(*net.PacketConnWrapper).PacketConn)
+	go r.recv(conn)
 	return nil
 }
 

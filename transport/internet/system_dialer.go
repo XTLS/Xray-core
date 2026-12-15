@@ -261,7 +261,17 @@ type FakePacketConn struct {
 
 func (c *FakePacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 	n, err = c.Read(p)
-	return n, &net.UDPAddr{IP: c.Conn.RemoteAddr().(*net.TCPAddr).IP, Port: c.Conn.RemoteAddr().(*net.TCPAddr).Port}, err
+	switch a := c.Conn.RemoteAddr().(type) {
+	case *net.UDPAddr:
+		if a != nil {
+			return n, a, err
+		}
+	case *net.TCPAddr:
+		if a != nil {
+			return n, &net.UDPAddr{IP: a.IP, Port: a.Port}, err
+		}
+	}
+	return n, &net.UDPAddr{IP: []byte{0, 0, 0, 0}}, err
 }
 
 func (c *FakePacketConn) WriteTo(p []byte, _ net.Addr) (n int, err error) {

@@ -73,17 +73,17 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *finalmas
 				if err != nil {
 					return nil, err
 				}
-				conn, err := dialer.DialUDP(ctx, dest)
+				conn, remoteAddr, err := dialer.DialUDP(ctx, dest)
 				if err != nil {
 					return nil, err
 				}
-				setaddr(conn.RemoteAddr())
-				tr := &quic.Transport{Conn: conn.(*net.PacketConnWrapper).PacketConn, DisableGSO: quicParams.DisableGSO}
+				setaddr(remoteAddr)
+				tr := &quic.Transport{Conn: conn, DisableGSO: quicParams.DisableGSO}
 				if !quicParams.DisableChromeParrot {
 					tr.ConnectionIDGenerator = quic.ZeroLengthConnectionIDGenerator{}
 					tlsCfg.GetCertificate = nil
 				}
-				qc, err := tr.Dial(ctx, conn.RemoteAddr(), tlsCfg, cfg)
+				qc, err := tr.Dial(ctx, remoteAddr, tlsCfg, cfg)
 				if err != nil {
 					return nil, err
 				}

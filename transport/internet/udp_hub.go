@@ -39,12 +39,12 @@ func listenUDPHub(ctx context.Context, address net.Address, port net.Port, strea
 		hub.recvOrigDest = true
 	}
 
-	var err error
-	if streamSettings != nil && streamSettings.FinalMask != nil {
-		hub.conn, err = streamSettings.FinalMask.ListenPacket(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)})
-	} else {
-		hub.conn, err = ListenSystemUDP(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)}, sockopt)
+	var fm FinalMask
+	if streamSettings != nil {
+		fm = streamSettings.FinalMask
 	}
+	var err error
+	hub.conn, err = fm.ListenUDP(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)})
 	if err != nil {
 		return nil, err
 	}
