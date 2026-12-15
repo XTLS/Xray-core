@@ -39,7 +39,6 @@ func (r *windowsReader) Read(fd uintptr) (int32, error) {
 	var flags uint32
 	err := syscall.WSARecv(syscall.Handle(fd), &r.bufs[0], uint32(len(r.bufs)), &nBytes, &flags, nil, nil)
 	if err != nil {
-		// rawConn.Read returns it when it waits for readability again
 		return -1, nil
 	}
 	return int32(nBytes), nil

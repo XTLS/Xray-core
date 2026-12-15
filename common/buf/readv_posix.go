@@ -3,6 +3,7 @@
 package buf
 
 import (
+	"os"
 	"syscall"
 	"unsafe"
 )
@@ -26,14 +27,19 @@ func (r *posixReader) Init(bs []*Buffer) {
 }
 
 func (r *posixReader) Read(fd uintptr) (int32, error) {
-	n, _, e := syscall.Syscall(syscall.SYS_READV, fd, uintptr(unsafe.Pointer(&r.iovecs[0])), uintptr(len(r.iovecs)))
-	if e == syscall.EAGAIN || e == syscall.EINTR {
-		return -1, nil
+	for {
+		n, _, e := syscall.Syscall(syscall.SYS_READV, fd, uintptr(unsafe.Pointer(&r.iovecs[0])), uintptr(len(r.iovecs)))
+		switch e {
+		case 0:
+			return int32(n), nil
+		case syscall.EINTR:
+			continue
+		case syscall.EAGAIN:
+			return -1, nil
+		default:
+			return 0, os.NewSyscallError("readv", e)
+		}
 	}
-	if e != 0 {
-		return -1, e
-	}
-	return int32(n), nil
 }
 
 func (r *posixReader) Clear() {

@@ -4,7 +4,6 @@ package buf
 
 import (
 	"io"
-	"os"
 	"sync/atomic"
 	"syscall"
 
@@ -46,7 +45,7 @@ func (s *allocStrategy) Alloc() []*Buffer {
 
 type multiReader interface {
 	Init([]*Buffer)
-	// Read returns -1 and no error if there is nothing to read yet.
+	// Read returns (-1, nil) only when RawConn should wait for readability.
 	Read(fd uintptr) (int32, error)
 	Clear()
 }
@@ -78,24 +77,15 @@ func (r *ReadVReader) readMulti() (MultiBuffer, error) {
 
 	r.mr.Init(bs)
 	var nBytes int32
-	var rerr error
+	var readErr error
 	err := r.rawConn.Read(func(fd uintptr) bool {
-		n, e := r.mr.Read(fd)
-		if e != nil {
-			rerr = e
-			return true
-		}
-		if n < 0 {
-			return false
-		}
-
-		nBytes = n
-		return true
+		nBytes, readErr = r.mr.Read(fd)
+		return nBytes >= 0
 	})
 	r.mr.Clear()
 
-	if err == nil && rerr != nil {
-		err = os.NewSyscallError("readv", rerr)
+	if err == nil {
+		err = readErr
 	}
 	if err != nil {
 		ReleaseMulti(MultiBuffer(bs))
