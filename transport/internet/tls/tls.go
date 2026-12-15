@@ -103,6 +103,13 @@ func (c *UConn) Close() error {
 	return c.Conn.Close()
 }
 
+func (c *UConn) HandshakeContext(ctx context.Context) error {
+	// https://github.com/chromium/chromium/blob/94dd3627e9794fa2ad276da86422cf61f5cd4578/net/socket/tls_stream_attempt.h#L36-L37
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return c.UConn.HandshakeContext(ctx)
+}
+
 func (c *UConn) HandshakeContextServerName(ctx context.Context) string {
 	if err := c.HandshakeContext(ctx); err != nil {
 		return ""
@@ -184,12 +191,19 @@ func UClient(c net.Conn, config *tls.Config, fingerprint *utls.ClientHelloID) ne
 	return &UConn{UConn: utlsConn}
 }
 
-func GeneraticUClient(c net.Conn, config *tls.Config) *utls.UConn {
-	return utls.UClient(c, copyConfig(config), utls.HelloChrome_Auto)
+// ChromeClient completes a Chrome uTLS handshake and closes c on failure.
+func ChromeClient(ctx context.Context, c net.Conn, config *tls.Config) (*utls.UConn, error) {
+	conn := UClient(c, config, &utls.HelloChrome_Auto).(*UConn)
+	if err := conn.HandshakeContext(ctx); err != nil {
+		c.Close()
+		return nil, err
+	}
+	return conn.UConn, nil
 }
 
 func copyConfig(c *tls.Config) *utls.Config {
 	config := &utls.Config{
+		DynamicRecordSizingDisabled:    true,
 		Rand:                           c.Rand,
 		RootCAs:                        c.RootCAs,
 		ServerName:                     c.ServerName,

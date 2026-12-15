@@ -1,6 +1,7 @@
 package tls
 
 import (
+	"context"
 	gotls "crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -77,13 +78,12 @@ func executePing(cmd *base.Command, args []string) {
 		if err != nil {
 			base.Fatalf("Failed to dial tcp: %s", err)
 		}
-		tlsConn := GeneraticUClient(tcpConn, &gotls.Config{
+		tlsConn, err := ChromeClient(context.Background(), tcpConn, &gotls.Config{
 			InsecureSkipVerify: true,
 			NextProtos:         []string{"h2", "http/1.1"},
 			MaxVersion:         gotls.VersionTLS13,
 			MinVersion:         gotls.VersionTLS12,
 		})
-		err = tlsConn.Handshake()
 		if err != nil {
 			fmt.Println("Handshake failure: ", err)
 		} else {
@@ -91,8 +91,8 @@ func executePing(cmd *base.Command, args []string) {
 			printTLSConnDetail(tabWriter, tlsConn)
 			printCertificates(tabWriter, tlsConn.ConnectionState().PeerCertificates)
 			tabWriter.Flush()
+			tlsConn.Close()
 		}
-		tlsConn.Close()
 	}
 
 	fmt.Println("-------------------")
@@ -102,13 +102,12 @@ func executePing(cmd *base.Command, args []string) {
 		if err != nil {
 			base.Fatalf("Failed to dial tcp: %s", err)
 		}
-		tlsConn := GeneraticUClient(tcpConn, &gotls.Config{
+		tlsConn, err := ChromeClient(context.Background(), tcpConn, &gotls.Config{
 			ServerName: domain,
 			NextProtos: []string{"h2", "http/1.1"},
 			MaxVersion: gotls.VersionTLS13,
 			MinVersion: gotls.VersionTLS12,
 		})
-		err = tlsConn.Handshake()
 		if err != nil {
 			fmt.Println("Handshake failure: ", err)
 		} else {
@@ -116,8 +115,8 @@ func executePing(cmd *base.Command, args []string) {
 			printTLSConnDetail(tabWriter, tlsConn)
 			printCertificates(tabWriter, tlsConn.ConnectionState().PeerCertificates)
 			tabWriter.Flush()
+			tlsConn.Close()
 		}
-		tlsConn.Close()
 	}
 
 	fmt.Println("-------------------")
