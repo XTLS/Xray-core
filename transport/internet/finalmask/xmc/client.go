@@ -96,7 +96,7 @@ func (c *clientConn) handshake() error {
 		return nil
 	}
 
-	if err := c.deadlines.beginHandshake(); err != nil {
+	if err := c.deadlines.beginHandshake(handshakeTimeout); err != nil {
 		return fmt.Errorf("set deadline: %w", err)
 	}
 	defer func() { _ = c.deadlines.endHandshake() }()
@@ -416,7 +416,7 @@ func (c *clientConn) readLoginFinished(pkt *mcPacket) (loginProfile, error) {
 		profile  loginProfile
 		username String
 	)
-	fields := []field{&profile.UUID, &username, &profile.Properties}
+	fields := []readField{&profile.UUID, &username, &profile.Properties}
 	if c.protocol.loginFinishedSessionID {
 		var sessionID UUID
 		fields = append(fields, &sessionID)

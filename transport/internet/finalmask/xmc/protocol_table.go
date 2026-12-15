@@ -197,14 +197,3 @@ func isProtocolVersionReject(reason string) bool {
 	return strings.Contains(reason, "multiplayer.disconnect.incompatible") ||
 		strings.Contains(reason, "multiplayer.disconnect.outdated_client")
 }
-
-// loginRejectReason is the Login Disconnect reason a vanilla server sends for a
-// protocol version it does not speak. Vanilla splits the message at 1.20.5
-// (754): older clients are told to update, newer ones that the server is
-// incompatible.
-func loginRejectReason(number Varint) string {
-	if number < 754 {
-		return fmt.Sprintf(`{"translate":"multiplayer.disconnect.outdated_client","with":[%q]}`, latestProtocolVersion.name)
-	}
-	return fmt.Sprintf(`{"translate":"multiplayer.disconnect.incompatible","with":[%q]}`, latestProtocolVersion.name)
-}
