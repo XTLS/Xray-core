@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -382,5 +383,150 @@ func TestAdapterGUID(t *testing.T) {
 
 	if _, err := adapterGUID("xray0", "xray0"); err == nil {
 		t.Error("an invalid guid was accepted")
+	}
+}
+
+func TestRoutesDefaultIPv6(t *testing.T) {
+	makeRoutes := func(cidrs ...string) []*winipcfg.RouteData {
+		routes := make([]*winipcfg.RouteData, 0, len(cidrs))
+		for _, cidr := range cidrs {
+			routes = append(routes, &winipcfg.RouteData{
+				Destination: netip.MustParsePrefix(cidr).Masked(),
+			})
+		}
+		return routes
+	}
+
+	for _, c := range []struct {
+		cidrs []string
+		want  bool
+	}{
+		{nil, false},
+		{[]string{"0.0.0.0/0"}, false},
+		{[]string{"2000::/3"}, false},
+		{[]string{"::/1"}, false},
+		{[]string{"8000::/1"}, false},
+		{[]string{"::/0"}, true},
+		{[]string{"0.0.0.0/0", "::/0"}, true},
+		{[]string{"::/1", "8000::/1"}, true},
+	} {
+		if got := routesDefaultIPv6(makeRoutes(c.cidrs...)); got != c.want {
+			t.Errorf("routesDefaultIPv6(%v) = %v, want %v", c.cidrs, got, c.want)
+		}
+	}
+}
+
+func TestULAPrefixPolicyTargets(t *testing.T) {
+	prefixes := func(cidrs ...string) []netip.Prefix {
+		var out []netip.Prefix
+		for _, cidr := range cidrs {
+			out = append(out, netip.MustParsePrefix(cidr))
+		}
+		return out
+	}
+
+	for _, c := range []struct {
+		addrs []string
+		want  []string
+	}{
+		{nil, nil},
+		{[]string{"192.168.100.1/30"}, nil},
+		{[]string{"192.168.100.1/30", "3fff::1/126"}, nil},
+		{[]string{"192.168.100.1/30", "fc00::192:168:100:1/126"}, []string{"fc00::192:168:100:1/128"}},
+		{[]string{"fd00::1/64", "fc00::1/126", "fd00::1/126"}, []string{"fd00::1/128", "fc00::1/128"}},
+		// Non-ULA global unicast alongside a ULA needs no prefix policy override.
+		{[]string{"fc00::1/126", "3fff::1/126"}, nil},
+		{[]string{"fc00::1/126", "2001:db8::1/126"}, nil},
+		// Link-local does not satisfy global scope, so ULA still needs a policy.
+		{[]string{"fe80::1/64", "fc00::1/126"}, []string{"fc00::1/128"}},
+	} {
+		got := ulaPrefixPolicyTargets(prefixes(c.addrs...))
+		want := prefixes(c.want...)
+		if !slices.Equal(got, want) {
+			t.Errorf("ulaPrefixPolicyTargets(%v) = %v, want %v", c.addrs, got, want)
+		}
+	}
+}
+
+func TestParsePrefixPolicies(t *testing.T) {
+	// Standard Windows output (including non-English localized header lines).
+	sample := `Querying active state...
+
+Precedence  Label  Prefix
+----------  -----  --------------------------------
+        50      0  ::1/128
+        40      1  ::/0
+        35      4  ::ffff:0:0/96
+         3     13  fc00::/7
+`
+	localized := "Abfrage...\n\nPrioritaet  Bezeichnung  Praefix\n----------  -----------  -------\n        40            1  ::/0\n"
+	if gotLoc := parsePrefixPolicies([]byte(localized)); len(gotLoc) != 1 || gotLoc[0] != (prefixPolicy{netip.MustParsePrefix("::/0"), 40, 1}) {
+		t.Fatalf("parsePrefixPolicies(localized) = %+v, want [::/0 40 1]", gotLoc)
+	}
+	got := parsePrefixPolicies([]byte(sample))
+	want := []prefixPolicy{
+		{netip.MustParsePrefix("::1/128"), 50, 0},
+		{netip.MustParsePrefix("::/0"), 40, 1},
+		{netip.MustParsePrefix("::ffff:0:0/96"), 35, 4},
+		{netip.MustParsePrefix("fc00::/7"), 3, 13},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("parsePrefixPolicies = %+v, want %+v", got, want)
+	}
+	prec, label := defaultIPv6Policy(got)
+	if prec != 40 || label != 1 {
+		t.Errorf("defaultIPv6Policy = (%d, %d), want (40, 1)", prec, label)
+	}
+
+	// Custom OS preference (e.g. IPv4 preferred by lowering ::/0 precedence) is preserved.
+	custom := parsePrefixPolicies([]byte("20 7 ::/0\n35 4 ::ffff:0:0/96\n"))
+	if prec, label := defaultIPv6Policy(custom); prec != 20 || label != 7 {
+		t.Errorf("defaultIPv6Policy(custom) = (%d, %d), want (20, 7)", prec, label)
+	}
+}
+
+func TestULAPrefixPolicyLifecycle(t *testing.T) {
+	orig := netshRunner
+	t.Cleanup(func() { netshRunner = orig })
+
+	var calls []string
+	netshRunner = func(args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		if len(args) >= 4 && args[2] == "show" {
+			return []byte("40 1 ::/0\n35 4 ::ffff:0:0/96\n3 13 fc00::/7\n40 1 fd00::2/128\n"), nil
+		}
+		// Windows netsh prints localized "Ok." on success with exit code 0.
+		return []byte("Ok."), nil
+	}
+
+	tun := &WindowsTun{}
+	targets := []netip.Prefix{
+		netip.MustParsePrefix("fc00::192:168:100:1/128"),
+		netip.MustParsePrefix("fd00::2/128"), // already exists; must not be added or removed
+	}
+	tun.addULAPrefixPolicies(targets)
+	tun.removeULAPrefixPolicies()
+
+	want := []string{
+		"interface ipv6 show prefixpolicies",
+		"interface ipv6 add prefixpolicy prefix=fc00::192:168:100:1/128 precedence=40 label=1 store=active",
+		"interface ipv6 delete prefixpolicy prefix=fc00::192:168:100:1/128 store=active",
+	}
+	if !slices.Equal(calls, want) {
+		t.Errorf("netsh calls:\ngot:  %v\nwant: %v", calls, want)
+	}
+	if len(tun.prefixPolicies) != 0 {
+		t.Errorf("prefixPolicies not cleared after removal: %v", tun.prefixPolicies)
+	}
+}
+
+func TestDefaultWindowsIPv6Gateway(t *testing.T) {
+	addr := defaultWindowsIPv6Gateway.Addr()
+	if !addr.Is6() || addr.IsPrivate() || !addr.IsGlobalUnicast() {
+		t.Errorf("defaultWindowsIPv6Gateway %v must be a non-ULA global unicast IPv6 prefix", defaultWindowsIPv6Gateway)
+	}
+	rfc9637 := netip.MustParsePrefix("3fff::/20")
+	if !rfc9637.Contains(addr) {
+		t.Errorf("defaultWindowsIPv6Gateway %v is outside RFC 9637 (%v)", defaultWindowsIPv6Gateway, rfc9637)
 	}
 }

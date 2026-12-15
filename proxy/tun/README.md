@@ -16,7 +16,7 @@ Plainly enabling it in the config probably will result nothing, or lock your rou
 
 By default, enabling the feature will only bring the tun interface up. \
 When configured explicitly, Windows and Linux can apply interface addresses from `gateway`, while macOS uses the first IPv4 prefix from `gateway` for the point-to-point address and FreeBSD for the interface address, the one after the gateway. \
-Without `gateway`, the systems differ: Xray assigns no address on Linux, Windows gives the interface link-local addresses itself (an IPv6 one at once, an IPv4 one from `169.254.0.0/16` after a few seconds), and macOS and FreeBSD use `169.254.10.1/30`. \
+Without `gateway`, the systems differ: Xray assigns no address on Linux, Windows gives the interface link-local addresses itself (an IPv6 one at once, an IPv4 one from `169.254.0.0/16` after a few seconds) unless `autoSystemRoutingTable` routes all IPv6 traffic (see [WINDOWS SUPPORT](#windows-support)), and macOS and FreeBSD use `169.254.10.1/30`. \
 Windows, Linux, macOS and FreeBSD can also apply system routes from `autoSystemRoutingTable`.
 macOS does not configure system DNS from the `dns` field, and neither do Linux and FreeBSD by default; system DNS remains managed by the OS or distribution-specific network services. \
 For more advanced routing policies or rules, OS level configuration can still manage the named interface (e.g. xray0) when it appears.
@@ -40,7 +40,7 @@ It uses `resolvectl`, which means it only works when all of these hold. Where Xr
 - systemd-resolved is version 240 or newer, where `default-route` exists
 - no `dns` upstream resolves through the system resolver, directly or through its own bootstrap (see below)
 
-The address handed over is the first IPv4 `gateway`, or without one the first IPv6 `gateway`, incremented by one (e.g. `192.168.100.1/30` -> `192.168.100.2`, `fc00::1/64` -> `fc00::2`). Without any `gateway`, the config is rejected. It is not taken from `dns`: handing `1.1.1.1` to `resolvectl dns` would make systemd-resolved query that server directly over the physical link, which is the leak this option exists to close.
+The address handed over is the first IPv4 `gateway`, or without one the first IPv6 `gateway`, incremented by one (e.g. `192.168.100.1/30` -> `192.168.100.2`, `3fff::1/64` -> `3fff::2`). Without any `gateway`, the config is rejected. It is not taken from `dns`: handing `1.1.1.1` to `resolvectl dns` would make systemd-resolved query that server directly over the physical link, which is the leak this option exists to close.
 
 Because that address has to actually answer, the takeover is checked before it happens. A query from the interface address to that address is routed through the configured rules, and host-wide DNS is only changed when the result is a DNS-capable outbound. Otherwise DNS is left alone and Xray does not start. In practice this means you also need a routing rule sending the interface's port 53 to a `dns` outbound, for example:
 
@@ -227,6 +227,10 @@ After the start network adapter with the name you chose in the config will be cr
 
 With IPv6 turned off by the `DisabledComponents` registry value (0x10 set, as in 0xFF), errors setting up IPv6 for `gateway`, `dns` and `autoSystemRoutingTable`, clearing the IPv6 DNS servers when `dns` has none included, are only logged. Otherwise, they keep the TUN from starting.
 
+When `autoSystemRoutingTable` routes all IPv6 traffic (`::/0`, or `::/1` together with `8000::/1`) and IPv6 is not turned off by `DisabledComponents`, Xray preserves the system's RFC 6724 IPv4/IPv6 address selection preference:
+- If `gateway` has no IPv6 prefix, Xray assigns `3fff::1/126` (RFC 9637) to the adapter so global IPv6 traffic has a global-scope source address instead of falling back to link-local `fe80::` (which cannot source global traffic and causes RFC 6724 Rule 2 to demote IPv6 below IPv4).
+- If `gateway` only has ULA (`fc00::/7`) IPv6 prefix(es), Windows' default RFC 6724 prefix policy table gives `fc00::/7` label 13 while `::/0` has label 1, causing RFC 6724 Rule 5 (prefer matching label) to rank IPv4 (`::ffff:0:0/96`, label 4) ahead of IPv6 before precedence is even compared. While the TUN runs, Xray adds an active (`store=active`) `/128` prefix policy entry for each such ULA address mirroring `::/0`'s precedence and label, and removes it when the TUN closes. Existing user-configured `/128` entries are left untouched.
+
 When `dns` is set, those servers are applied to the adapter. Windows is kept from registering the TUN's addresses in DNS, and its DNS cache is flushed when the TUN starts and stops. Xray's own lookups through the system's DNS servers, like those of the `localhost` DNS server with `autoOutboundsInterface`, skip them, unless another interface uses them as well, as they would lead back into the TUN.
 
 Setting `autoSystemWfpBlockLeak` to at least `["dns", "misconfigtun"]` is recommended, to block DNS leaks and the traffic of an IP version without routes. It needs `autoSystemRoutingTable` (the config is rejected otherwise), and adds Windows Filtering Platform filters that let traffic of every program but Xray itself leave only through the TUN, each kind chosen by a value:
@@ -273,7 +277,7 @@ route add 1.1.1.1 mask 255.0.0.0 0.0.0.0 if 47
 ```
 Note on ipv6 support. \
 Despite Windows also giving the adapter autoconfigured ipv6 address, the ipv6 is not possible until the interface has any _routable_ ipv6 address (given link-local address will not accept traffic from external addresses). \
-So everything applicable for ipv4 above also works for ipv6, you only need to give the interface some address manually, e.g. anything private like fc00::a:b:c:d/64 will do just fine
+So everything applicable for ipv4 above also works for ipv6, you only need to give the interface some address manually. Prefer a non-ULA global-scope prefix such as RFC 9637 `3fff::1/64` rather than a ULA (`fc00::/7`), because under RFC 6724 Rule 5 a ULA source address (label 13) does not match `::/0` (label 1) and causes dual-stack resolvers to rank IPv4 ahead of IPv6.
 
 ## FreeBSD SUPPORT
 

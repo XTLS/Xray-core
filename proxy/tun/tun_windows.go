@@ -37,20 +37,30 @@ func procyield(cycles uint32)
 type WindowsTun struct {
 	sync.RWMutex
 
-	options  *Config
-	adapter  *wintun.Adapter
-	session  wintun.Session
-	readWait windows.Handle
-	luid     winipcfg.LUID
-	cbr      winipcfg.ChangeCallback
-	cbi      winipcfg.ChangeCallback
-	guard    outboundGuard
-	wfp      windows.Handle
-	resolver *savedResolver
-	skipStop chan struct{}
-	skipDone chan struct{}
-	closed   bool
+	options        *Config
+	adapter        *wintun.Adapter
+	session        wintun.Session
+	readWait       windows.Handle
+	luid           winipcfg.LUID
+	cbr            winipcfg.ChangeCallback
+	cbi            winipcfg.ChangeCallback
+	guard          outboundGuard
+	wfp            windows.Handle
+	resolver       *savedResolver
+	skipStop       chan struct{}
+	skipDone       chan struct{}
+	prefixPolicies []netip.Prefix
+	closed         bool
 }
+
+// defaultWindowsIPv6Gateway is assigned to the TUN interface on Windows when
+// autoSystemRoutingTable routes all IPv6 traffic without an IPv6 address in
+// gateway. Without a global-scope IPv6 address, Windows only gives the adapter
+// a link-local fe80:: address, which cannot source global IPv6 traffic and
+// causes RFC 6724 Rule 2 (prefer matching scope) to demote IPv6 below IPv4.
+// RFC 9637's 3fff::/20 falls under ::/0 (global scope, label 1), preserving
+// the system's IPv4/IPv6 precedence without colliding with public routes.
+var defaultWindowsIPv6Gateway = netip.MustParsePrefix("3fff::1/126")
 
 // WindowsTun implements Tun
 var _ Tun = (*WindowsTun)(nil)
@@ -179,6 +189,11 @@ func (t *WindowsTun) Start() (err error) {
 	// With IPv6 off by DisabledComponents, setting it up may fail, clearing
 	// its DNS servers too, which is then only logged.
 	off6 := ipv6Off()
+	defaultRoute6 := routesDefaultIPv6(routesData)
+	if defaultRoute6 && !address6 && !off6 {
+		addresses = append(addresses, defaultWindowsIPv6Gateway)
+		address6 = true
+	}
 	ignored := func(family winipcfg.AddressFamily, err error) bool {
 		if family != windows.AF_INET6 || !off6 {
 			return false
@@ -304,6 +319,15 @@ startOver:
 		}
 	}
 
+	// When ::/0 is routed through the TUN and its only IPv6 addresses are ULAs
+	// (fc00::/7), Windows' RFC 6724 prefix policy table gives fc00::/7 label 13
+	// while ::/0 has label 1, so Rule 5 (prefer matching label) demotes IPv6
+	// below IPv4 (::ffff:0:0/96, label 4). Mirror ::/0's active precedence and
+	// label onto each TUN ULA /128 while the TUN runs. Best effort.
+	if defaultRoute6 && !off6 {
+		t.addULAPrefixPolicies(ulaPrefixPolicyTargets(addresses))
+	}
+
 	// With autoSystemWfpBlockLeak, once the system routes lead to the TUN,
 	// keep the protocols and ports given ("dns" stands for those of DNS),
 	// Windows' DNS Client service, an IP version no route of which leads to
@@ -411,6 +435,7 @@ func (t *WindowsTun) Close() error {
 		t.luid.FlushIPAddresses(windows.AF_INET6)
 		t.luid.FlushDNS(windows.AF_INET6)
 	}
+	t.removeULAPrefixPolicies()
 	if t.wfp != 0 {
 		closeWFPEngine(t.wfp)
 	}
@@ -543,21 +568,160 @@ func disableDNSRegistrationByNetsh(luid winipcfg.LUID, dns []netip.Addr) error {
 	return errors.Combine(err, luid.SetDNS(windows.AF_INET, dns, nil))
 }
 
-// runNetsh runs netsh.exe from the system directory. netsh reports some
-// failures, like a syntax error, only in its output, even with exit code 0,
-// so any output counts as a failure.
-func runNetsh(args ...string) error {
+// netshRunner runs netsh.exe from the system directory. Overridable for tests.
+var netshRunner = func(args ...string) ([]byte, error) {
 	system32, err := windows.GetSystemDirectory()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cmd := exec.Command(filepath.Join(system32, "netsh.exe"), args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	output, err := cmd.CombinedOutput()
-	if output = bytes.TrimSpace(output); err != nil || len(output) > 0 {
+	return bytes.TrimSpace(output), err
+}
+
+// runNetsh runs netsh.exe from the system directory. netsh reports some
+// failures, like a syntax error, only in its output, even with exit code 0,
+// so any output counts as a failure.
+func runNetsh(args ...string) error {
+	output, err := netshRunner(args...)
+	if err != nil || len(output) > 0 {
 		return errors.New("netsh ", strings.Join(args, " "), ": ", string(output)).Base(err)
 	}
 	return nil
+}
+
+var (
+	ipv6DefaultPrefix = netip.PrefixFrom(netip.IPv6Unspecified(), 0)
+	ipv6LowerHalf     = netip.MustParsePrefix("::/1")
+	ipv6UpperHalf     = netip.MustParsePrefix("8000::/1")
+)
+
+// routesDefaultIPv6 reports whether routes direct all IPv6 traffic (::/0, or
+// the split default ::/1 and 8000::/1) into the TUN.
+func routesDefaultIPv6(routes []*winipcfg.RouteData) bool {
+	var low, high bool
+	for _, r := range routes {
+		if !r.Destination.Addr().Is6() {
+			continue
+		}
+		if r.Destination == ipv6DefaultPrefix {
+			return true
+		}
+		if r.Destination == ipv6LowerHalf {
+			low = true
+		} else if r.Destination == ipv6UpperHalf {
+			high = true
+		}
+	}
+	return low && high
+}
+
+// ulaPrefixPolicyTargets returns the /128 host prefixes of ULA (fc00::/7)
+// addresses in addresses when the TUN has no non-ULA global unicast IPv6
+// address. If a non-ULA global IPv6 address is present, Windows already
+// selects it for global destinations under RFC 6724.
+func ulaPrefixPolicyTargets(addresses []netip.Prefix) []netip.Prefix {
+	var ulas []netip.Prefix
+	for _, p := range addresses {
+		addr := p.Addr()
+		if !addr.Is6() || addr.Is4In6() {
+			continue
+		}
+		if addr.IsPrivate() {
+			host := netip.PrefixFrom(addr, 128)
+			if !slices.Contains(ulas, host) {
+				ulas = append(ulas, host)
+			}
+			continue
+		}
+		if addr.IsGlobalUnicast() {
+			return nil
+		}
+	}
+	return ulas
+}
+
+type prefixPolicy struct {
+	prefix     netip.Prefix
+	precedence uint32
+	label      uint32
+}
+
+// parsePrefixPolicies extracts IPv6 prefix policy rows from
+// `netsh interface ipv6 show prefixpolicies` output regardless of OS locale.
+func parsePrefixPolicies(output []byte) []prefixPolicy {
+	var policies []prefixPolicy
+	for _, line := range strings.Split(string(output), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			continue
+		}
+		prec, err1 := strconv.ParseUint(fields[0], 10, 32)
+		label, err2 := strconv.ParseUint(fields[1], 10, 32)
+		prefix, err3 := netip.ParsePrefix(fields[2])
+		if err1 != nil || err2 != nil || err3 != nil || !prefix.Addr().Is6() {
+			continue
+		}
+		policies = append(policies, prefixPolicy{
+			prefix:     prefix.Masked(),
+			precedence: uint32(prec),
+			label:      uint32(label),
+		})
+	}
+	return policies
+}
+
+func defaultIPv6Policy(policies []prefixPolicy) (precedence, label uint32) {
+	for _, p := range policies {
+		if p.prefix == ipv6DefaultPrefix {
+			return p.precedence, p.label
+		}
+	}
+	// RFC 6724 / Windows default for ::/0
+	return 40, 1
+}
+
+func (t *WindowsTun) addULAPrefixPolicies(targets []netip.Prefix) {
+	if len(targets) == 0 {
+		return
+	}
+	out, err := netshRunner("interface", "ipv6", "show", "prefixpolicies")
+	if err != nil {
+		errors.LogWarningInner(context.Background(), errors.New(string(out)).Base(err), "[tun] unable to read IPv6 prefix policies")
+		return
+	}
+	existing := parsePrefixPolicies(out)
+	prec, label := defaultIPv6Policy(existing)
+	for _, target := range targets {
+		if slices.ContainsFunc(existing, func(p prefixPolicy) bool { return p.prefix == target }) {
+			continue
+		}
+		if out, err := netshRunner(
+			"interface", "ipv6", "add", "prefixpolicy",
+			"prefix="+target.String(),
+			"precedence="+strconv.FormatUint(uint64(prec), 10),
+			"label="+strconv.FormatUint(uint64(label), 10),
+			"store=active",
+		); err != nil {
+			errors.LogWarningInner(context.Background(), errors.New(string(out)).Base(err), "[tun] unable to add IPv6 prefix policy for ", target)
+			continue
+		}
+		t.prefixPolicies = append(t.prefixPolicies, target)
+	}
+}
+
+func (t *WindowsTun) removeULAPrefixPolicies() {
+	for _, target := range t.prefixPolicies {
+		if out, err := netshRunner(
+			"interface", "ipv6", "delete", "prefixpolicy",
+			"prefix="+target.String(),
+			"store=active",
+		); err != nil {
+			errors.LogWarningInner(context.Background(), errors.New(string(out)).Base(err), "[tun] unable to remove IPv6 prefix policy for ", target)
+		}
+	}
+	t.prefixPolicies = nil
 }
 
 func (t *WindowsTun) Name() (string, error) {
