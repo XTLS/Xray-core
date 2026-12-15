@@ -192,13 +192,13 @@ func UClient(c net.Conn, config *tls.Config, fingerprint *utls.ClientHelloID) ne
 }
 
 // ChromeClient completes a Chrome uTLS handshake and closes c on failure.
-func ChromeClient(ctx context.Context, c net.Conn, config *tls.Config) (*utls.UConn, error) {
+func ChromeClient(ctx context.Context, c net.Conn, config *tls.Config) (*UConn, error) {
 	conn := UClient(c, config, &utls.HelloChrome_Auto).(*UConn)
 	if err := conn.HandshakeContext(ctx); err != nil {
 		c.Close()
 		return nil, err
 	}
-	return conn.UConn, nil
+	return conn, nil
 }
 
 func copyConfig(c *tls.Config) *utls.Config {

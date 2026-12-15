@@ -88,7 +88,7 @@ func executePing(cmd *base.Command, args []string) {
 			fmt.Println("Handshake failure: ", err)
 		} else {
 			fmt.Println("Handshake succeeded")
-			printTLSConnDetail(tabWriter, tlsConn)
+			printTLSConnDetail(tabWriter, tlsConn.UConn)
 			printCertificates(tabWriter, tlsConn.ConnectionState().PeerCertificates)
 			tabWriter.Flush()
 			tlsConn.Close()
@@ -112,7 +112,7 @@ func executePing(cmd *base.Command, args []string) {
 			fmt.Println("Handshake failure: ", err)
 		} else {
 			fmt.Println("Handshake succeeded")
-			printTLSConnDetail(tabWriter, tlsConn)
+			printTLSConnDetail(tabWriter, tlsConn.UConn)
 			printCertificates(tabWriter, tlsConn.ConnectionState().PeerCertificates)
 			tabWriter.Flush()
 			tlsConn.Close()
