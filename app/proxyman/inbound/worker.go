@@ -36,13 +36,10 @@ func (w *inboundWorker) Start() error {
 		listener, err = w.listenUDP(ctx)
 	} else {
 		handler := func(ctx context.Context, conn stat.Connection) {
-			go w.handle(ctx, conn)
-		}
-		if sockopt := w.handler.StreamSettings.SocketSettings; w.gateway.Network != net.Network_UNIX && sockopt != nil && sockopt.ReceiveOriginalDestAddress {
-			next := handler
-			handler = func(ctx context.Context, conn stat.Connection) {
-				next(internet.CaptureOriginalDestination(ctx, conn, sockopt), conn)
+			if w.gateway.Network != net.Network_UNIX {
+				ctx = internet.CaptureOriginalDestination(ctx, conn, w.handler.StreamSettings.SocketSettings)
 			}
+			go w.handle(ctx, conn)
 		}
 		listener, err = w.listenFunc(ctx, w.gateway.Address, w.gateway.Port, w.handler.StreamSettings, handler)
 		if err != nil {

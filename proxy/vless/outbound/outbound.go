@@ -198,7 +198,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 						ob := &session.Outbound{Target: rec.Destination}
 						h.parent.SetOutboundGateway(ctx, ob)
 						dialCtx := session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
-						conn, err := h.parent.Transport.Dial(dialCtx, rec.Destination, h.parent.StreamSettings)
+						conn, err := h.parent.Transport.Dial(dialCtx, rec.Destination)
 						if err != nil {
 							errors.LogWarningInner(ctx, err, "pre-connect failed")
 							continue
@@ -235,7 +235,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 	if conn == nil {
 		if err := retry.ExponentialBackoff(5, 200).On(func() error {
 			var err error
-			conn, err = h.parent.Transport.Dial(ctx, rec.Destination, h.parent.StreamSettings)
+			conn, err = h.parent.Transport.Dial(ctx, rec.Destination)
 			if err != nil {
 				return err
 			}

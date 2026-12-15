@@ -16,15 +16,15 @@ import (
 // Transports provides the built-in transport table shared with internet.Transports.
 // Update entries before building transport configurations or starting connections.
 var Transports = map[string]internet.Transport{
-	"raw":            {NewConfig: func() interface{} { return new(raw.Config) }, Dial: raw.Dial, Listen: raw.ListenTCP},
-	"websocket":      {NewConfig: func() interface{} { return new(websocket.Config) }, Dial: websocket.Dial, Listen: websocket.ListenWS},
-	"httpupgrade":    {NewConfig: func() interface{} { return new(httpupgrade.Config) }, Dial: httpupgrade.Dial, Listen: httpupgrade.ListenHTTPUpgrade},
-	"xhttp":          {NewConfig: func() interface{} { return new(splithttp.Config) }, Dial: splithttp.Dial, Listen: splithttp.ListenXH},
-	"grpc":           {NewConfig: func() interface{} { return new(grpc.Config) }, Dial: grpc.Dial, Listen: grpc.Listen},
-	kcp.ProtocolName: {NewConfig: kcp.NewConfig, Dial: kcp.DialKCP, Listen: kcp.ListenKCP},
-	"hysteria":       {NewConfig: hysteria.NewConfig, Dial: hysteria.Dial, Listen: hysteria.Listen},
-	"masque":         {NewConfig: masque.NewConfig, Dial: masque.Dial, Listen: masque.Listen},
-	"xdrive":         {NewConfig: func() interface{} { return new(xdrive.Config) }, Dial: xdrive.Dial, Listen: xdrive.Serve},
+	"raw":            {NewConfig: func() interface{} { return new(raw.Config) }, NewDialer: internet.DialerFromFunc(raw.Dial), Listen: raw.ListenTCP},
+	"websocket":      {NewConfig: func() interface{} { return new(websocket.Config) }, NewDialer: internet.DialerFromFunc(websocket.Dial), Listen: websocket.ListenWS},
+	"httpupgrade":    {NewConfig: func() interface{} { return new(httpupgrade.Config) }, NewDialer: internet.DialerFromFunc(httpupgrade.Dial), Listen: httpupgrade.ListenHTTPUpgrade},
+	"xhttp":          {NewConfig: func() interface{} { return new(splithttp.Config) }, NewDialer: splithttp.NewDialer, Listen: splithttp.ListenXH},
+	"grpc":           {NewConfig: func() interface{} { return new(grpc.Config) }, NewDialer: grpc.NewDialer, Listen: grpc.Listen},
+	kcp.ProtocolName: {NewConfig: kcp.NewConfig, NewDialer: internet.DialerFromFunc(kcp.DialKCP), Listen: kcp.ListenKCP},
+	"hysteria":       {NewConfig: hysteria.NewConfig, NewDialer: hysteria.NewDialer, Listen: hysteria.Listen},
+	"masque":         {NewConfig: masque.NewConfig, NewDialer: internet.DialerFromFunc(masque.Dial), Listen: masque.Listen},
+	"xdrive":         {NewConfig: func() interface{} { return new(xdrive.Config) }, NewDialer: internet.DialerFromFunc(xdrive.Dial), Listen: xdrive.Serve},
 }
 
 func init() {

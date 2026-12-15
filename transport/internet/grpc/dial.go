@@ -6,7 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xtls/xray-core/app/proxyman/outbound"
 	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -24,30 +23,53 @@ import (
 	"google.golang.org/grpc/keepalive"
 )
 
-func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (stat.Connection, error) {
+type dialer struct {
+	ctx      context.Context
+	settings *internet.MemoryStreamConfig
+
+	mu      sync.Mutex
+	closed  bool
+	clients map[net.Destination]*grpc.ClientConn
+}
+
+func NewDialer(ctx context.Context, streamSettings *internet.MemoryStreamConfig) (internet.Dialer, error) {
+	return &dialer{
+		ctx:      ctx,
+		settings: streamSettings,
+		clients:  make(map[net.Destination]*grpc.ClientConn),
+	}, nil
+}
+
+func (d *dialer) Close() error {
+	d.mu.Lock()
+	d.closed = true
+	clients := d.clients
+	d.clients = nil
+	d.mu.Unlock()
+
+	var errs []error
+	for _, conn := range clients {
+		if err := conn.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Combine(errs...)
+}
+
+func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connection, error) {
 	errors.LogInfo(ctx, "creating connection to ", dest)
 
-	conn, err := dialgRPC(ctx, dest, streamSettings)
+	conn, err := d.dialgRPC(ctx, dest)
 	if err != nil {
 		return nil, errors.New("failed to dial gRPC").Base(err)
 	}
 	return stat.Connection(conn), nil
 }
 
-type dialerConf struct {
-	net.Destination
-	*internet.MemoryStreamConfig
-}
+func (d *dialer) dialgRPC(ctx context.Context, dest net.Destination) (net.Conn, error) {
+	grpcSettings := d.settings.ProtocolSettings.(*Config)
 
-var (
-	globalDialerMap    map[dialerConf]*grpc.ClientConn
-	globalDialerAccess sync.Mutex
-)
-
-func dialgRPC(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (net.Conn, error) {
-	grpcSettings := streamSettings.ProtocolSettings.(*Config)
-
-	conn, err := getGrpcClient(ctx, dest, streamSettings)
+	conn, err := d.getGrpcClient(ctx, dest)
 	if err != nil {
 		return nil, errors.New("Cannot dial gRPC").Base(err)
 	}
@@ -70,29 +92,23 @@ func dialgRPC(ctx context.Context, dest net.Destination, streamSettings *interne
 	return encoding.NewHunkConn(grpcService, nil, nil), nil
 }
 
-func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (*grpc.ClientConn, error) {
-	// Pooled gRPC connections must be bound to an outbound handler so they are closed on removal.
-	handler := outbound.FromContext(ctx)
-	if handler == nil {
-		return nil, errors.New("gRPC dial requires an outbound handler")
-	}
+func (d *dialer) getGrpcClient(ctx context.Context, dest net.Destination) (*grpc.ClientConn, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 
-	globalDialerAccess.Lock()
-	defer globalDialerAccess.Unlock()
-
-	if err := handler.Ctx.Err(); err != nil {
+	if err := d.ctx.Err(); err != nil {
 		return nil, err
 	}
-
-	if globalDialerMap == nil {
-		globalDialerMap = make(map[dialerConf]*grpc.ClientConn)
+	if d.closed {
+		return nil, errors.New("gRPC dialer closed")
 	}
+
+	streamSettings := d.settings
 	tlsConfig := tls.ConfigFromStreamSettings(streamSettings)
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 	grpcSettings := streamSettings.ProtocolSettings.(*Config)
 
-	key := dialerConf{dest, streamSettings}
-	if client, found := globalDialerMap[key]; found && client.GetState() != connectivity.Shutdown {
+	if client, found := d.clients[dest]; found && client.GetState() != connectivity.Shutdown {
 		return client, nil
 	}
 
@@ -200,15 +216,7 @@ func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *in
 	}
 	setUserAgent(conn, userAgent)
 	conn.Connect()
-	globalDialerMap[key] = conn
-	context.AfterFunc(handler.Ctx, func() {
-		globalDialerAccess.Lock()
-		if globalDialerMap[key] == conn {
-			delete(globalDialerMap, key)
-		}
-		globalDialerAccess.Unlock()
-		_ = conn.Close()
-	})
+	d.clients[dest] = conn
 	return conn, nil
 }
 

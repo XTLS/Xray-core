@@ -24,6 +24,14 @@ import (
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
+func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (stat.Connection, error) {
+	d, err := NewDialer(ctx, streamSettings)
+	if err != nil {
+		return nil, err
+	}
+	return d.Dial(ctx, dest)
+}
+
 func Test_ListenXHAndDial(t *testing.T) {
 	listenPort := tcp.PickPort()
 	listen, err := ListenXH(context.Background(), net.LocalHostIP, listenPort, &internet.MemoryStreamConfig{

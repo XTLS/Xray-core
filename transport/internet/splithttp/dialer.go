@@ -16,7 +16,6 @@ import (
 
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
-	"github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -39,38 +38,57 @@ type dialerConf struct {
 	*internet.MemoryStreamConfig
 }
 
-var (
-	globalDialerMap    map[dialerConf]*XmuxManager
-	globalDialerAccess sync.Mutex
-)
+type dialer struct {
+	ctx      context.Context
+	settings *internet.MemoryStreamConfig
 
-func getHTTPClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (DialerClient, *XmuxClient, error) {
+	mu     sync.Mutex
+	closed bool
+	xmux   map[dialerConf]*XmuxManager
+}
+
+func NewDialer(ctx context.Context, streamSettings *internet.MemoryStreamConfig) (internet.Dialer, error) {
+	return &dialer{
+		ctx:      ctx,
+		settings: streamSettings,
+		xmux:     make(map[dialerConf]*XmuxManager),
+	}, nil
+}
+
+func (d *dialer) Close() error {
+	d.mu.Lock()
+	d.closed = true
+	managers := d.xmux
+	d.xmux = nil
+	var clients []*XmuxClient
+	for _, m := range managers {
+		clients = append(clients, m.detachClients()...)
+	}
+	d.mu.Unlock()
+
+	closeXmuxClients(clients)
+	return nil
+}
+
+func (d *dialer) getHTTPClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (DialerClient, *XmuxClient, error) {
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 
 	if browser_dialer.HasBrowserDialer() && realityConfig == nil {
 		return &BrowserDialerClient{transportConfig: streamSettings.ProtocolSettings.(*Config)}, nil, nil
 	}
 
-	handler := outbound.FromContext(ctx)
+	d.mu.Lock()
+	defer d.mu.Unlock()
 
-	globalDialerAccess.Lock()
-	defer globalDialerAccess.Unlock()
-
-	// Reject canceled owners before cache lookup to avoid returning entries pending AfterFunc eviction.
-	if handler != nil {
-		if err := handler.Ctx.Err(); err != nil {
-			return nil, nil, err
-		}
+	if err := d.ctx.Err(); err != nil {
+		return nil, nil, err
 	}
-
-	if globalDialerMap == nil {
-		globalDialerMap = make(map[dialerConf]*XmuxManager)
+	if d.closed {
+		return nil, nil, errors.New("XHTTP dialer closed")
 	}
 
 	key := dialerConf{dest, streamSettings}
-
-	xmuxManager, found := globalDialerMap[key]
-
+	xmuxManager, found := d.xmux[key]
 	if !found {
 		transportConfig := streamSettings.ProtocolSettings.(*Config)
 		var xmuxConfig XmuxConfig
@@ -81,18 +99,7 @@ func getHTTPClient(ctx context.Context, dest net.Destination, streamSettings *in
 		xmuxManager = NewXmuxManager(xmuxConfig, func() XmuxConn {
 			return createHTTPClient(dest, streamSettings)
 		})
-		globalDialerMap[key] = xmuxManager
-		if handler != nil {
-			context.AfterFunc(handler.Ctx, func() {
-				globalDialerAccess.Lock()
-				if globalDialerMap[key] == xmuxManager {
-					delete(globalDialerMap, key)
-				}
-				clients := xmuxManager.detachClients()
-				globalDialerAccess.Unlock()
-				closeXmuxClients(clients)
-			})
-		}
+		d.xmux[key] = xmuxManager
 	}
 
 	xmuxClient := xmuxManager.GetXmuxClient(ctx)
@@ -286,7 +293,8 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
 	return client
 }
 
-func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (stat.Connection, error) {
+func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connection, error) {
+	streamSettings := d.settings
 	tlsConfig := tls.ConfigFromStreamSettings(streamSettings)
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 
@@ -323,7 +331,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	requestURL.Path = transportConfiguration.GetNormalizedPath()
 	requestURL.RawQuery = transportConfiguration.GetNormalizedQuery()
 
-	httpClient, xmuxClient, err := getHTTPClient(ctx, dest, streamSettings)
+	httpClient, xmuxClient, err := d.getHTTPClient(ctx, dest, streamSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -350,14 +358,14 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	httpClient2 := httpClient
 	xmuxClient2 := xmuxClient
 	if transportConfiguration.DownloadSettings != nil {
-		globalDialerAccess.Lock()
+		d.mu.Lock()
 		if streamSettings.DownloadSettings == nil {
 			streamSettings.DownloadSettings = common.Must2(internet.ToMemoryStreamConfig(transportConfiguration.DownloadSettings))
 			if streamSettings.SocketSettings != nil && streamSettings.SocketSettings.Penetrate {
 				streamSettings.DownloadSettings.SocketSettings = streamSettings.SocketSettings
 			}
 		}
-		globalDialerAccess.Unlock()
+		d.mu.Unlock()
 		memory2 := streamSettings.DownloadSettings
 		dest2 := *memory2.Destination // just panic
 		tlsConfig2 := tls.ConfigFromStreamSettings(memory2)
@@ -390,7 +398,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		}
 		requestURL2.Path = config2.GetNormalizedPath()
 		requestURL2.RawQuery = config2.GetNormalizedQuery()
-		httpClient2, xmuxClient2, err = getHTTPClient(ctx, dest2, memory2)
+		httpClient2, xmuxClient2, err = d.getHTTPClient(ctx, dest2, memory2)
 		if err != nil {
 			return nil, err
 		}
@@ -513,7 +521,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 				if dynamicXmuxClient != nil && (dynamicXmuxClient.LeftRequests.Add(-1) <= 0 ||
 					(dynamicXmuxClient.UnreusableAt != time.Time{} && lastWrite.After(dynamicXmuxClient.UnreusableAt))) {
 					var err error
-					dynamicHTTPClient, dynamicXmuxClient, err = getHTTPClient(ctx, dest, streamSettings)
+					dynamicHTTPClient, dynamicXmuxClient, err = d.getHTTPClient(ctx, dest, streamSettings)
 					if err != nil {
 						buf.ReleaseMulti(chunk)
 						buf.ReleaseMulti(remainder)

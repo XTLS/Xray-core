@@ -100,7 +100,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 	var conn stat.Connection
 
 	err = retry.ExponentialBackoff(5, 200).On(func() error {
-		rawConn, err := h.parent.Transport.Dial(ctx, rec.Destination, h.parent.StreamSettings)
+		rawConn, err := h.parent.Transport.Dial(ctx, rec.Destination)
 		if err != nil {
 			return err
 		}

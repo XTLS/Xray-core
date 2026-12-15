@@ -60,7 +60,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	var conn stat.Connection
 
 	err := retry.ExponentialBackoff(5, 100).On(func() error {
-		rawConn, err := c.parent.Transport.Dial(ctx, server.Destination, c.parent.StreamSettings)
+		rawConn, err := c.parent.Transport.Dial(ctx, server.Destination)
 		if err != nil {
 			return err
 		}

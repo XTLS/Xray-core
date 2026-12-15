@@ -413,7 +413,7 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 		if destination.Network == net.Network_UDP {
 			rawConn, err = h.parent.StreamSettings.FinalMask.DialUDP(ctx, destination)
 		} else {
-			rawConn, err = h.parent.Transport.Dial(ctx, destination, h.parent.StreamSettings)
+			rawConn, err = h.parent.Transport.Dial(ctx, destination)
 		}
 		if err != nil {
 			return err

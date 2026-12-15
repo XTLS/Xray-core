@@ -241,7 +241,7 @@ func (c *Client) establish(ctx context.Context) (*tunnel, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), establishTimeout)
 	defer cancel()
 	defer context.AfterFunc(c.ctx, cancel)()
-	conn, err := c.parent.Transport.Dial(ctx, c.server.Destination, c.parent.StreamSettings)
+	conn, err := c.parent.Transport.Dial(ctx, c.server.Destination)
 	if err != nil {
 		return nil, err
 	}

@@ -8,10 +8,10 @@ import (
 
 type ConfigCreator func() interface{}
 
-// Transport groups the configuration, dialer, and optional listener for a protocol.
+// Transport groups the configuration, dialer constructor, and optional listener for a protocol.
 type Transport struct {
 	NewConfig ConfigCreator
-	Dial      DialFunc
+	NewDialer NewDialerFunc
 	Listen    ListenFunc
 }
 

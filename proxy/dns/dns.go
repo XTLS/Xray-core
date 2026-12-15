@@ -179,7 +179,7 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 			if dest.Network == net.Network_UDP {
 				rawConn, err = h.parent.StreamSettings.FinalMask.DialUDP(ctx, dest)
 			} else {
-				rawConn, err = h.parent.Transport.Dial(ctx, dest, h.parent.StreamSettings)
+				rawConn, err = h.parent.Transport.Dial(ctx, dest)
 			}
 			if err != nil {
 				return nil, err

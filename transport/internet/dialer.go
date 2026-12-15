@@ -19,8 +19,32 @@ import (
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
+// Dialer is a stateful transport dialer instance bound to an outbound's stream settings.
+type Dialer interface {
+	Dial(ctx context.Context, dest net.Destination) (stat.Connection, error)
+}
+
+// NewDialerFunc constructs a transport dialer instance for the given stream settings.
+type NewDialerFunc func(ctx context.Context, streamSettings *MemoryStreamConfig) (Dialer, error)
+
 // DialFunc dials a network connection to a specific destination.
 type DialFunc func(ctx context.Context, dest net.Destination, streamSettings *MemoryStreamConfig) (stat.Connection, error)
+
+type dialFuncDialer struct {
+	fn       DialFunc
+	settings *MemoryStreamConfig
+}
+
+func (d dialFuncDialer) Dial(ctx context.Context, dest net.Destination) (stat.Connection, error) {
+	return d.fn(ctx, dest, d.settings)
+}
+
+// DialerFromFunc adapts a stateless DialFunc into a NewDialerFunc.
+func DialerFromFunc(fn DialFunc) NewDialerFunc {
+	return func(_ context.Context, settings *MemoryStreamConfig) (Dialer, error) {
+		return dialFuncDialer{fn: fn, settings: settings}, nil
+	}
+}
 
 // DestIpAddress returns the ip of proxy server. It is useful in case of Android client, which prepare an IP before proxy connection is established
 func DestIpAddress() net.IP {

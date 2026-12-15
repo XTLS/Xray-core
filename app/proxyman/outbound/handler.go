@@ -63,7 +63,7 @@ type Handler struct {
 	tag             string
 	senderSettings  *proxyman.SenderConfig
 	StreamSettings  *internet.MemoryStreamConfig
-	Transport       internet.Transport
+	Transport       internet.Dialer
 	proxyConfig     proto.Message
 	Proxy           proxy.Outbound
 	UplinkCounter   stats.Counter
@@ -101,24 +101,30 @@ func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, pm 
 		return nil, errors.New("failed to parse stream settings").Base(err)
 	}
 	transport := internet.Transports[mss.ProtocolName]
-	if transport.Dial == nil {
+	if transport.NewDialer == nil {
 		return nil, errors.New(mss.ProtocolName, " dialer not registered")
 	}
 	h.StreamSettings = mss
-	h.Transport = transport
 
 	handlerCtx, cancel := context.WithCancel(context.WithValue(ctx, handlerKey{}, h))
 	h.Ctx = handlerCtx
+	transportDialer, err := transport.NewDialer(h.Ctx, mss)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	h.Transport = transportDialer
 	proxyHandler, proxyConfig, err := create(h.Ctx, config.ProxySettings)
 	if err != nil {
 		cancel()
+		_ = common.Close(transportDialer)
 		return nil, err
 	}
 	h.Proxy = proxyHandler
 	h.proxyConfig = proxyConfig
 	h.closeOnce = sync.OnceValue(func() error {
 		cancel()
-		return common.Close(h.Proxy)
+		return errors.Combine(common.Close(h.Proxy), common.Close(h.Transport))
 	})
 	context.AfterFunc(h.Ctx, func() { _ = h.Close() })
 	return h, nil

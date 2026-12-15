@@ -87,7 +87,7 @@ func (o *Outbound) Process(ctx context.Context, link *buf.Link) error {
 		if network == net.Network_UDP {
 			rawConn, err = o.parent.StreamSettings.FinalMask.DialUDP(ctx, serverDestination)
 		} else {
-			rawConn, err = o.parent.Transport.Dial(ctx, serverDestination, o.parent.StreamSettings)
+			rawConn, err = o.parent.Transport.Dial(ctx, serverDestination)
 		}
 		if err != nil {
 			return err

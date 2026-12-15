@@ -63,7 +63,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	ob.CanSpliceCopy = 3
 	target := ob.Target
 
-	conn, err := c.parent.Transport.Dial(hysteria.ContextWithDatagram(ctx, target.Network == net.Network_UDP), c.server.Destination, c.parent.StreamSettings)
+	conn, err := c.parent.Transport.Dial(hysteria.ContextWithDatagram(ctx, target.Network == net.Network_UDP), c.server.Destination)
 	if err != nil {
 		return errors.New("failed to find an available destination").Base(err)
 	}
