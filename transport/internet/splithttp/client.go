@@ -15,6 +15,7 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/signal/done"
 )
@@ -40,7 +41,7 @@ type DefaultDialerClient struct {
 
 	// Raw HTTP/1.1 connections for packet-up.
 	uploadRawPool  *sync.Pool
-	dialUploadConn dialFunc
+	dialUploadConn http2.DialFunc
 }
 
 func (c *DefaultDialerClient) IsClosed() bool {
@@ -114,13 +115,13 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 	c.transportConfig.FillPacketRequest(req, sessionId, seqStr, payload)
 
 	dialH1 := c.dialUploadConn
-	if t, ok := c.client.Transport.(*alpnTransport); ok {
-		if err := t.negotiate(req.Context()); err != nil {
+	if t, ok := c.client.Transport.(*http2.ALPNTransport); ok {
+		dialH1, err = t.HTTP1Dialer(req.Context())
+		if err != nil {
 			c.closed.Store(true)
 			cancelReq()
 			return err
 		}
-		dialH1 = t.dialH1
 	}
 
 	if dialH1 == nil {

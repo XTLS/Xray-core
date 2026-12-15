@@ -15,7 +15,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/xtls/xray-core/common/http2/internal/httpsfv"
+	"github.com/xtls/xray-core/common/http2/httpsfv"
 	"golang.org/x/net/http/httpguts"
 	"golang.org/x/net/http2/hpack"
 )
@@ -1711,8 +1711,8 @@ func (fr *Framer) readMetaFrame(hf *HeadersFrame) (Frame, error) {
 	mh := &MetaHeadersFrame{
 		HeadersFrame: hf,
 	}
-	var headersRemainSize = fr.maxHeaderListSize()
-	var trailersRemainSize = fr.maxHeaderListSize()
+	headersRemainSize := fr.maxHeaderListSize()
+	trailersRemainSize := fr.maxHeaderListSize()
 	var sawRegular bool
 
 	var invalid error // pseudo header field errors
