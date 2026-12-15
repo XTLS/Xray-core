@@ -2,6 +2,7 @@
 package mmap
 
 import (
+	"math"
 	"os"
 	"reflect"
 	"runtime"
@@ -15,9 +16,16 @@ type Mapping struct {
 	data string
 }
 
-// From copies src to a private temporary file and maps it read-only.
-func From[T ~string | ~[]byte](src T) (*Mapping, error) {
-	if len(src) == 0 {
+// From writes the parts consecutively to one private file and maps it read-only.
+func From[T ~string | ~[]byte](parts ...T) (*Mapping, error) {
+	size := 0
+	for _, part := range parts {
+		if len(part) > math.MaxInt-size {
+			return nil, os.ErrInvalid
+		}
+		size += len(part)
+	}
+	if size == 0 {
 		return &Mapping{}, nil
 	}
 	dir := platform.NewEnvFlag(platform.MmapPath).GetValue(os.TempDir)
@@ -29,16 +37,18 @@ func From[T ~string | ~[]byte](src T) (*Mapping, error) {
 		return nil, err
 	}
 	defer f.Close()
-	// Match the underlying type to avoid copying src during conversion.
-	if reflect.TypeFor[T]().Kind() == reflect.String {
-		_, err = f.WriteString(string(src))
-	} else {
-		_, err = f.Write([]byte(src))
+	// Match the underlying type to avoid copying each part during conversion.
+	for _, part := range parts {
+		if reflect.TypeFor[T]().Kind() == reflect.String {
+			_, err = f.WriteString(string(part))
+		} else {
+			_, err = f.Write([]byte(part))
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	data, err := mapReadOnly(f, len(src))
+	data, err := mapReadOnly(f, size)
 	if err != nil {
 		return nil, err
 	}

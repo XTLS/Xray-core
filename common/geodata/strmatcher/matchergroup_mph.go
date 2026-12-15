@@ -38,18 +38,20 @@ var (
 // built with hash, displace and compress (http://cmph.sourceforge.net/papers/esa09.pdf) maps a pattern to its
 // record. Patterns are hashed from the right, so one pass over the input hashes all its parent domains.
 type MphMatcherGroup struct {
-	arena  string
+	// might be in mmap
+	arena  string   // encoded patterns and optional value lists
 	level0 []uint16 // bucket -> seed
 	level1 []uint32 // slot -> flags | record offset
 	fp     []uint8  // slot -> low byte of its pattern's hash, rejects most misses without reading arena
+
 	n0, n1 uint32
 	mul    uint64 // multiplier of the suffix hash
 	single uint32 // the only value if !multi
 	multi  bool
 
-	mapping *mmap.Mapping // keeps the mapped arena alive
+	mapping *mmap.Mapping // keeps the read-only tables and arena alive
 
-	buf    []byte   // build only, length-prefixed patterns in Add order
+	buf    []byte   // length-prefixed patterns in Add order
 	recs   []uint32 // flags | offset into buf
 	values []uint32 // only populated for multiple distinct values
 }
@@ -133,15 +135,34 @@ func (g *MphMatcherGroup) Build() error {
 		} else if err != nil {
 			return err
 		}
-		// Map only the final arena. The heap copy remains usable on failure.
-		if len(g.arena) >= 4<<10 {
-			if m, err := mmap.From(g.arena); err == nil {
-				g.arena, g.mapping = m.View(), m
-			}
-		}
+		g.mapTables()
 		return nil
 	}
 	return errMphCollision
+}
+
+// Store wider elements first so each table is naturally aligned without padding.
+func (g *MphMatcherGroup) mapTables() {
+	level1, level0, fp := tableBytes(g.level1), tableBytes(g.level0), tableBytes(g.fp)
+	if len(level1)+len(level0)+len(fp)+len(g.arena) < 4<<10 {
+		return
+	}
+	m, err := mmap.From(level1, level0, fp, g.arena)
+	if err != nil {
+		return // Keep the original heap-backed matcher.
+	}
+	g.mapping = m
+	data := m.View()
+	g.level1 = unsafe.Slice((*uint32)(unsafe.Pointer(unsafe.StringData(data))), len(g.level1))
+	data = data[len(level1):]
+	g.level0 = unsafe.Slice((*uint16)(unsafe.Pointer(unsafe.StringData(data))), len(g.level0))
+	data = data[len(level0):]
+	g.fp = unsafe.Slice(unsafe.StringData(data), len(fp))
+	g.arena = data[len(fp):]
+}
+
+func tableBytes[T uint32 | uint16 | uint8](table []T) string {
+	return unsafe.String((*byte)(unsafe.Pointer(unsafe.SliceData(table))), len(table)*int(unsafe.Sizeof(table[0])))
 }
 
 // The backing array is never modified after it becomes an arena.
