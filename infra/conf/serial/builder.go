@@ -7,7 +7,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/platform"
 	creflect "github.com/xtls/xray-core/common/reflect"
-	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/core/configpb"
 	"github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/main/confloader"
 )
@@ -21,7 +21,7 @@ import (
 // JSON5/JSONC syntax.
 var UseStrictJSON = platform.NewEnvFlag(platform.UseStrictJSON).GetValue(func() string { return "" }) == "true"
 
-func MergeConfigFromFiles(files []*core.ConfigSource) (string, error) {
+func MergeConfigFromFiles(files []*configpb.ConfigSource) (string, error) {
 	c, err := mergeConfigs(files)
 	if err != nil {
 		return "", err
@@ -33,7 +33,7 @@ func MergeConfigFromFiles(files []*core.ConfigSource) (string, error) {
 	return "", errors.New("marshal to json failed.")
 }
 
-func mergeConfigs(files []*core.ConfigSource) (*conf.Config, error) {
+func mergeConfigs(files []*configpb.ConfigSource) (*conf.Config, error) {
 	cf := &conf.Config{}
 	for i, file := range files {
 		errors.LogInfo(context.Background(), "Reading config: ", file)
@@ -58,7 +58,7 @@ func mergeConfigs(files []*core.ConfigSource) (*conf.Config, error) {
 	return cf, nil
 }
 
-func BuildConfig(files []*core.ConfigSource) (*core.Config, error) {
+func BuildConfig(files []*configpb.ConfigSource) (*configpb.Config, error) {
 	config, err := mergeConfigs(files)
 	if err != nil {
 		return nil, err
@@ -68,13 +68,8 @@ func BuildConfig(files []*core.ConfigSource) (*core.Config, error) {
 
 type readerDecoder func(io.Reader) (*conf.Config, error)
 
-var ReaderDecoderByFormat = make(map[string]readerDecoder)
-
-func init() {
-	ReaderDecoderByFormat["json"] = DecodeJSONConfig
-	ReaderDecoderByFormat["yaml"] = DecodeYAMLConfig
-	ReaderDecoderByFormat["toml"] = DecodeTOMLConfig
-
-	core.ConfigBuilderForFiles = BuildConfig
-	core.ConfigMergedFormFiles = MergeConfigFromFiles
+var ReaderDecoderByFormat = map[string]readerDecoder{
+	"json": DecodeJSONConfig,
+	"yaml": DecodeYAMLConfig,
+	"toml": DecodeTOMLConfig,
 }

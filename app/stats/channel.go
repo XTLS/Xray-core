@@ -9,7 +9,7 @@ import (
 )
 
 // Channel is an implementation of stats.Channel.
-type Channel struct {
+type ChannelImpl struct {
 	channel     chan channelMessage
 	subscribers []chan interface{}
 
@@ -24,8 +24,8 @@ type Channel struct {
 }
 
 // NewChannel creates an instance of Statistics Channel.
-func NewChannel(config *ChannelConfig) *Channel {
-	return &Channel{
+func NewChannel(config *ChannelConfig) *ChannelImpl {
+	return &ChannelImpl{
 		channel:    make(chan channelMessage, config.BufferSize),
 		subsLimit:  int(config.SubscriberLimit),
 		bufferSize: int(config.BufferSize),
@@ -34,14 +34,14 @@ func NewChannel(config *ChannelConfig) *Channel {
 }
 
 // Subscribers implements stats.Channel.
-func (c *Channel) Subscribers() []chan interface{} {
+func (c *ChannelImpl) Subscribers() []chan interface{} {
 	c.access.RLock()
 	defer c.access.RUnlock()
 	return c.subscribers
 }
 
 // Subscribe implements stats.Channel.
-func (c *Channel) Subscribe() (chan interface{}, error) {
+func (c *ChannelImpl) Subscribe() (chan interface{}, error) {
 	c.access.Lock()
 	defer c.access.Unlock()
 	if c.subsLimit > 0 && len(c.subscribers) >= c.subsLimit {
@@ -53,7 +53,7 @@ func (c *Channel) Subscribe() (chan interface{}, error) {
 }
 
 // Unsubscribe implements stats.Channel.
-func (c *Channel) Unsubscribe(subscriber chan interface{}) error {
+func (c *ChannelImpl) Unsubscribe(subscriber chan interface{}) error {
 	c.access.Lock()
 	defer c.access.Unlock()
 	for i, s := range c.subscribers {
@@ -69,7 +69,7 @@ func (c *Channel) Unsubscribe(subscriber chan interface{}) error {
 }
 
 // Publish implements stats.Channel.
-func (c *Channel) Publish(ctx context.Context, msg interface{}) {
+func (c *ChannelImpl) Publish(ctx context.Context, msg interface{}) {
 	select { // Early exit if channel closed
 	case <-c.closed:
 		return
@@ -84,7 +84,7 @@ func (c *Channel) Publish(ctx context.Context, msg interface{}) {
 }
 
 // Running returns whether the channel is running.
-func (c *Channel) Running() bool {
+func (c *ChannelImpl) Running() bool {
 	select {
 	case <-c.closed: // Channel closed
 	default: // Channel running or not initialized
@@ -96,7 +96,7 @@ func (c *Channel) Running() bool {
 }
 
 // Start implements common.Runnable.
-func (c *Channel) Start() error {
+func (c *ChannelImpl) Start() error {
 	c.access.Lock()
 	defer c.access.Unlock()
 	if !c.Running() {
@@ -126,7 +126,7 @@ func (c *Channel) Start() error {
 }
 
 // Close implements common.Closable.
-func (c *Channel) Close() error {
+func (c *ChannelImpl) Close() error {
 	c.access.Lock()
 	defer c.access.Unlock()
 	if c.Running() {

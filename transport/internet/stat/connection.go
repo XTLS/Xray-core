@@ -3,7 +3,7 @@ package stat
 import (
 	"net"
 
-	"github.com/xtls/xray-core/features/stats"
+	"github.com/xtls/xray-core/app/stats"
 )
 
 type Connection interface {

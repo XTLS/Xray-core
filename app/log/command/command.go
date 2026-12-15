@@ -3,20 +3,19 @@ package command
 import (
 	"context"
 
+	"github.com/xtls/xray-core/app/commander"
 	"github.com/xtls/xray-core/app/log"
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/core"
 	grpc "google.golang.org/grpc"
 )
 
 type LoggerServer struct {
-	V *core.Instance
+	Logger *log.Instance
 }
 
 // RestartLogger implements LoggerService.
 func (s *LoggerServer) RestartLogger(ctx context.Context, request *RestartLoggerRequest) (*RestartLoggerResponse, error) {
-	logger := s.V.GetFeature((*log.Instance)(nil))
+	logger := s.Logger
 	if logger == nil {
 		return nil, errors.New("unable to get logger instance")
 	}
@@ -32,12 +31,12 @@ func (s *LoggerServer) RestartLogger(ctx context.Context, request *RestartLogger
 func (s *LoggerServer) mustEmbedUnimplementedLoggerServiceServer() {}
 
 type service struct {
-	v *core.Instance
+	logger *log.Instance
 }
 
 func (s *service) Register(server *grpc.Server) {
 	ls := &LoggerServer{
-		V: s.v,
+		Logger: s.logger,
 	}
 	RegisterLoggerServiceServer(server, ls)
 
@@ -47,9 +46,6 @@ func (s *service) Register(server *grpc.Server) {
 	server.RegisterService(&vCoreDesc, ls)
 }
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, cfg interface{}) (interface{}, error) {
-		s := core.MustFromContext(ctx)
-		return &service{v: s}, nil
-	}))
+func NewService(_ context.Context, _ *Config, deps commander.Dependencies) (commander.Service, error) {
+	return &service{logger: deps.Logger}, nil
 }

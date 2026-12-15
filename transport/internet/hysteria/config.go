@@ -5,9 +5,7 @@ import (
 	"math/rand"
 	"time"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/proxy/hysteria/account"
-	"github.com/xtls/xray-core/transport/internet"
 )
 
 const (
@@ -81,12 +79,9 @@ const (
 	StatusInactive
 )
 
-const protocolName = "hysteria"
-
-func init() {
-	common.Must(internet.RegisterProtocolConfigCreator(protocolName, func() interface{} {
-		return &Config{
-			UdpIdleTimeout: 60,
-		}
-	}))
+// NewConfig returns a fresh configuration with transport defaults.
+func NewConfig() interface{} {
+	return &Config{
+		UdpIdleTimeout: 60,
+	}
 }

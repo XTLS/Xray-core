@@ -8,16 +8,6 @@ import (
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
-var transportListenerCache = make(map[string]ListenFunc)
-
-func RegisterTransportListener(protocol string, listener ListenFunc) error {
-	if _, found := transportListenerCache[protocol]; found {
-		return errors.New(protocol, " listener already registered.")
-	}
-	transportListenerCache[protocol] = listener
-	return nil
-}
-
 type ConnHandler func(stat.Connection)
 
 type ListenFunc func(ctx context.Context, address net.Address, port net.Port, settings *MemoryStreamConfig, handler ConnHandler) (Listener, error)
@@ -38,7 +28,7 @@ func ListenUnix(ctx context.Context, address net.Address, settings *MemoryStream
 	}
 
 	protocol := settings.ProtocolName
-	listenFunc := transportListenerCache[protocol]
+	listenFunc := Transports[protocol].Listen
 	if listenFunc == nil {
 		return nil, errors.New(protocol, " unix listener not registered.")
 	}
@@ -70,7 +60,7 @@ func ListenTCP(ctx context.Context, address net.Address, port net.Port, settings
 	}
 
 	protocol := settings.ProtocolName
-	listenFunc := transportListenerCache[protocol]
+	listenFunc := Transports[protocol].Listen
 	if listenFunc == nil {
 		return nil, errors.New(protocol, " listener not registered.")
 	}

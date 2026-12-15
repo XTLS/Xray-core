@@ -4,85 +4,67 @@ import (
 	"context"
 	"time"
 
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/commander"
+	"github.com/xtls/xray-core/app/router"
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/features/stats"
 	"google.golang.org/grpc"
 )
 
 // routingServer is an implementation of RoutingService.
 type routingServer struct {
-	router       routing.Router
+	router       *router.Router
 	routingStats stats.Channel
 }
 
 func (s *routingServer) GetBalancerInfo(ctx context.Context, request *GetBalancerInfoRequest) (*GetBalancerInfoResponse, error) {
-	var ret GetBalancerInfoResponse
-	ret.Balancer = &BalancerMsg{}
-	if bo, ok := s.router.(routing.BalancerOverrider); ok {
-		{
-			res, err := bo.GetOverrideTarget(request.GetTag())
-			if err != nil {
-				return nil, err
-			}
-			ret.Balancer.Override = &OverrideInfo{
-				Target: res,
-			}
-		}
+	ret := &GetBalancerInfoResponse{Balancer: &BalancerMsg{}}
+	if !s.router.Enabled() {
+		return ret, nil
 	}
-
-	if pt, ok := s.router.(routing.BalancerPrincipleTarget); ok {
-		{
-			res, err := pt.GetPrincipleTarget(request.GetTag())
-			if err != nil {
-				errors.LogInfoInner(ctx, err, "unable to obtain principle target")
-			} else {
-				ret.Balancer.PrincipleTarget = &PrincipleTargetInfo{Tag: res}
-			}
-		}
+	override, err := s.router.GetOverrideTarget(request.GetTag())
+	if err != nil {
+		return nil, err
 	}
-	return &ret, nil
+	ret.Balancer.Override = &OverrideInfo{Target: override}
+	targets, err := s.router.GetPrincipleTarget(request.GetTag())
+	if err != nil {
+		errors.LogInfoInner(ctx, err, "unable to obtain principle target")
+	} else {
+		ret.Balancer.PrincipleTarget = &PrincipleTargetInfo{Tag: targets}
+	}
+	return ret, nil
 }
 
 func (s *routingServer) OverrideBalancerTarget(ctx context.Context, request *OverrideBalancerTargetRequest) (*OverrideBalancerTargetResponse, error) {
-	if bo, ok := s.router.(routing.BalancerOverrider); ok {
-		return &OverrideBalancerTargetResponse{}, bo.SetOverrideTarget(request.BalancerTag, request.Target)
+	if !s.router.Enabled() {
+		return nil, errors.New("unsupported router implementation")
 	}
-	return nil, errors.New("unsupported router implementation")
+	return &OverrideBalancerTargetResponse{}, s.router.SetOverrideTarget(request.BalancerTag, request.Target)
 }
 
 func (s *routingServer) AddRule(ctx context.Context, request *AddRuleRequest) (*AddRuleResponse, error) {
-	if bo, ok := s.router.(routing.Router); ok {
-		return &AddRuleResponse{}, bo.AddRule(request.Config, request.ShouldAppend)
-	}
-	return nil, errors.New("unsupported router implementation")
+	return &AddRuleResponse{}, s.router.AddRule(request.Config, request.ShouldAppend)
 }
 
 func (s *routingServer) RemoveRule(ctx context.Context, request *RemoveRuleRequest) (*RemoveRuleResponse, error) {
-	if bo, ok := s.router.(routing.Router); ok {
-		return &RemoveRuleResponse{}, bo.RemoveRule(request.RuleTag)
-	}
-	return nil, errors.New("unsupported router implementation")
+	return &RemoveRuleResponse{}, s.router.RemoveRule(request.RuleTag)
 }
 
 func (s *routingServer) ListRule(ctx context.Context, request *ListRuleRequest) (*ListRuleResponse, error) {
-	if bo, ok := s.router.(routing.Router); ok {
-		response := &ListRuleResponse{}
-		for _, v := range bo.ListRule() {
-			response.Rules = append(response.Rules, &ListRuleItem{
-				Tag:     v.GetOutboundTag(),
-				RuleTag: v.GetRuleTag(),
-			})
-		}
-		return response, nil
+	response := &ListRuleResponse{}
+	for _, route := range s.router.ListRule() {
+		response.Rules = append(response.Rules, &ListRuleItem{
+			Tag:     route.GetOutboundTag(),
+			RuleTag: route.GetRuleTag(),
+		})
 	}
-	return nil, errors.New("unsupported router implementation")
+	return response, nil
 }
 
 // NewRoutingServer creates a statistics service with statistics manager.
-func NewRoutingServer(router routing.Router, routingStats stats.Channel) RoutingServiceServer {
+func NewRoutingServer(router *router.Router, routingStats stats.Channel) RoutingServiceServer {
 	return &routingServer{
 		router:       router,
 		routingStats: routingStats,
@@ -137,24 +119,19 @@ func (s *routingServer) SubscribeRoutingStats(request *SubscribeRoutingStatsRequ
 func (s *routingServer) mustEmbedUnimplementedRoutingServiceServer() {}
 
 type service struct {
-	v *core.Instance
+	router *router.Router
 }
 
 func (s *service) Register(server *grpc.Server) {
-	common.Must(s.v.RequireFeatures(func(router routing.Router, stats stats.Manager) {
-		rs := NewRoutingServer(router, nil)
-		RegisterRoutingServiceServer(server, rs)
+	rs := NewRoutingServer(s.router, nil)
+	RegisterRoutingServiceServer(server, rs)
 
-		// For compatibility purposes
-		vCoreDesc := RoutingService_ServiceDesc
-		vCoreDesc.ServiceName = "v2ray.core.app.router.command.RoutingService"
-		server.RegisterService(&vCoreDesc, rs)
-	}, false))
+	// For compatibility purposes
+	vCoreDesc := RoutingService_ServiceDesc
+	vCoreDesc.ServiceName = "v2ray.core.app.router.command.RoutingService"
+	server.RegisterService(&vCoreDesc, rs)
 }
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, cfg interface{}) (interface{}, error) {
-		s := core.MustFromContext(ctx)
-		return &service{v: s}, nil
-	}))
+func NewService(_ context.Context, _ *Config, deps commander.Dependencies) (commander.Service, error) {
+	return &service{router: deps.Router}, nil
 }

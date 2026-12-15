@@ -13,11 +13,10 @@ import (
 
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
-	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
@@ -28,7 +27,7 @@ import (
 
 type client struct {
 	lock         chan struct{}
-	instance     *core.Instance
+	isRunning    func() bool
 	forced       bool
 	dest         net.Destination
 	config       *Config
@@ -312,7 +311,7 @@ func (m *clientManager) clean() {
 		}
 		m.RUnlock()
 		for k, c := range entries {
-			force := c.instance != nil && !c.instance.IsRunning()
+			force := c.isRunning != nil && !c.isRunning()
 			c.clean(force)
 			if force {
 				m.Lock()
@@ -356,7 +355,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		if c == nil {
 			c = &client{
 				lock:         make(chan struct{}, 1),
-				instance:     core.FromContext(ctx),
+				isRunning:    session.RunningCheckFromContext(ctx),
 				dest:         dest,
 				config:       streamSettings.ProtocolSettings.(*Config),
 				tlsConfig:    tlsConfig.GetTLSConfig(tls.WithDestination(dest)),
@@ -373,8 +372,4 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		return c.udp(ctx)
 	}
 	return c.tcp(ctx)
-}
-
-func init() {
-	common.Must(internet.RegisterTransportDialer(protocolName, Dial))
 }

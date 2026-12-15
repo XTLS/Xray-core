@@ -4,12 +4,12 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/dns"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/log"
 	xlua "github.com/xtls/xray-core/common/lua"
-	"github.com/xtls/xray-core/features/routing"
 	lua "github.com/yuin/gopher-lua"
 )
 

@@ -27,7 +27,8 @@ import (
 )
 
 func TestHttpConformance(t *testing.T) {
-	httpServerPort := tcp.PickPort()
+	t.Parallel()
+	httpServerPort := pickPort(t)
 	httpServer := &v2httptest.Server{
 		Port:        httpServerPort,
 		PathHandler: make(map[string]http.HandlerFunc),
@@ -36,7 +37,7 @@ func TestHttpConformance(t *testing.T) {
 	common.Must(err)
 	defer httpServer.Close()
 
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -86,6 +87,7 @@ func TestHttpConformance(t *testing.T) {
 }
 
 func TestHttpError(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: func(msg []byte) []byte {
 			return []byte{}
@@ -99,7 +101,7 @@ func TestHttpError(t *testing.T) {
 		tcpServer.ShouldClose = true
 	})
 
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -142,6 +144,7 @@ func TestHttpError(t *testing.T) {
 }
 
 func TestHTTPConnectMethod(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -149,7 +152,7 @@ func TestHTTPConnectMethod(t *testing.T) {
 	common.Must(err)
 	defer tcpServer.Close()
 
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -208,7 +211,8 @@ func TestHTTPConnectMethod(t *testing.T) {
 }
 
 func TestHttpPost(t *testing.T) {
-	httpServerPort := tcp.PickPort()
+	t.Parallel()
+	httpServerPort := pickPort(t)
 	httpServer := &v2httptest.Server{
 		Port: httpServerPort,
 		PathHandler: map[string]http.HandlerFunc{
@@ -231,7 +235,7 @@ func TestHttpPost(t *testing.T) {
 	common.Must(err)
 	defer httpServer.Close()
 
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -290,7 +294,8 @@ func setProxyBasicAuth(req *http.Request, user, pass string) {
 }
 
 func TestHttpBasicAuth(t *testing.T) {
-	httpServerPort := tcp.PickPort()
+	t.Parallel()
+	httpServerPort := pickPort(t)
 	httpServer := &v2httptest.Server{
 		Port:        httpServerPort,
 		PathHandler: make(map[string]http.HandlerFunc),
@@ -299,7 +304,7 @@ func TestHttpBasicAuth(t *testing.T) {
 	common.Must(err)
 	defer httpServer.Close()
 
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -383,6 +388,7 @@ func TestHttpBasicAuth(t *testing.T) {
 // Server-first protocols (SMTP, FTP, MySQL) send nothing from the client until the server's
 // greeting arrives, so the HTTP outbound must not wait for a first payload before dialing.
 func TestHTTPOutboundServerFirst(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 		SendFirst:    []byte("send first"),
@@ -391,7 +397,7 @@ func TestHTTPOutboundServerFirst(t *testing.T) {
 	common.Must(err)
 	defer tcpServer.Close()
 
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -411,7 +417,7 @@ func TestHTTPOutboundServerFirst(t *testing.T) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{

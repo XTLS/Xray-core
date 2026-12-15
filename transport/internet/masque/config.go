@@ -2,9 +2,6 @@ package masque
 
 import (
 	"time"
-
-	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/transport/internet"
 )
 
 const protocolName = "masque"
@@ -18,10 +15,9 @@ func (c *Config) keepAlivePeriod() time.Duration {
 	return time.Duration(c.Xmux.HKeepAlivePeriod) * time.Second
 }
 
-func init() {
-	common.Must(internet.RegisterProtocolConfigCreator(protocolName, func() interface{} {
-		return &Config{
-			Path: DefaultPath,
-		}
-	}))
+// NewConfig returns a fresh configuration with transport defaults.
+func NewConfig() interface{} {
+	return &Config{
+		Path: DefaultPath,
+	}
 }

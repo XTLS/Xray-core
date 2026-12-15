@@ -45,7 +45,7 @@ func capped(value uint32, fallback, limit int) int {
 	if value == 0 {
 		return fallback
 	}
-	if int(value) > limit {
+	if uint64(value) > uint64(limit) {
 		return limit
 	}
 	return int(value)
@@ -68,22 +68,13 @@ func paramsFromConfig(c *Config) params {
 	return p
 }
 
-// paramsForStorage applies the Drive slot-path defaults only where the storage
-// is a slotStore and only to fields the config leaves at 0; wal-based backends
-// keep the defaults above because their concurrency and flush mean other things
-func paramsForStorage(c *Config, storage Storage) params {
-	if _, ok := storage.(slotStore); ok {
-		cc := *c
-		if cc.Concurrency == 0 {
-			cc.Concurrency = 64
-		}
-		if cc.FlushIntervalMs == 0 {
-			cc.FlushIntervalMs = 10
-		}
-		if cc.MaxPollIntervalMs == 0 {
-			cc.MaxPollIntervalMs = 200
-		}
-		c = &cc
+// Drive slots use their own default ring depth and idle poll interval.
+// Only WAL uses the configured flush interval.
+func paramsForStorage(c *Config, storage backend) params {
+	p := paramsFromConfig(c)
+	if _, ok := storage.(*driveStorage); ok {
+		p.concurrency = capped(c.Concurrency, 64, maxConcurrency)
+		p.maxPollInterval = max(p.minPollInterval, millis(c.MaxPollIntervalMs, 200*time.Millisecond))
 	}
-	return paramsFromConfig(c)
+	return p
 }

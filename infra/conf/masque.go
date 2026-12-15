@@ -12,15 +12,12 @@ import (
 )
 
 type MasqueClientConfig struct {
-	Address   *Address `json:"address"`
+	Address   Address  `json:"address"`
 	Port      uint16   `json:"port"`
 	RemoteDNS []string `json:"remoteDNS"`
 }
 
 func (c *MasqueClientConfig) Build() (proto.Message, error) {
-	if c.Address == nil {
-		return nil, errors.New(`MASQUE: "address" is not set`)
-	}
 	if c.Port == 0 {
 		return nil, errors.New(`MASQUE: "port" is not set`)
 	}

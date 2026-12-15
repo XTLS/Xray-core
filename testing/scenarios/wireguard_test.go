@@ -33,6 +33,7 @@ func wireguardPublicKey(private string) string {
 }
 
 func TestWireguard(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -65,7 +66,7 @@ func TestWireguard(t *testing.T) {
 			}),
 		}
 	}
-	serverPort := udp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -106,9 +107,9 @@ func TestWireguard(t *testing.T) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
-	client6Port := tcp.PickPort()
-	clientUDPPort := udp.PickPort()
+	clientPort := pickPort(t)
+	client6Port := pickPort(t)
+	clientUDPPort := pickPort(t)
 	dokodemoInbound := func(port net.Port, dest net.Destination) *core.InboundHandlerConfig {
 		return &core.InboundHandlerConfig{
 			ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{

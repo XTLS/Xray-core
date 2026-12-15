@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+
+	"github.com/xtls/xray-core/common/session"
 )
 
 // XrayKey is the key type of Instance in Context, exported for test.
@@ -43,11 +45,6 @@ func toContext(ctx context.Context, v *Instance) context.Context {
 	return ctx
 }
 
-/*
-ToBackgroundDetachedContext create a detached context from another context
-Internal API
-*/
-func ToBackgroundDetachedContext(ctx context.Context) context.Context {
-	instance := MustFromContext(ctx)
-	return toContext(context.Background(), instance)
+func (s *Instance) withContext(ctx context.Context) context.Context {
+	return session.ContextWithRunningCheck(toContext(ctx, s), s.IsRunning)
 }

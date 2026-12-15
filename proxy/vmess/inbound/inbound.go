@@ -7,21 +7,21 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/uuid"
-	"github.com/xtls/xray-core/core"
-	feature_inbound "github.com/xtls/xray-core/features/inbound"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vmess"
 	"github.com/xtls/xray-core/proxy/vmess/encoding"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -101,22 +101,20 @@ func (v *userByEmail) Remove(email string) bool {
 
 // Handler is an inbound connection handler that handles messages in VMess protocol.
 type Handler struct {
-	policyManager         policy.Manager
-	inboundHandlerManager feature_inbound.Manager
-	clients               *vmess.TimedUserValidator
-	usersByEmail          *userByEmail
-	sessionHistory        *encoding.SessionHistory
+	policyManager  *policy.Instance
+	clients        *vmess.TimedUserValidator
+	usersByEmail   *userByEmail
+	sessionHistory *encoding.SessionHistory
 }
 
 // New creates a new VMess inbound handler.
 func New(ctx context.Context, config *Config) (*Handler, error) {
-	v := core.MustFromContext(ctx)
+	deps := proxy.DependenciesFromContext(ctx)
 	handler := &Handler{
-		policyManager:         v.GetFeature(policy.ManagerType()).(policy.Manager),
-		inboundHandlerManager: v.GetFeature(feature_inbound.ManagerType()).(feature_inbound.Manager),
-		clients:               vmess.NewTimedUserValidator(),
-		usersByEmail:          newUserByEmail(config.GetDefaultValue()),
-		sessionHistory:        encoding.NewSessionHistory(),
+		policyManager:  deps.Policy,
+		clients:        vmess.NewTimedUserValidator(),
+		usersByEmail:   newUserByEmail(config.GetDefaultValue()),
+		sessionHistory: encoding.NewSessionHistory(),
 	}
 
 	for _, user := range config.User {
@@ -234,11 +232,14 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	inbound.CanSpliceCopy = 3
 	inbound.User = request.User
 
+	var cancel context.CancelFunc
+	ctx, cancel = c.ContextWithParents(ctx, request.User.Account.(*vmess.MemoryAccount).Ctx)
+	defer cancel()
+
 	bodyReader, err := svrSession.DecodeRequestBody(request, reader)
 	if err != nil {
 		return errors.New("failed to start decoding").Base(err)
 	}
-
 	writer := buf.NewBufferedWriter(buf.NewWriter(connection))
 	response := &protocol.ResponseHeader{
 		Command: h.generateCommand(ctx, request),
@@ -249,12 +250,14 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		return errors.New("failed to start decoding response").Base(err)
 	}
 	writer.SetFlushNext()
+	link := &buf.Link{Reader: bodyReader, Writer: bodyWriter}
 
-	if err := dispatcher.DispatchLink(ctx, request.Destination(), &transport.Link{
-		Reader: bodyReader,
-		Writer: bodyWriter,
-	},
-	); err != nil {
+	if request.Command == protocol.RequestCommandMux {
+		worker := multiplex.NewServerWorker(ctx, dispatcher.DispatchLink, link)
+		<-worker.WaitClosed()
+		return worker.Err()
+	}
+	if err := dispatcher.DispatchLink(ctx, request.Destination(), link); err != nil {
 		return errors.New("failed to dispatch request").Base(err)
 	}
 	return nil
@@ -263,10 +266,4 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 // Stub command generator
 func (h *Handler) generateCommand(ctx context.Context, request *protocol.RequestHeader) protocol.ResponseCommand {
 	return nil
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return New(ctx, config.(*Config))
-	}))
 }

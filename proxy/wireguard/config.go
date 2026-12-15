@@ -1,6 +1,7 @@
 package wireguard
 
 import (
+	"context"
 	"encoding/hex"
 	"net/netip"
 
@@ -36,6 +37,9 @@ type MemoryAccount struct {
 	AllowedIPs   []netip.Prefix
 	PreSharedKey string
 	KeepAlive    string
+
+	Ctx    context.Context
+	Cancel context.CancelFunc
 }
 
 func (a *MemoryAccount) Equals(other protocol.Account) bool {

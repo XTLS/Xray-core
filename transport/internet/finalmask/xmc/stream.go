@@ -17,14 +17,35 @@ type cryptoStream struct {
 }
 
 func newCryptoReader(r io.Reader, sharedSecret []byte) (*cryptoStream, error) {
-	blockCipher, err := aes.NewCipher(sharedSecret)
+	blockCipher, err := newAESCipher(sharedSecret)
 	if err != nil {
-		return nil, fmt.Errorf("new aes cipher: %w", err)
+		return nil, err
 	}
 
 	stream := newCFB8Decrypt(blockCipher, sharedSecret)
 
 	return &cryptoStream{stream: stream, r: r}, nil
+}
+
+func newAESCipher(sharedSecret []byte) (cipher.Block, error) {
+	blockCipher, err := aes.NewCipher(sharedSecret)
+	if err != nil {
+		return nil, fmt.Errorf("new aes cipher: %w", err)
+	}
+	return blockCipher, nil
+}
+
+// newCryptoReaderWithBlock is newCryptoReader for a caller that already holds
+// the cipher block, so the key stays in the caller's hands until it installs the
+// stream.
+func newCryptoReaderWithBlock(r io.Reader, blockCipher cipher.Block, sharedSecret []byte) *cryptoStream {
+	return &cryptoStream{stream: newCFB8Decrypt(blockCipher, sharedSecret), r: r}
+}
+
+// newCryptoWriterWithBlock is newCryptoWriter for a caller that already holds
+// the cipher block.
+func newCryptoWriterWithBlock(w io.Writer, blockCipher cipher.Block, sharedSecret []byte) *cryptoStream {
+	return &cryptoStream{stream: newCFB8Encrypt(blockCipher, sharedSecret), w: w}
 }
 
 func (c *cryptoStream) Read(b []byte) (int, error) {
@@ -50,9 +71,9 @@ func (c *cryptoStream) Read(b []byte) (int, error) {
 }
 
 func newCryptoWriter(w io.Writer, sharedSecret []byte) (*cryptoStream, error) {
-	blockCipher, err := aes.NewCipher(sharedSecret)
+	blockCipher, err := newAESCipher(sharedSecret)
 	if err != nil {
-		return nil, fmt.Errorf("new aes cipher: %w", err)
+		return nil, err
 	}
 
 	stream := newCFB8Encrypt(blockCipher, sharedSecret)

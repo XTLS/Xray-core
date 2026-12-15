@@ -3,18 +3,16 @@ package command
 import (
 	"context"
 
+	"github.com/xtls/xray-core/app/commander"
 	"github.com/xtls/xray-core/app/observatory"
-	"github.com/xtls/xray-core/common"
-	core "github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/extension"
+	"github.com/xtls/xray-core/common/errors"
 	"google.golang.org/grpc"
 )
 
 type service struct {
 	UnimplementedObservatoryServiceServer
-	v *core.Instance
 
-	observatory extension.Observatory
+	observatory observatory.Observatory
 }
 
 func (s *service) GetOutboundStatus(ctx context.Context, request *GetOutboundStatusRequest) (*GetOutboundStatusResponse, error) {
@@ -32,16 +30,10 @@ func (s *service) Register(server *grpc.Server) {
 	RegisterObservatoryServiceServer(server, s)
 }
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, cfg interface{}) (interface{}, error) {
-		s := core.MustFromContext(ctx)
-		sv := &service{v: s}
-		err := s.RequireFeatures(func(Observatory extension.Observatory) {
-			sv.observatory = Observatory
-		}, false)
-		if err != nil {
-			return nil, err
-		}
-		return sv, nil
-	}))
+func NewService(_ context.Context, _ *Config, deps commander.Dependencies) (commander.Service, error) {
+	observer := deps.Observatory
+	if observer == nil {
+		return nil, errors.New("observatory service requires an observatory")
+	}
+	return &service{observatory: observer}, nil
 }

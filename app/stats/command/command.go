@@ -6,9 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/core"
-	feature_stats "github.com/xtls/xray-core/features/stats"
+	"github.com/xtls/xray-core/app/commander"
+	feature_stats "github.com/xtls/xray-core/app/stats"
 	grpc "google.golang.org/grpc"
 	codes "google.golang.org/grpc/codes"
 	status "google.golang.org/grpc/status"
@@ -16,11 +15,11 @@ import (
 
 // statsServer is an implementation of StatsService.
 type statsServer struct {
-	stats     feature_stats.Manager
+	stats     *feature_stats.Instance
 	startTime time.Time
 }
 
-func NewStatsServer(manager feature_stats.Manager) StatsServiceServer {
+func NewStatsServer(manager *feature_stats.Instance) StatsServiceServer {
 	return &statsServer{
 		stats:     manager,
 		startTime: time.Now(),
@@ -208,7 +207,7 @@ func (s *statsServer) GetSysStats(ctx context.Context, request *SysStatsRequest)
 func (s *statsServer) mustEmbedUnimplementedStatsServiceServer() {}
 
 type service struct {
-	statsManager feature_stats.Manager
+	statsManager *feature_stats.Instance
 }
 
 func (s *service) Register(server *grpc.Server) {
@@ -221,14 +220,6 @@ func (s *service) Register(server *grpc.Server) {
 	server.RegisterService(&vCoreDesc, ss)
 }
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, cfg interface{}) (interface{}, error) {
-		s := new(service)
-
-		core.RequireFeatures(ctx, func(sm feature_stats.Manager) {
-			s.statsManager = sm
-		})
-
-		return s, nil
-	}))
+func NewService(_ context.Context, _ *Config, deps commander.Dependencies) (commander.Service, error) {
+	return &service{statsManager: deps.Stats}, nil
 }

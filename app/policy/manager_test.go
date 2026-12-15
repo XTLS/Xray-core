@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
 	. "github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/features/policy"
 )
 
 func TestPolicy(t *testing.T) {
@@ -41,5 +41,19 @@ func TestPolicy(t *testing.T) {
 		if p.Timeouts.Handshake != pDefault.Timeouts.Handshake {
 			t.Error("expect ", pDefault.Timeouts.Handshake, " sec timeout, but got ", p.Timeouts.Handshake)
 		}
+	}
+}
+
+func TestAbsentAndEmptyPolicyLevelOne(t *testing.T) {
+	absent := new(Instance)
+	explicit, err := New(context.Background(), &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := absent.ForLevel(1).Timeouts.ConnectionIdle; got != 600*time.Second {
+		t.Errorf("absent policy idle timeout = %v, want 600s", got)
+	}
+	if got, want := explicit.ForLevel(1).Timeouts.ConnectionIdle, SessionDefault().Timeouts.ConnectionIdle; got != want {
+		t.Errorf("explicit empty policy idle timeout = %v, want %v", got, want)
 	}
 }

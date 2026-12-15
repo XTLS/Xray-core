@@ -3,16 +3,7 @@ package grpc
 import (
 	"net/url"
 	"strings"
-
-	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/transport/internet"
 )
-
-func init() {
-	common.Must(internet.RegisterProtocolConfigCreator(protocolName, func() interface{} {
-		return new(Config)
-	}))
-}
 
 func (c *Config) getServiceName() string {
 	// Normal old school config

@@ -1,21 +1,20 @@
-package metrics
+package metrics_test
 
 import (
 	"context"
 	"encoding/json"
 	stdnet "net"
 	"net/http"
-	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/xtls/xray-core/app/dispatcher"
+	"github.com/xtls/xray-core/app/metrics"
 	"github.com/xtls/xray-core/app/proxyman"
-	_ "github.com/xtls/xray-core/app/proxyman/inbound"
-	_ "github.com/xtls/xray-core/app/proxyman/outbound"
 	appstats "github.com/xtls/xray-core/app/stats"
+	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
-	feature_outbound "github.com/xtls/xray-core/features/outbound"
 )
 
 func TestMetricsCanRestartInSameProcess(t *testing.T) {
@@ -45,7 +44,7 @@ func TestMetricsCanRunMultipleInstancesInSameProcess(t *testing.T) {
 
 func TestMetricsListenOnlyWithoutTagDoesNotRegisterOutbound(t *testing.T) {
 	listen := pickMetricsListenAddress(t)
-	server := startMetricsTestServerWithMetricsConfig(t, &Config{
+	server := startMetricsTestServerWithMetricsConfig(t, &metrics.Config{
 		Listen: listen,
 	})
 	t.Cleanup(func() {
@@ -61,19 +60,19 @@ func TestMetricsListenOnlyWithoutTagDoesNotRegisterOutbound(t *testing.T) {
 		t.Fatalf("unexpected listen-only metrics status: %d", response.StatusCode)
 	}
 
-	outboundManager := server.GetFeature(feature_outbound.ManagerType()).(feature_outbound.Manager)
+	outboundManager := server.OutboundManager()
 	if handlers := outboundManager.ListHandlers(context.Background()); len(handlers) != 0 {
 		t.Fatalf("listen-only metrics registered outbound handlers: got %d, want 0", len(handlers))
 	}
 }
 
 func startMetricsTestServer(t *testing.T) *core.Instance {
-	return startMetricsTestServerWithMetricsConfig(t, &Config{
+	return startMetricsTestServerWithMetricsConfig(t, &metrics.Config{
 		Tag: "metrics_out",
 	})
 }
 
-func startMetricsTestServerWithMetricsConfig(t *testing.T, metricsConfig *Config) *core.Instance {
+func startMetricsTestServerWithMetricsConfig(t *testing.T, metricsConfig *metrics.Config) *core.Instance {
 	t.Helper()
 
 	server, err := core.New(metricsTestConfig(metricsConfig))
@@ -87,7 +86,7 @@ func startMetricsTestServerWithMetricsConfig(t *testing.T, metricsConfig *Config
 	return server
 }
 
-func metricsTestConfig(metricsConfig *Config) *core.Config {
+func metricsTestConfig(metricsConfig *metrics.Config) *core.Config {
 	return &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&dispatcher.Config{}),
@@ -113,18 +112,14 @@ func pickMetricsListenAddress(t *testing.T) string {
 func readMetricsVars(t *testing.T, server *core.Instance) {
 	t.Helper()
 
-	recorder := httptest.NewRecorder()
-	metricsHandler(t, server).httpHandler().ServeHTTP(
-		recorder,
-		httptest.NewRequest(http.MethodGet, "/debug/vars", nil),
-	)
+	response := requestMetrics(t, server, "/debug/vars")
 
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("unexpected metrics vars status: %d", recorder.Code)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("unexpected metrics vars status: %d", response.StatusCode)
 	}
 
 	var payload map[string]interface{}
-	if err := json.NewDecoder(recorder.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
 		t.Fatalf("failed to decode metrics vars: %v", err)
 	}
 	if _, found := payload["stats"]; !found {
@@ -138,24 +133,26 @@ func readMetricsVars(t *testing.T, server *core.Instance) {
 func readMetricsPprof(t *testing.T, server *core.Instance) {
 	t.Helper()
 
-	recorder := httptest.NewRecorder()
-	metricsHandler(t, server).httpHandler().ServeHTTP(
-		recorder,
-		httptest.NewRequest(http.MethodGet, "/debug/pprof/goroutine?debug=1", nil),
-	)
+	response := requestMetrics(t, server, "/debug/pprof/goroutine?debug=1")
 
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("unexpected metrics pprof status: %d", recorder.Code)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("unexpected metrics pprof status: %d", response.StatusCode)
 	}
 }
 
-func metricsHandler(t *testing.T, server *core.Instance) *MetricsHandler {
+func requestMetrics(t *testing.T, server *core.Instance, path string) *http.Response {
 	t.Helper()
-
-	feature := server.GetFeature((*MetricsHandler)(nil))
-	handler, ok := feature.(*MetricsHandler)
-	if !ok || handler == nil {
-		t.Fatal("metrics handler not registered")
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, address string) (stdnet.Conn, error) {
+			return core.Dial(ctx, server, xnet.TCPDestination(xnet.LocalHostIP, 80))
+		},
 	}
-	return handler
+	t.Cleanup(transport.CloseIdleConnections)
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	response, err := client.Get("http://metrics" + path)
+	if err != nil {
+		t.Fatalf("metrics request failed: %v", err)
+	}
+	t.Cleanup(func() { _ = response.Body.Close() })
+	return response
 }

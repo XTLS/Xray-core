@@ -1,125 +1,145 @@
 package xdrive
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"strings"
+	"encoding/json"
 	"sync"
-	"sync/atomic"
+	"time"
 
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
-var errNotFound = errors.New("object not found")
+var (
+	errNotFound     = errors.New("object not found")
+	errSessionInUse = errors.New("session is live or already being collected")
+)
 
 type Entry struct {
-	Name   string
-	Inline []byte
+	Name                                     string
+	created                                  time.Time // optional backend-supplied creation time on the local clock
+	driveID, driveDescription, driveParentID string    // from the same scoped announcement listing
 }
 
-type Storage interface {
-	Put(ctx context.Context, name string, data []byte) error
-	Get(ctx context.Context, name string) ([]byte, error)
+// Config.Secrets for clients need only create/update/read/list permissions;
+// only server credentials need delete permission.
+type backend interface {
+	session() backend
 	Delete(ctx context.Context, name string) error
 	List(ctx context.Context, prefix string) ([]Entry, error)
 	Close() error
 }
 
-// testStorageFactory lets tests substitute a backend for newStorage; nil in
-// production so behaviour is unchanged.
-var testStorageFactory atomic.Pointer[func(config *Config) (Storage, error)]
+// Storage is the named-object interface used by the WAL.
+type Storage interface {
+	Delete(ctx context.Context, name string) error
+	List(ctx context.Context, prefix string) ([]Entry, error)
+	Close() error
+	Put(ctx context.Context, name string, data []byte) error
+	Get(ctx context.Context, name string) ([]byte, error)
+}
 
-func newStorage(streamSettings *internet.MemoryStreamConfig) (Storage, error) {
-	config, err := streamConfig(streamSettings)
-	if err != nil {
-		return nil, err
+func newStorage(streamSettings *internet.MemoryStreamConfig, config *Config) (*storageOwner, error) {
+	var key string
+	// Local stores and opaque masks do not share a transport profile.
+	if config.Service != "local" && (streamSettings == nil || streamSettings.FinalMask == nil) {
+		key = shareKey(streamSettings, config)
+		sharedMu.Lock()
+		defer sharedMu.Unlock()
+		if cached := shared[key]; cached != nil {
+			cached.sessions[""]++
+			return cached, nil
+		}
 	}
-	if f := testStorageFactory.Load(); f != nil {
-		return (*f)(config)
-	}
-
+	owner := &storageOwner{key: key, sessions: map[string]int{"": 1}}
+	var err error
 	switch config.Service {
-	case "local":
-		return newLocalStorage(config.RemoteFolder)
 	case "google-drive", "Google Drive":
-		return sharedStorage(streamSettings, config, func() (Storage, error) {
-			return newDriveStorage(streamSettings, config)
-		})
+		owner.backend, err = newDriveStorage(streamSettings, config)
+	case "local":
+		owner.backend, err = newLocalStorage(config.RemoteFolder)
 	case "template":
-		return sharedStorage(streamSettings, config, func() (Storage, error) {
-			return newTemplateStorage(streamSettings, config)
-		})
+		owner.backend, err = newTemplateStorage(streamSettings, config)
 	case "s3":
-		return sharedStorage(streamSettings, config, func() (Storage, error) {
-			return newS3Storage(streamSettings, config)
-		})
+		owner.backend, err = newS3Storage(streamSettings, config)
 	default:
 		return nil, errors.New("unsupported service: ", config.Service)
 	}
-}
-
-// sessionStorage returns the storage of one session, which takes connections
-// of XMUX until Close, with the token and cache of storage. Local storage has
-// no connections
-func sessionStorage(storage Storage) Storage {
-	switch s := storage.(type) {
-	case *driveStorage:
-		return s.session()
-	case *templateStorage:
-		return s.session()
-	case *s3Storage:
-		return s.session()
+	if err != nil {
+		return nil, err
 	}
-	return storage
+	if key != "" {
+		shared[key] = owner
+	}
+	return owner, nil
 }
 
 var (
 	sharedMu sync.Mutex
-	shared   = make(map[string]Storage)
+	shared   = make(map[string]*storageOwner)
 )
 
 func shareKey(streamSettings *internet.MemoryStreamConfig, config *Config) string {
-	parts := []string{config.Service, config.RemoteFolder}
-	if config.S3 != nil {
-		parts = append(parts, config.S3.Endpoint, s3Region(config.S3.Region), config.S3.Bucket)
-		if config.S3.PathStyle {
-			parts = append(parts, "path-style")
-		} else {
-			parts = append(parts, "virtual-hosted-style")
-		}
+	stream := cmp.Or(streamSettings, &internet.MemoryStreamConfig{})
+	// JSON preserves field and element boundaries and sorts map keys.
+	profile := []any{
+		config.Service, config.RemoteFolder, config.Template, config.Secrets, config.Xmux,
+		stream.SecurityType, tls.ConfigFromStreamSettings(stream), stream.SocketSettings, stream.QuicParams,
 	}
-	parts = append(parts, config.Secrets...)
-	if streamSettings != nil {
-		parts = append(parts, streamSettings.SecurityType)
-		if streamSettings.Destination != nil {
-			parts = append(parts, streamSettings.Destination.NetAddr())
-		}
+	if stream.Destination != nil {
+		profile = append(profile, stream.Destination.String())
 	}
-	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	if s := config.S3; s != nil {
+		profile = append(profile, s.Endpoint, s3Region(s.Region), s.Bucket, s.PathStyle)
+	}
+	sum := sha256.Sum256(common.Must2(json.Marshal(profile)))
 	return hex.EncodeToString(sum[:])
 }
 
-func resetSharedStorage() {
-	sharedMu.Lock()
-	shared = make(map[string]Storage)
-	sharedMu.Unlock()
+// Under sharedMu, the empty ID counts roots; session IDs count connections or mark exclusive cleanup (-1).
+type storageOwner struct {
+	backend
+	key      string
+	sessions map[string]int
 }
 
-func sharedStorage(streamSettings *internet.MemoryStreamConfig, config *Config, build func() (Storage, error)) (Storage, error) {
-	key := shareKey(streamSettings, config)
-
+func (o *storageOwner) hold(id string, delta int) bool {
 	sharedMu.Lock()
 	defer sharedMu.Unlock()
+	if n := o.sessions[id]; n < 0 || n > 0 && delta < 0 {
+		return false
+	}
+	o.sessions[id] += delta
+	return true
+}
 
-	if storage, ok := shared[key]; ok {
-		return storage, nil
+func (o *storageOwner) release(id string) error {
+	sharedMu.Lock()
+	if o.sessions[id]--; o.sessions[id] <= 0 {
+		delete(o.sessions, id) // Drop the last holder, including an exclusive cleanup (-1).
 	}
-	storage, err := build()
-	if err != nil {
-		return nil, err
+	if len(o.sessions) == 0 {
+		delete(shared, o.key)
+		sharedMu.Unlock()
+		return o.backend.Close()
 	}
-	shared[key] = storage
-	return storage, nil
+	sharedMu.Unlock()
+	return nil
+}
+
+// Dial and the listener retain a root until session admission finishes.
+func (o *storageOwner) session(id string) (backend, func(), error) {
+	if !o.hold(id, 1) {
+		return nil, nil, errSessionInUse
+	}
+	child := o.backend.session()
+	return child, sync.OnceFunc(func() {
+		child.Close()
+		o.release(id)
+	}), nil
 }

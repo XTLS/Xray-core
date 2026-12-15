@@ -4,12 +4,11 @@ import (
 	"context"
 
 	"github.com/xtls/xray-core/app/commander"
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/outbound"
+	"github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/inbound"
-	"github.com/xtls/xray-core/features/outbound"
+	"github.com/xtls/xray-core/core/configpb"
 	"github.com/xtls/xray-core/proxy"
 	grpc "google.golang.org/grpc"
 )
@@ -17,7 +16,7 @@ import (
 // InboundOperation is the interface for operations that applies to inbound handlers.
 type InboundOperation interface {
 	// ApplyInbound applies this operation to the given inbound handler.
-	ApplyInbound(context.Context, inbound.Handler) error
+	ApplyInbound(context.Context, *inbound.AlwaysOnInboundHandler) error
 }
 
 // OutboundOperation is the interface for operations that applies to outbound handlers.
@@ -26,20 +25,9 @@ type OutboundOperation interface {
 	ApplyOutbound(context.Context, outbound.Handler) error
 }
 
-func getInbound(handler inbound.Handler) (proxy.Inbound, error) {
-	gi, ok := handler.(proxy.GetInbound)
-	if !ok {
-		return nil, errors.New("can't get inbound proxy from handler.")
-	}
-	return gi.GetInbound(), nil
-}
-
 // ApplyInbound implements InboundOperation.
-func (op *AddUserOperation) ApplyInbound(ctx context.Context, handler inbound.Handler) error {
-	p, err := getInbound(handler)
-	if err != nil {
-		return err
-	}
+func (op *AddUserOperation) ApplyInbound(ctx context.Context, handler *inbound.AlwaysOnInboundHandler) error {
+	p := handler.GetInbound()
 	um, ok := p.(proxy.UserManager)
 	if !ok {
 		return errors.New("proxy is not a UserManager")
@@ -52,11 +40,8 @@ func (op *AddUserOperation) ApplyInbound(ctx context.Context, handler inbound.Ha
 }
 
 // ApplyInbound implements InboundOperation.
-func (op *RemoveUserOperation) ApplyInbound(ctx context.Context, handler inbound.Handler) error {
-	p, err := getInbound(handler)
-	if err != nil {
-		return err
-	}
+func (op *RemoveUserOperation) ApplyInbound(ctx context.Context, handler *inbound.AlwaysOnInboundHandler) error {
+	p := handler.GetInbound()
 	um, ok := p.(proxy.UserManager)
 	if !ok {
 		return errors.New("proxy is not a UserManager")
@@ -65,13 +50,14 @@ func (op *RemoveUserOperation) ApplyInbound(ctx context.Context, handler inbound
 }
 
 type handlerServer struct {
-	s   *core.Instance
-	ihm inbound.Manager
-	ohm outbound.Manager
+	ihm         *inbound.Manager
+	ohm         outbound.Manager
+	addInbound  func(*configpb.InboundHandlerConfig) error
+	addOutbound func(*configpb.OutboundHandlerConfig) error
 }
 
 func (s *handlerServer) AddInbound(ctx context.Context, request *AddInboundRequest) (*AddInboundResponse, error) {
-	if err := core.AddInboundHandler(s.s, request.Inbound); err != nil {
+	if err := s.addInbound(request.Inbound); err != nil {
 		return nil, err
 	}
 
@@ -105,13 +91,13 @@ func (s *handlerServer) ListInbounds(ctx context.Context, request *ListInboundsR
 	response := &ListInboundsResponse{}
 	if request.GetIsOnlyTags() {
 		for _, handler := range handlers {
-			response.Inbounds = append(response.Inbounds, &core.InboundHandlerConfig{
+			response.Inbounds = append(response.Inbounds, &configpb.InboundHandlerConfig{
 				Tag: handler.Tag(),
 			})
 		}
 	} else {
 		for _, handler := range handlers {
-			response.Inbounds = append(response.Inbounds, &core.InboundHandlerConfig{
+			response.Inbounds = append(response.Inbounds, &configpb.InboundHandlerConfig{
 				Tag:              handler.Tag(),
 				ReceiverSettings: handler.ReceiverSettings(),
 				ProxySettings:    handler.ProxySettings(),
@@ -127,10 +113,7 @@ func (s *handlerServer) GetInboundUsers(ctx context.Context, request *GetInbound
 	if err != nil {
 		return nil, errors.New("failed to get handler: ", request.Tag).Base(err)
 	}
-	p, err := getInbound(handler)
-	if err != nil {
-		return nil, err
-	}
+	p := handler.GetInbound()
 	um, ok := p.(proxy.UserManager)
 	if !ok {
 		return nil, errors.New("proxy is not a UserManager")
@@ -151,10 +134,7 @@ func (s *handlerServer) GetInboundUsersCount(ctx context.Context, request *GetIn
 	if err != nil {
 		return nil, errors.New("failed to get handler: ", request.Tag).Base(err)
 	}
-	p, err := getInbound(handler)
-	if err != nil {
-		return nil, err
-	}
+	p := handler.GetInbound()
 	um, ok := p.(proxy.UserManager)
 	if !ok {
 		return nil, errors.New("proxy is not a UserManager")
@@ -163,7 +143,7 @@ func (s *handlerServer) GetInboundUsersCount(ctx context.Context, request *GetIn
 }
 
 func (s *handlerServer) AddOutbound(ctx context.Context, request *AddOutboundRequest) (*AddOutboundResponse, error) {
-	if err := core.AddOutboundHandler(s.s, request.Outbound); err != nil {
+	if err := s.addOutbound(request.Outbound); err != nil {
 		return nil, err
 	}
 	return &AddOutboundResponse{}, nil
@@ -195,7 +175,7 @@ func (s *handlerServer) ListOutbounds(ctx context.Context, request *ListOutbound
 		if _, ok := handler.(*commander.Outbound); ok {
 			continue
 		}
-		response.Outbounds = append(response.Outbounds, &core.OutboundHandlerConfig{
+		response.Outbounds = append(response.Outbounds, &configpb.OutboundHandlerConfig{
 			Tag:            handler.Tag(),
 			SenderSettings: handler.SenderSettings(),
 			ProxySettings:  handler.ProxySettings(),
@@ -207,17 +187,11 @@ func (s *handlerServer) ListOutbounds(ctx context.Context, request *ListOutbound
 func (s *handlerServer) mustEmbedUnimplementedHandlerServiceServer() {}
 
 type service struct {
-	v *core.Instance
+	handlers *handlerServer
 }
 
 func (s *service) Register(server *grpc.Server) {
-	hs := &handlerServer{
-		s: s.v,
-	}
-	common.Must(s.v.RequireFeatures(func(im inbound.Manager, om outbound.Manager) {
-		hs.ihm = im
-		hs.ohm = om
-	}, false))
+	hs := s.handlers
 	RegisterHandlerServiceServer(server, hs)
 
 	// For compatibility purposes
@@ -226,9 +200,11 @@ func (s *service) Register(server *grpc.Server) {
 	server.RegisterService(&vCoreDesc, hs)
 }
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, cfg interface{}) (interface{}, error) {
-		s := core.MustFromContext(ctx)
-		return &service{v: s}, nil
-	}))
+func NewService(_ context.Context, _ *Config, deps commander.Dependencies) (commander.Service, error) {
+	return &service{handlers: &handlerServer{
+		ihm:         deps.Inbound,
+		ohm:         deps.Outbound,
+		addInbound:  deps.AddInbound,
+		addOutbound: deps.AddOutbound,
+	}}, nil
 }
