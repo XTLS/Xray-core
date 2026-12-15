@@ -14,7 +14,6 @@ import (
 	"github.com/apernet/quic-go/http3"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion/bbr"
@@ -111,9 +110,7 @@ func (c *client) dial(ctx context.Context) error {
 	// 	quicConfig.KeepAlivePeriod = 10 * time.Second
 	// }
 
-	// Shared QUIC transport outlives the first caller's ctx; mark TimeoutOnly so dialerProxy stays open.
-	dialCtx := session.ContextWithTimeoutOnly(ctx, true)
-	rawConn, err := c.finalMask.DialUDP(dialCtx, c.dest)
+	rawConn, err := c.finalMask.DialUDP(ctx, c.dest)
 	if err != nil {
 		return errors.New("failed to dial to dest").Base(err)
 	}

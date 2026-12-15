@@ -95,6 +95,7 @@ func redirect(ctx context.Context, dst net.Destination, obt string, h outbound.H
 	ur, uw := pipe.New(pipe.OptionsFromContext(ctx)...)
 	dr, dw := pipe.New(pipe.OptionsFromContext(ctx)...)
 
+	// The returned connection owns the link after dialing, including transport reconnects.
 	go h.Dispatch(context.WithoutCancel(ctx), &buf.Link{Reader: ur, Writer: dw})
 	var readerOpt cnc.ConnectionOption
 	if dst.Network == net.Network_TCP {

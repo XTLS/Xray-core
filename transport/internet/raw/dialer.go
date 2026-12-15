@@ -24,11 +24,10 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	}
 
 	if config := tls.ConfigFromStreamSettings(streamSettings); config != nil {
-		mitmServerName := session.MitmServerNameFromContext(ctx)
-		mitmAlpn11 := session.MitmAlpn11FromContext(ctx)
+		mitm := session.MITMFromContext(ctx)
 		var tlsConfig *gotls.Config
 		if tls.IsFromMitm(config.ServerName) {
-			tlsConfig = config.GetTLSConfig(tls.WithOverrideName(mitmServerName))
+			tlsConfig = config.GetTLSConfig(tls.WithOverrideName(mitm.ServerName))
 		} else {
 			tlsConfig = config.GetTLSConfig(tls.WithDestination(dest))
 		}
@@ -40,7 +39,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 					isFromMitmVerify = true
 					r.VerifyPeerCertByName[0], r.VerifyPeerCertByName[i] = r.VerifyPeerCertByName[i], r.VerifyPeerCertByName[0]
 					r.VerifyPeerCertByName = r.VerifyPeerCertByName[1:]
-					after := mitmServerName
+					after := mitm.ServerName
 					for {
 						if len(after) > 0 {
 							r.VerifyPeerCertByName = append(r.VerifyPeerCertByName, after)
@@ -57,7 +56,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		}
 		isFromMitmAlpn := len(tlsConfig.NextProtos) == 1 && tls.IsFromMitm(tlsConfig.NextProtos[0])
 		if isFromMitmAlpn {
-			if mitmAlpn11 {
+			if mitm.ALPN11 {
 				tlsConfig.NextProtos[0] = "http/1.1"
 			} else {
 				tlsConfig.NextProtos = []string{"h2", "http/1.1"}
@@ -76,14 +75,14 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		}
 		if err != nil {
 			if isFromMitmVerify {
-				return nil, errors.New("MITM freedom RAW TLS: failed to verify Domain Fronting certificate from " + mitmServerName).Base(err)
+				return nil, errors.New("MITM freedom RAW TLS: failed to verify Domain Fronting certificate from " + mitm.ServerName).Base(err)
 			}
 			return nil, err
 		}
 		negotiatedProtocol := conn.(tls.Interface).NegotiatedProtocol()
-		if isFromMitmAlpn && !mitmAlpn11 && negotiatedProtocol != "h2" {
+		if isFromMitmAlpn && !mitm.ALPN11 && negotiatedProtocol != "h2" {
 			conn.Close()
-			return nil, errors.New("MITM freedom RAW TLS: unexpected Negotiated Protocol (" + negotiatedProtocol + ") with " + mitmServerName)
+			return nil, errors.New("MITM freedom RAW TLS: unexpected Negotiated Protocol (" + negotiatedProtocol + ") with " + mitm.ServerName)
 		}
 	} else if config := reality.ConfigFromStreamSettings(streamSettings); config != nil {
 		if conn, err = reality.UClient(conn, config, ctx, dest); err != nil {

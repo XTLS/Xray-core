@@ -133,14 +133,16 @@ func (d *DokodemoDoor) Process(ctx context.Context, network net.Network, conn st
 		}
 		iConn := stat.TryUnwrapStatsConn(conn)
 		if tlsConn, ok := iConn.(tls.Interface); ok && !destinationOverridden {
+			mitm := session.MITMFromContext(ctx)
 			if serverName := tlsConn.HandshakeContextServerName(ctx); serverName != "" {
 				dest.Address = net.DomainAddress(serverName)
 				destinationOverridden = true
-				ctx = session.ContextWithMitmServerName(ctx, serverName)
+				mitm.ServerName = serverName
 			}
 			if tlsConn.NegotiatedProtocol() != "h2" {
-				ctx = session.ContextWithMitmAlpn11(ctx, true)
+				mitm.ALPN11 = true
 			}
+			ctx = session.ContextWithMITM(ctx, mitm)
 		}
 	}
 	if !dest.IsValid() || dest.Address == nil {

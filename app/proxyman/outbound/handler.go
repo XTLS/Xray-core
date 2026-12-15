@@ -50,7 +50,7 @@ func getStatCounter(policyManager *policy.Instance, statsManager *stats.Instance
 
 type handlerKey struct{}
 
-// FromContext returns the outbound selected for the current dispatch.
+// FromContext returns the parent handler during outbound construction.
 func FromContext(ctx context.Context) *Handler {
 	h, _ := ctx.Value(handlerKey{}).(*Handler)
 	return h
@@ -141,7 +141,7 @@ func (h *Handler) Dispatch(ctx context.Context, link *buf.Link) {
 	if session.TimeoutOnlyFromContext(ctx) {
 		ctx = session.ContextWithTimeoutOnly(context.WithoutCancel(ctx), false)
 	}
-	ctx, cancel := context.WithCancel(context.WithValue(ctx, handlerKey{}, h))
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	reader, writer := link.Reader, link.Writer

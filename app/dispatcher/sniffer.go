@@ -34,7 +34,7 @@ type Sniffer struct {
 	sniffer []protocolSnifferWithMetadata
 }
 
-func NewSniffer(ctx context.Context, fakeDNS dns.FakeDNSEngine) *Sniffer {
+func NewSniffer(fakeDNS dns.FakeDNSEngine) *Sniffer {
 	ret := &Sniffer{
 		sniffer: []protocolSnifferWithMetadata{
 			{func(c context.Context, b []byte) (SniffResult, error) { return http.SniffHTTP(b, c) }, false, net.Network_TCP},
@@ -44,13 +44,10 @@ func NewSniffer(ctx context.Context, fakeDNS dns.FakeDNSEngine) *Sniffer {
 			{func(c context.Context, b []byte) (SniffResult, error) { return bittorrent.SniffUTP(b) }, false, net.Network_UDP},
 		},
 	}
-	if sniffer, err := newFakeDNSSniffer(fakeDNS); err == nil {
-		others := ret.sniffer
-		ret.sniffer = append(ret.sniffer, sniffer)
-		fakeDNSThenOthers, err := newFakeDNSThenOthers(ctx, sniffer, others)
-		if err == nil {
-			ret.sniffer = append([]protocolSnifferWithMetadata{fakeDNSThenOthers}, ret.sniffer...)
-		}
+	if fakeDNS != nil {
+		combined := newFakeDNSThenOthers(fakeDNS, ret.sniffer)
+		ret.sniffer = append([]protocolSnifferWithMetadata{combined}, ret.sniffer...)
+		ret.sniffer = append(ret.sniffer, newFakeDNSSniffer(fakeDNS))
 	}
 	return ret
 }
