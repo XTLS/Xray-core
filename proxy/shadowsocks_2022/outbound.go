@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -14,10 +15,10 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core/runtime"
-	"github.com/xtls/xray-core/transport/internet"
 )
 
 type Outbound struct {
+	parent        *proxyman.Handler
 	server        net.Destination
 	method        *CipherMethod
 	pskList       [][]byte
@@ -49,6 +50,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
 	}
 
 	return &Outbound{
+		parent: proxyman.FromContext(ctx),
 		server: net.Destination{
 			Address: config.Address.AsAddress(),
 			Port:    net.Port(config.Port),
@@ -62,7 +64,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
 	}, nil
 }
 
-func (o *Outbound) Process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
+func (o *Outbound) Process(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -83,14 +85,14 @@ func (o *Outbound) Process(ctx context.Context, link *buf.Link, dialer internet.
 		var rawConn net.Conn
 		var err error
 		if network == net.Network_UDP {
-			rawConn, err = dialer.DialUDP(ctx, serverDestination)
+			rawConn, err = o.parent.StreamSettings.FinalMask.DialUDP(ctx, serverDestination)
 		} else {
-			rawConn, err = dialer.DialTCP(ctx, serverDestination)
+			rawConn, err = o.parent.Transport.Dial(ctx, serverDestination, o.parent.StreamSettings)
 		}
 		if err != nil {
 			return err
 		}
-		conn = rawConn
+		conn = o.parent.WrapStatConn(rawConn)
 		return nil
 	}); err != nil {
 		return errors.New("failed to find an available destination").Base(err)

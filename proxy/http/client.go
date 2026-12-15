@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/bytespool"
 	"github.com/xtls/xray-core/common/errors"
@@ -24,13 +25,13 @@ import (
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/core/runtime"
-	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
 	"golang.org/x/net/http2"
 )
 
 type Client struct {
+	parent        *proxyman.Handler
 	server        *protocol.ServerSpec
 	policyManager *policy.Instance
 	header        []*Header
@@ -70,6 +71,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	}
 
 	return &Client{
+		parent:        proxyman.FromContext(ctx),
 		server:        server,
 		policyManager: instance.Policy,
 		header:        config.Header,
@@ -77,7 +79,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 }
 
 // Process implements proxy.Outbound.Process. We first create a socket tunnel via HTTP CONNECT method, then redirect all inbound traffic to that tunnel.
-func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
+func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -118,7 +120,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 	}
 
 	if err := retry.ExponentialBackoff(5, 100).On(func() error {
-		netConn, err := c.setUpHTTPTunnel(ctx, dest, targetAddr, user, dialer, header, firstPayload)
+		netConn, err := c.setUpHTTPTunnel(ctx, dest, targetAddr, user, header, firstPayload)
 		if netConn != nil {
 			if _, ok := netConn.(*http2Conn); !ok {
 				if _, err := netConn.Write(firstPayload); err != nil {
@@ -208,7 +210,7 @@ func fillRequestHeader(ctx context.Context, header []*Header) ([]*Header, error)
 }
 
 // setUpHTTPTunnel will create a socket tunnel via HTTP CONNECT method
-func (c *Client) setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, user *protocol.MemoryUser, dialer internet.Dialer, header []*Header, firstPayload []byte) (net.Conn, error) {
+func (c *Client) setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, user *protocol.MemoryUser, header []*Header, firstPayload []byte) (net.Conn, error) {
 	req := &http.Request{
 		Method: http.MethodConnect,
 		URL:    &url.URL{Host: target},
@@ -307,10 +309,11 @@ func (c *Client) setUpHTTPTunnel(ctx context.Context, dest net.Destination, targ
 	}
 
 	// An H2 tunnel connection is cached across requests; mark TimeoutOnly so dialerProxy is not closed with the first request.
-	rawConn, err := dialer.DialTCP(session.ContextWithTimeoutOnly(ctx, true), dest)
+	rawConn, err := c.parent.Transport.Dial(session.ContextWithTimeoutOnly(ctx, true), dest, c.parent.StreamSettings)
 	if err != nil {
 		return nil, err
 	}
+	rawConn = c.parent.WrapStatConn(rawConn)
 
 	iConn := stat.TryUnwrapStatsConn(rawConn)
 

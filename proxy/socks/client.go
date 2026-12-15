@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -14,12 +15,12 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core/runtime"
-	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 // Client is a Socks5 client.
 type Client struct {
+	parent        *proxyman.Handler
 	server        *protocol.ServerSpec
 	policyManager *policy.Instance
 }
@@ -36,6 +37,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	}
 
 	c := &Client{
+		parent:        proxyman.FromContext(ctx),
 		server:        server,
 		policyManager: instance.Policy,
 	}
@@ -44,7 +46,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 }
 
 // Process implements proxy.Outbound.Process.
-func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
+func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -62,11 +64,11 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 	var conn stat.Connection
 
 	if err := retry.ExponentialBackoff(5, 100).On(func() error {
-		rawConn, err := dialer.DialTCP(ctx, dest)
+		rawConn, err := c.parent.Transport.Dial(ctx, dest, c.parent.StreamSettings)
 		if err != nil {
 			return err
 		}
-		conn = rawConn
+		conn = c.parent.WrapStatConn(rawConn)
 
 		return nil
 	}); err != nil {
@@ -133,10 +135,13 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 			return buf.Copy(buf.NewReader(conn), link.Writer, buf.UpdateActivity(timer))
 		}
 	} else if request.Command == protocol.RequestCommandUDP {
-		udpConn, err := dialer.DialUDP(ctx, udpRequest.Destination())
+		udpDest := udpRequest.Destination()
+		udpDest.Network = net.Network_UDP
+		udpConn, err := c.parent.StreamSettings.FinalMask.DialUDP(ctx, udpDest)
 		if err != nil {
 			return errors.New("failed to create UDP connection").Base(err)
 		}
+		udpConn = c.parent.WrapStatConn(udpConn)
 		defer udpConn.Close()
 		requestFunc = func() error {
 			defer timer.SetTimeout(p.Timeouts.DownlinkOnly)

@@ -9,7 +9,6 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core/runtime"
-	"github.com/xtls/xray-core/transport/internet"
 )
 
 type Loopback struct {
@@ -18,7 +17,7 @@ type Loopback struct {
 	dispatcherInstance routing.Dispatcher
 }
 
-func (l *Loopback) Process(ctx context.Context, link *buf.Link, _ internet.Dialer) error {
+func (l *Loopback) Process(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {

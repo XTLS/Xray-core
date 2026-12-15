@@ -63,7 +63,7 @@ type Handler struct {
 	tag             string
 	senderSettings  *proxyman.SenderConfig
 	StreamSettings  *internet.MemoryStreamConfig
-	dialFunc        internet.DialFunc
+	Transport       internet.Transport
 	proxyConfig     proto.Message
 	Proxy           proxy.Outbound
 	UplinkCounter   stats.Counter
@@ -100,12 +100,12 @@ func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, pm 
 	if err != nil {
 		return nil, errors.New("failed to parse stream settings").Base(err)
 	}
-	dialFunc := internet.Transports[mss.ProtocolName].Dial
-	if dialFunc == nil {
+	transport := internet.Transports[mss.ProtocolName]
+	if transport.Dial == nil {
 		return nil, errors.New(mss.ProtocolName, " dialer not registered")
 	}
 	h.StreamSettings = mss
-	h.dialFunc = dialFunc
+	h.Transport = transport
 
 	handlerCtx, cancel := context.WithCancel(context.WithValue(ctx, handlerKey{}, h))
 	h.Ctx = handlerCtx
@@ -179,12 +179,15 @@ func (h *Handler) Dispatch(ctx context.Context, link *buf.Link) {
 			}
 		}
 	}
+	if h.senderSettings != nil && h.senderSettings.Via != nil {
+		h.SetOutboundGateway(ctx, ob)
+	}
 	if ob.Target.Network == net.Network_UDP && ob.OriginalTarget.Address != nil && ob.OriginalTarget.Address != ob.Target.Address {
 		link.Reader = &buf.EndpointOverrideReader{Reader: link.Reader, Dest: ob.Target.Address, OriginalDest: ob.OriginalTarget.Address}
 		link.Writer = &buf.EndpointOverrideWriter{Writer: link.Writer, Dest: ob.Target.Address, OriginalDest: ob.OriginalTarget.Address}
 	}
 
-	err := h.Proxy.Process(ctx, link, h)
+	err := h.Proxy.Process(ctx, link)
 	if !stop() {
 		return
 	}
@@ -217,33 +220,6 @@ func (h *Handler) Dispatch(ctx context.Context, link *buf.Link) {
 	common.Interrupt(reader)
 }
 
-func (h *Handler) DestIpAddress() net.IP {
-	return internet.DestIpAddress()
-}
-
-func (h *Handler) prepareGateway(ctx context.Context) {
-	if h.senderSettings != nil && h.senderSettings.Via != nil {
-		outbounds := session.OutboundsFromContext(ctx)
-		ob := outbounds[len(outbounds)-1]
-		h.SetOutboundGateway(ctx, ob)
-	}
-}
-
-// DialTCP implements internet.Dialer.
-func (h *Handler) DialTCP(ctx context.Context, dest net.Destination) (stat.Connection, error) {
-	h.prepareGateway(ctx)
-	conn, err := h.dialFunc(ctx, dest, h.StreamSettings)
-	return h.getStatCouterConnection(conn), err
-}
-
-// DialUDP implements internet.Dialer.
-func (h *Handler) DialUDP(ctx context.Context, dest net.Destination) (stat.Connection, error) {
-	h.prepareGateway(ctx)
-	dest.Network = net.Network_UDP
-	conn, err := h.StreamSettings.FinalMask.DialUDP(ctx, dest)
-	return h.getStatCouterConnection(conn), err
-}
-
 func (h *Handler) SetOutboundGateway(ctx context.Context, ob *session.Outbound) {
 	if ob.Gateway == nil && h.senderSettings != nil && h.senderSettings.Via != nil &&
 		(h.StreamSettings.SocketSettings == nil || len(h.StreamSettings.SocketSettings.DialerProxy) == 0) {
@@ -273,7 +249,7 @@ func (h *Handler) SetOutboundGateway(ctx context.Context, ob *session.Outbound) 
 	}
 }
 
-func (h *Handler) getStatCouterConnection(conn stat.Connection) stat.Connection {
+func (h *Handler) WrapStatConn(conn stat.Connection) stat.Connection {
 	if h.UplinkCounter != nil || h.DownlinkCounter != nil {
 		return &stat.CounterConnection{
 			Connection:   conn,

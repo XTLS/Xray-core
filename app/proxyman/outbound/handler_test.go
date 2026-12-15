@@ -12,9 +12,7 @@ import (
 	"github.com/xtls/xray-core/app/policy"
 	. "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/app/stats"
-	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/common/session"
 	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy/freedom"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -49,8 +47,7 @@ func TestOutboundWithoutStatCounter(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = v.Close() })
 	h := v.Outbound.GetHandler("tag").(*Handler)
-	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{}})
-	conn, _ := h.DialTCP(ctx, net.TCPDestination(net.DomainAddress("localhost"), 13146))
+	conn := h.WrapStatConn(nil)
 	_, ok := conn.(*stat.CounterConnection)
 	if ok {
 		t.Errorf("Expected conn to not be CounterConnection")
@@ -82,8 +79,7 @@ func TestOutboundWithStatCounter(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = v.Close() })
 	h := v.Outbound.GetHandler("tag").(*Handler)
-	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{}})
-	conn, _ := h.DialTCP(ctx, net.TCPDestination(net.DomainAddress("localhost"), 13146))
+	conn := h.WrapStatConn(nil)
 	_, ok := conn.(*stat.CounterConnection)
 	if !ok {
 		t.Errorf("Expected conn to be CounterConnection")

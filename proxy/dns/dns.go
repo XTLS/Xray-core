@@ -10,6 +10,7 @@ import (
 
 	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -20,15 +21,16 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core/runtime"
-	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
 func New(ctx context.Context, config *Config) (*Handler, error) {
 	instance := runtime.MustFromContext(ctx)
-	h := new(Handler)
-	h.fdns = instance.FakeDNS
+	h := &Handler{
+		parent: proxyman.FromContext(ctx),
+		fdns:   instance.FakeDNS,
+	}
 	if err := h.Init(config, instance.DNS, instance.Policy); err != nil {
 		return nil, err
 	}
@@ -66,6 +68,7 @@ type ownLinkVerifier interface {
 }
 
 type Handler struct {
+	parent          *proxyman.Handler
 	client          dns.Client
 	fdns            dns.FakeDNSEngine
 	ownLinkVerifier ownLinkVerifier
@@ -146,7 +149,7 @@ func (h *Handler) applyRules(qType dnsmessage.Type, domain string) (RuleAction, 
 }
 
 // Process implements proxy.Outbound.
-func (h *Handler) Process(ctx context.Context, link *buf.Link, d internet.Dialer) error {
+func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -171,10 +174,17 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, d internet.Dialer
 
 	conn := &outboundConn{
 		dialer: func() (stat.Connection, error) {
+			var rawConn stat.Connection
+			var err error
 			if dest.Network == net.Network_UDP {
-				return d.DialUDP(ctx, dest)
+				rawConn, err = h.parent.StreamSettings.FinalMask.DialUDP(ctx, dest)
+			} else {
+				rawConn, err = h.parent.Transport.Dial(ctx, dest, h.parent.StreamSettings)
 			}
-			return d.DialTCP(ctx, dest)
+			if err != nil {
+				return nil, err
+			}
+			return h.parent.WrapStatConn(rawConn), nil
 		},
 		connReady: make(chan struct{}, 1),
 	}

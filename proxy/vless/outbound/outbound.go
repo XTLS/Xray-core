@@ -30,7 +30,6 @@ import (
 	"github.com/xtls/xray-core/proxy/vless/encryption"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vless/reverse"
-	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
@@ -38,6 +37,7 @@ import (
 
 // Handler is an outbound connection handler for VLess protocol.
 type Handler struct {
+	parent        *proxyman.Handler
 	server        *protocol.ServerSpec
 	policyManager *policy.Instance
 	encryption    *encryption.ClientInstance
@@ -72,6 +72,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 	a := server.User.Account.(*vless.MemoryAccount)
 
 	handler := &Handler{
+		parent:        parent,
 		server:        server,
 		policyManager: instance.Policy,
 	}
@@ -112,7 +113,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		handler.closeReverse = reverse.StartIntranet(rvsCtx,
 			instance.Dispatcher.DispatchLink,
 			func(ctx context.Context) (context.Context, *buf.Link, error) {
-				return handler.process(ctx, nil, parent, protocol.RequestCommandRvs)
+				return handler.process(ctx, nil, protocol.RequestCommandRvs)
 			})
 	}
 
@@ -123,7 +124,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		}
 		handler.multiplex = multiplex.NewClient(handler.ctx, config.Multiplex, network,
 			func(ctx context.Context) (context.Context, *buf.Link, error) {
-				return handler.process(ctx, nil, parent, protocol.RequestCommandMux)
+				return handler.process(ctx, nil, protocol.RequestCommandMux)
 			})
 	}
 
@@ -140,18 +141,20 @@ func (h *Handler) Close() error {
 }
 
 // Process implements proxy.Outbound.Process().
-func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
+func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	if handled, err := h.multiplex.Dispatch(ctx, link); handled {
 		return err
 	}
-	_, _, err := h.process(ctx, link, dialer, 0)
+	_, _, err := h.process(ctx, link, 0)
 	return err
 }
 
-func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.Dialer, command protocol.RequestCommand) (nativeCtx context.Context, nativeLink *buf.Link, err error) {
+func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.RequestCommand) (nativeCtx context.Context, nativeLink *buf.Link, err error) {
 	native := command != 0
 	if native {
-		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: h.server.Destination}})
+		ob := &session.Outbound{Target: h.server.Destination}
+		h.parent.SetOutboundGateway(ctx, ob)
+		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	var rawConn stat.Connection
@@ -192,11 +195,15 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 				go func() {
 					ctx := xctx.ContextWithID(h.ctx, session.NewID())
 					for ctx.Err() == nil {
-						conn, err := dialer.DialTCP(ctx, rec.Destination)
+						ob := &session.Outbound{Target: rec.Destination}
+						h.parent.SetOutboundGateway(ctx, ob)
+						dialCtx := session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
+						conn, err := h.parent.Transport.Dial(dialCtx, rec.Destination, h.parent.StreamSettings)
 						if err != nil {
 							errors.LogWarningInner(ctx, err, "pre-connect failed")
 							continue
 						}
+						conn = h.parent.WrapStatConn(conn)
 						select {
 						case <-ctx.Done():
 							conn.Close()
@@ -228,10 +235,11 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 	if conn == nil {
 		if err := retry.ExponentialBackoff(5, 200).On(func() error {
 			var err error
-			conn, err = dialer.DialTCP(ctx, rec.Destination)
+			conn, err = h.parent.Transport.Dial(ctx, rec.Destination, h.parent.StreamSettings)
 			if err != nil {
 				return err
 			}
+			conn = h.parent.WrapStatConn(conn)
 			return nil
 		}); err != nil {
 			return nil, nil, errors.New("failed to find an available destination").Base(err)

@@ -19,21 +19,6 @@ import (
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
-// Dialer is the interface for dialing outbound connections.
-type Dialer interface {
-	// DialTCP dials a stream transport connection to the given destination.
-	DialTCP(ctx context.Context, destination net.Destination) (stat.Connection, error)
-
-	// DialUDP dials a UDP packet connection to the given destination.
-	DialUDP(ctx context.Context, destination net.Destination) (stat.Connection, error)
-
-	// DestIpAddress returns the ip of proxy server. It is useful in case of Android client, which prepare an IP before proxy connection is established
-	DestIpAddress() net.IP
-
-	// SetOutboundGateway set outbound gateway
-	SetOutboundGateway(ctx context.Context, ob *session.Outbound)
-}
-
 // DialFunc dials a network connection to a specific destination.
 type DialFunc func(ctx context.Context, dest net.Destination, streamSettings *MemoryStreamConfig) (stat.Connection, error)
 

@@ -18,12 +18,12 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core/runtime"
-	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/hysteria"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 type Client struct {
+	parent        *proxyman.Handler
 	server        *protocol.ServerSpec
 	policyManager *policy.Instance
 }
@@ -47,12 +47,13 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	}
 
 	return &Client{
+		parent:        parent,
 		server:        server,
 		policyManager: instance.Policy,
 	}, nil
 }
 
-func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
+func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -62,10 +63,11 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 	ob.CanSpliceCopy = 3
 	target := ob.Target
 
-	conn, err := dialer.DialTCP(hysteria.ContextWithDatagram(ctx, target.Network == net.Network_UDP), c.server.Destination)
+	conn, err := c.parent.Transport.Dial(hysteria.ContextWithDatagram(ctx, target.Network == net.Network_UDP), c.server.Destination, c.parent.StreamSettings)
 	if err != nil {
 		return errors.New("failed to find an available destination").Base(err)
 	}
+	conn = c.parent.WrapStatConn(conn)
 	defer conn.Close()
 	errors.LogInfo(ctx, "tunneling request to ", target, " via ", target.Network, ":", c.server.Destination.NetAddr())
 

@@ -67,8 +67,8 @@ type Inbound interface {
 
 // An Outbound process outbound connections.
 type Outbound interface {
-	// Process processes the given connection. The given dialer may be used to dial a system outbound connection.
-	Process(context.Context, *buf.Link, internet.Dialer) error
+	// Process processes the given connection.
+	Process(context.Context, *buf.Link) error
 }
 
 // UserManager is the interface for Inbounds and Outbounds that can manage their users.

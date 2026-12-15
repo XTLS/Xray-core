@@ -66,7 +66,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
 	streamSettings := parent.StreamSettings
-	h := new(Handler)
+	h := &Handler{parent: parent}
 	if streamSettings != nil && streamSettings.SocketSettings != nil {
 		h.resolveStrategy = streamSettings.SocketSettings.DomainStrategy
 		h.usesDialerProxy = len(streamSettings.SocketSettings.DialerProxy) > 0
@@ -110,6 +110,7 @@ type Firewall struct {
 
 // Handler handles Freedom connections.
 type Handler struct {
+	parent          *proxyman.Handler
 	policyManager   *policy.Instance
 	config          *Config
 	firewall        []*Firewall
@@ -311,7 +312,7 @@ func isValidAddress(addr *net.IPOrDomain) bool {
 }
 
 // Process implements proxy.Outbound.
-func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
+func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -337,7 +338,6 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.D
 	if origTargetAddr == nil {
 		origTargetAddr = ob.Target.Address
 	}
-	dialer.SetOutboundGateway(ctx, ob)
 	outGateway := ob.Gateway
 	UDPOverride := net.UDPDestination(nil, 0)
 	if h.config.DestinationOverride != nil {
@@ -411,15 +411,15 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.D
 		var rawConn stat.Connection
 		var err error
 		if destination.Network == net.Network_UDP {
-			rawConn, err = dialer.DialUDP(ctx, destination)
+			rawConn, err = h.parent.StreamSettings.FinalMask.DialUDP(ctx, destination)
 		} else {
-			rawConn, err = dialer.DialTCP(ctx, destination)
+			rawConn, err = h.parent.Transport.Dial(ctx, destination, h.parent.StreamSettings)
 		}
 		if err != nil {
 			return err
 		}
 
-		conn = rawConn
+		conn = h.parent.WrapStatConn(rawConn)
 		return nil
 	})
 	if err != nil {

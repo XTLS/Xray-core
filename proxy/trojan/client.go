@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -14,12 +15,12 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core/runtime"
-	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 // Client is a inbound handler for trojan protocol
 type Client struct {
+	parent        *proxyman.Handler
 	server        *protocol.ServerSpec
 	policyManager *policy.Instance
 }
@@ -36,6 +37,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	}
 
 	client := &Client{
+		parent:        proxyman.FromContext(ctx),
 		server:        server,
 		policyManager: instance.Policy,
 	}
@@ -43,7 +45,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 }
 
 // Process implements OutboundHandler.Process().
-func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
+func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -58,12 +60,12 @@ func (c *Client) Process(ctx context.Context, link *buf.Link, dialer internet.Di
 	var conn stat.Connection
 
 	err := retry.ExponentialBackoff(5, 100).On(func() error {
-		rawConn, err := dialer.DialTCP(ctx, server.Destination)
+		rawConn, err := c.parent.Transport.Dial(ctx, server.Destination, c.parent.StreamSettings)
 		if err != nil {
 			return err
 		}
 
-		conn = rawConn
+		conn = c.parent.WrapStatConn(rawConn)
 		return nil
 	})
 	if err != nil {

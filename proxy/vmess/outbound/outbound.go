@@ -25,12 +25,12 @@ import (
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vmess"
 	"github.com/xtls/xray-core/proxy/vmess/encoding"
-	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 // Handler is an outbound connection handler for VMess protocol.
 type Handler struct {
+	parent        *proxyman.Handler
 	server        *protocol.ServerSpec
 	policyManager *policy.Instance
 	multiplex     *multiplex.Client
@@ -50,6 +50,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 	}
 
 	handler := &Handler{
+		parent:        parent,
 		server:        server,
 		policyManager: instance.Policy,
 	}
@@ -57,7 +58,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		poolCtx, stop := context.WithCancel(ctx)
 		handler.stopMultiplex = stop
 		handler.multiplex = multiplex.NewClient(poolCtx, config.Multiplex, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
-			return handler.process(ctx, nil, parent, protocol.RequestCommandMux)
+			return handler.process(ctx, nil, protocol.RequestCommandMux)
 		})
 	}
 
@@ -72,18 +73,20 @@ func (h *Handler) Close() error {
 }
 
 // Process implements proxy.Outbound.Process().
-func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
+func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	if handled, err := h.multiplex.Dispatch(ctx, link); handled {
 		return err
 	}
-	_, _, err := h.process(ctx, link, dialer, 0)
+	_, _, err := h.process(ctx, link, 0)
 	return err
 }
 
-func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.Dialer, command protocol.RequestCommand) (_ context.Context, _ *buf.Link, err error) {
+func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.RequestCommand) (_ context.Context, _ *buf.Link, err error) {
 	native := command == protocol.RequestCommandMux
 	if native {
-		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: h.server.Destination}})
+		ob := &session.Outbound{Target: h.server.Destination}
+		h.parent.SetOutboundGateway(ctx, ob)
+		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
 	}
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
@@ -97,11 +100,11 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 	var conn stat.Connection
 
 	err = retry.ExponentialBackoff(5, 200).On(func() error {
-		rawConn, err := dialer.DialTCP(ctx, rec.Destination)
+		rawConn, err := h.parent.Transport.Dial(ctx, rec.Destination, h.parent.StreamSettings)
 		if err != nil {
 			return err
 		}
-		conn = rawConn
+		conn = h.parent.WrapStatConn(rawConn)
 
 		return nil
 	})
