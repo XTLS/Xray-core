@@ -33,8 +33,7 @@ func (w *inboundWorker) Start() error {
 	var listener internet.Listener
 	var err error
 	if w.gateway.Network == net.Network_UDP {
-		listener, err = internet.ListenUDP(ctx, w.gateway.Address, w.gateway.Port, w.handler.StreamSettings, w.handle,
-			internet.UDPSessionCounters(w.handler.UplinkCounter, w.handler.DownlinkCounter))
+		listener, err = w.listenUDP(ctx)
 	} else {
 		handler := func(ctx context.Context, conn stat.Connection) {
 			go w.handle(ctx, conn)
