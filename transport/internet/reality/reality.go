@@ -69,22 +69,14 @@ func Server(c net.Conn, config *reality.Config) (net.Conn, error) {
 
 type UConn struct {
 	*utls.UConn
-	Config              *Config
-	ServerName          string
-	AuthKey             []byte
-	Verified            bool
-	suppressCloseNotify atomic.Bool
-}
-
-func (c *UConn) SuppressCloseNotify() {
-	c.suppressCloseNotify.Store(true)
+	Config     *Config
+	ServerName string
+	AuthKey    []byte
+	Verified   bool
 }
 
 func (c *UConn) Close() error {
-	if c.suppressCloseNotify.Load() {
-		return c.NetConn().Close()
-	}
-	return c.UConn.Close()
+	return c.NetConn().Close()
 }
 
 func (c *UConn) HandshakeAddress() net.Address {
