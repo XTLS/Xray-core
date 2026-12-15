@@ -46,13 +46,13 @@ type udpHopConn struct {
 	readDeadline  time.Time
 	writeDeadline time.Time
 
-	pre     net.PacketConn
-	cur     net.PacketConn
-	addr    *net.UDPAddr
-	readCh  chan packet
-	closeCh chan struct{}
-	wg      sync.WaitGroup
-	mu      sync.RWMutex
+	pre       net.PacketConn
+	cur       net.PacketConn
+	addr      *net.UDPAddr
+	readCh    chan packet
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+	mu        sync.RWMutex
 }
 
 func NewUDPHopConn(ctx context.Context, c *Config, dest *net.Destination, dialer *finalmask.Dialer) (net.PacketConn, error) {
@@ -90,10 +90,9 @@ func NewUDPHopConn(ctx context.Context, c *Config, dest *net.Destination, dialer
 		remoteIPs:   remoteIPs,
 		remotePorts: remotePorts,
 
-		cur:     cur,
-		addr:    addr,
-		readCh:  make(chan packet),
-		closeCh: make(chan struct{}),
+		cur:    cur,
+		addr:   addr,
+		readCh: make(chan packet),
 	}
 	go client.run()
 	client.wg.Add(1)
@@ -101,21 +100,12 @@ func NewUDPHopConn(ctx context.Context, c *Config, dest *net.Destination, dialer
 	return client, nil
 }
 
-func (c *udpHopConn) closed() bool {
-	select {
-	case <-c.closeCh:
-		return true
-	default:
-		return false
-	}
-}
-
 func (c *udpHopConn) run() {
 	ticker := time.NewTicker(time.Second * time.Duration(crypto.RandBetween(c.intervalMin, c.intervalMax+1)))
 	defer ticker.Stop()
 	for {
 		select {
-		case <-c.closeCh:
+		case <-c.ctx.Done():
 			return
 		case <-ticker.C:
 			ticker.Reset(time.Second * time.Duration(crypto.RandBetween(c.intervalMin, c.intervalMax+1)))
@@ -127,7 +117,7 @@ func (c *udpHopConn) run() {
 func (c *udpHopConn) hop() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed() {
+	if c.ctx.Err() != nil {
 		return
 	}
 	oldIP := c.addr.IP
@@ -146,6 +136,10 @@ func (c *udpHopConn) hop() {
 			c.addr.IP = oldIP
 			c.addr.Port = oldPort
 			errors.LogErrorInner(context.Background(), err, "hop err")
+			return
+		}
+		if c.ctx.Err() != nil {
+			_ = conn.Close()
 			return
 		}
 		conn.SetDeadline(c.deadline)
@@ -169,14 +163,14 @@ func (c *udpHopConn) recv(conn net.PacketConn) {
 		n, addr, err := conn.ReadFrom(p)
 		if err != nil {
 			pool.Put(p[:cap(p)])
-			if c.closed() || goerrors.Is(err, stdnet.ErrClosed) {
+			if c.ctx.Err() != nil || goerrors.Is(err, stdnet.ErrClosed) {
 				return
 			}
 			var netErr net.Error
 			if goerrors.As(err, &netErr) && netErr.Timeout() {
 				select {
 				case c.readCh <- packet{err: err}:
-				case <-c.closeCh:
+				case <-c.ctx.Done():
 					return
 				}
 				continue
@@ -186,7 +180,7 @@ func (c *udpHopConn) recv(conn net.PacketConn) {
 		}
 		select {
 		case c.readCh <- packet{p: p[:n], addr: addr}:
-		case <-c.closeCh:
+		case <-c.ctx.Done():
 			pool.Put(p[:cap(p)])
 			return
 		}
@@ -207,8 +201,9 @@ func (c *udpHopConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 
 func (c *udpHopConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-	_, err = c.cur.WriteTo(p, c.addr)
+	conn, remote := c.cur, *c.addr
+	c.mu.RUnlock()
+	_, err = conn.WriteTo(p, &remote)
 	if err != nil {
 		errors.LogErrorInner(context.Background(), err, "send err")
 		return 0, err
@@ -217,19 +212,19 @@ func (c *udpHopConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 }
 
 func (c *udpHopConn) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed() {
-		return nil
-	}
-	close(c.closeCh)
-	c.cancel()
-	if c.pre != nil {
-		_ = c.pre.Close()
-	}
-	_ = c.cur.Close()
-	c.wg.Wait()
-	close(c.readCh)
+	c.closeOnce.Do(func() {
+		// A hop may be waiting for the dial context while holding mu.
+		c.cancel()
+		c.mu.Lock()
+		pre, cur := c.pre, c.cur
+		c.mu.Unlock()
+		if pre != nil {
+			_ = pre.Close()
+		}
+		_ = cur.Close()
+		c.wg.Wait()
+		close(c.readCh)
+	})
 	return nil
 }
 

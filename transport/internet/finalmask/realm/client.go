@@ -17,7 +17,6 @@ import (
 
 type realmConnClient struct {
 	wg     sync.WaitGroup
-	ctx    context.Context
 	cancel context.CancelFunc
 	net.PacketConn
 	peer *net.UDPAddr
@@ -33,9 +32,6 @@ type realmConnClient struct {
 }
 
 func NewConnClient(ctx context.Context, config *Config, raw net.PacketConn) (net.PacketConn, error) {
-	// Detach long-lived port-mapping renewal from the single-dial ctx; Close() owns its lifetime.
-	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-
 	family := Family_Dual
 	switch config.IPMode {
 	case "dual":
@@ -59,8 +55,6 @@ func NewConnClient(ctx context.Context, config *Config, raw net.PacketConn) (net
 	}
 
 	conn := &realmConnClient{
-		ctx:        connCtx,
-		cancel:     cancel,
 		PacketConn: raw,
 
 		realmClient:   NewClient(config.Scheme, config.Host, config.Port, config.Token, config.TlsConfig),
@@ -72,7 +66,14 @@ func NewConnClient(ctx context.Context, config *Config, raw net.PacketConn) (net
 		punchTimeout:  defaultPunchTimeout,
 		punchInterval: defaultPunchInterval,
 	}
-	return conn.getpeer(ctx)
+	peer, err := conn.getpeer(ctx)
+	if err != nil {
+		if mapper != nil {
+			_ = mapper.Close()
+		}
+		return nil, err
+	}
+	return peer, nil
 }
 
 func (c *realmConnClient) getpeer(ctx context.Context) (net.PacketConn, error) {
@@ -121,8 +122,11 @@ func (c *realmConnClient) getpeer(ctx context.Context) (net.PacketConn, error) {
 	errors.LogDebug(context.Background(), "[realm] punch peer ", peer, " with ", time.Since(start))
 
 	if c.mapper != nil {
+		// Renewal belongs to the connection, not the initial dial.
+		renewCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		c.cancel = cancel
 		c.wg.Add(1)
-		go portMapLoop(c.ctx, c.mapper, c.wg.Done)
+		go portMapLoop(renewCtx, c.mapper, c.wg.Done)
 	}
 
 	c.peer = peer
@@ -212,10 +216,12 @@ func (c *realmConnClient) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 }
 
 func (c *realmConnClient) Close() error {
-	// Sadly, closing the core does not first close the sockets created for outbound connections
-	c.cancel()
+	if c.cancel != nil {
+		c.cancel()
+	}
+	err := c.PacketConn.Close()
 	c.wg.Wait()
-	return nil
+	return err
 }
 
 func portMapLoop(ctx context.Context, mapper *PortMapper, done func()) {

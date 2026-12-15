@@ -65,7 +65,10 @@ func (c *Config) clientProtocol(ctx context.Context, dest *net.Destination, dial
 
 	number, name, err := detectProtocolVersion(ctx, dest, c.Hostname, dialer)
 	if err != nil {
-		errors.LogWarning(context.Background(), "XMC: cannot detect the peer's protocol version (", err, "), advertising ", latestProtocolVersion.name, " (", latestProtocolVersion.number, "); set protocolVersion to pin it")
+		if ctx.Err() != nil {
+			return protocolVersion{}, ctx.Err()
+		}
+		errors.LogWarning(ctx, "XMC: cannot detect the peer's protocol version (", err, "), advertising ", latestProtocolVersion.name, " (", latestProtocolVersion.number, "); set protocolVersion to pin it")
 		return latestProtocolVersion, nil
 	}
 	version, ok := protocolVersionByNumber(number)

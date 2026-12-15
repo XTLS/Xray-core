@@ -30,12 +30,12 @@ type DOHResolver struct {
 	url    string
 	time   time.Time
 
-	udpAddr *net.UDPAddr
-	readCh  chan []byte
-	sendCh  chan []byte
-	closeCh chan struct{}
-	wg      sync.WaitGroup
-	mu      sync.Mutex
+	udpAddr   *net.UDPAddr
+	readCh    chan []byte
+	sendCh    chan []byte
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+	mu        sync.Mutex
 }
 
 func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *finalmask.Dialer) (Resolver, error) {
@@ -83,11 +83,16 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *finalmas
 					tr.ConnectionIDGenerator = quic.ZeroLengthConnectionIDGenerator{}
 					tlsCfg.GetCertificate = nil
 				}
+				closeTransport := func() {
+					_ = conn.Close()
+					_ = tr.Close()
+				}
 				qc, err := tr.Dial(ctx, remoteAddr, tlsCfg, cfg)
 				if err != nil {
+					closeTransport()
 					return nil, err
 				}
-				context.AfterFunc(qc.Context(), func() { tr.Close(); conn.Close() })
+				context.AfterFunc(qc.Context(), closeTransport)
 				switch quicParams.Congestion {
 				case "", "reno":
 				case "bbr":
@@ -142,7 +147,6 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *finalmas
 		udpAddr: &net.UDPAddr{IP: []byte{0, 0, 0, 0}},
 		readCh:  make(chan []byte),
 		sendCh:  make(chan []byte),
-		closeCh: make(chan struct{}),
 	}
 	for range config.Worker {
 		r.wg.Add(1)
@@ -150,15 +154,6 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *finalmas
 	}
 	setaddr = r.setaddr
 	return r, nil
-}
-
-func (r *DOHResolver) closed() bool {
-	select {
-	case <-r.closeCh:
-		return true
-	default:
-		return false
-	}
 }
 
 func (r *DOHResolver) setaddr(addr net.Addr) {
@@ -214,7 +209,7 @@ func (r *DOHResolver) do(p []byte) error {
 			}
 		}
 		select {
-		case <-r.closeCh:
+		case <-r.ctx.Done():
 			pool4K.Put(p[:cap(p)])
 		case r.readCh <- p[:off]:
 		}
@@ -234,17 +229,12 @@ func (r *DOHResolver) do(p []byte) error {
 func (r *DOHResolver) worker() {
 	defer r.wg.Done()
 
-	var p []byte
-	for {
+	for r.ctx.Err() == nil {
+		var p []byte
 		select {
-		case <-r.closeCh:
+		case <-r.ctx.Done():
 			return
-		default:
-			select {
-			case <-r.closeCh:
-				return
-			case p = <-r.sendCh:
-			}
+		case p = <-r.sendCh:
 		}
 		if r.cooldown(time.Time{}) {
 			continue
@@ -273,30 +263,16 @@ func (r *DOHResolver) Read(p []byte) (n int, err error) {
 
 func (r *DOHResolver) Send(p []byte) {
 	select {
-	case <-r.closeCh:
-		return
-	default:
-		b := make([]byte, len(p))
-		copy(b, p)
-		select {
-		case <-r.closeCh:
-			return
-		case r.sendCh <- b:
-		}
+	case <-r.ctx.Done():
+	case r.sendCh <- append([]byte(nil), p...):
 	}
 }
 
 func (r *DOHResolver) Close() {
-	r.mu.Lock()
-	if r.closed() {
-		r.mu.Unlock()
-		return
-	}
-	close(r.closeCh)
-	r.mu.Unlock()
-	r.cancel()
-	r.wg.Wait()
-	r.client.CloseIdleConnections()
-	close(r.readCh)
-	// close(r.sendCh)
+	r.closeOnce.Do(func() {
+		r.cancel()
+		r.wg.Wait()
+		r.client.CloseIdleConnections()
+		close(r.readCh)
+	})
 }

@@ -64,7 +64,12 @@ func probeProtocolVersion(ctx context.Context, dest *xnet.Destination, hostname 
 	if err != nil {
 		return 0, "", fmt.Errorf("status probe: dial: %w", err)
 	}
-	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer func() {
+		if stop() {
+			_ = conn.Close()
+		}
+	}()
 	if err := conn.SetDeadline(time.Now().Add(protocolProbeTimeout)); err != nil {
 		return 0, "", fmt.Errorf("status probe: set deadline: %w", err)
 	}

@@ -19,7 +19,6 @@ type TCPResolver struct {
 	udpAddr *net.UDPAddr
 	readCh  chan []byte
 	sendCh  chan []byte
-	closeCh chan struct{}
 	wg      sync.WaitGroup
 	mu      sync.Mutex
 }
@@ -31,25 +30,15 @@ func NewTCPResolver(ctx context.Context, config *ResolverProto, dialer *finalmas
 	}
 	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	r := &TCPResolver{
-		ctx:     connCtx,
-		cancel:  cancel,
-		dest:    dest,
-		dialer:  dialer,
-		readCh:  make(chan []byte),
-		sendCh:  make(chan []byte),
-		closeCh: make(chan struct{}),
+		ctx:    connCtx,
+		cancel: cancel,
+		dest:   dest,
+		dialer: dialer,
+		readCh: make(chan []byte),
+		sendCh: make(chan []byte),
 	}
 	go r.run(config.Worker)
 	return r, nil
-}
-
-func (r *TCPResolver) closed() bool {
-	select {
-	case <-r.closeCh:
-		return true
-	default:
-		return false
-	}
 }
 
 func (r *TCPResolver) setaddr(addr net.Addr) {
@@ -127,7 +116,7 @@ func (r *TCPResolver) do(conn *tcpResolverConn, buf *[4096 + 2]byte, p []byte) e
 		return err
 	}
 	select {
-	case <-r.closeCh:
+	case <-r.ctx.Done():
 		pool4K.Put(b[:cap(b)])
 	case r.readCh <- b[:l]:
 	}
@@ -140,17 +129,12 @@ func (r *TCPResolver) worker() {
 	var conn tcpResolverConn
 	defer conn.close()
 	var buf [4096 + 2]byte
-	var p []byte
-	for {
+	for r.ctx.Err() == nil {
+		var p []byte
 		select {
-		case <-r.closeCh:
+		case <-r.ctx.Done():
 			return
-		default:
-			select {
-			case <-r.closeCh:
-				return
-			case p = <-r.sendCh:
-			}
+		case p = <-r.sendCh:
 		}
 		if err := r.do(&conn, &buf, p); err != nil {
 			errors.LogErrorInner(context.Background(), err, "do err")
@@ -165,7 +149,6 @@ func (r *TCPResolver) run(worker int32) {
 	}
 	r.wg.Wait()
 	close(r.readCh)
-	// close(r.sendCh)
 }
 
 func (r *TCPResolver) Addr() *net.UDPAddr {
@@ -186,25 +169,11 @@ func (r *TCPResolver) Read(p []byte) (n int, err error) {
 
 func (r *TCPResolver) Send(p []byte) {
 	select {
-	case <-r.closeCh:
-		return
-	default:
-		b := make([]byte, len(p))
-		copy(b, p)
-		select {
-		case <-r.closeCh:
-			return
-		case r.sendCh <- b:
-		}
+	case <-r.ctx.Done():
+	case r.sendCh <- append([]byte(nil), p...):
 	}
 }
 
 func (r *TCPResolver) Close() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed() {
-		return
-	}
-	close(r.closeCh)
 	r.cancel()
 }

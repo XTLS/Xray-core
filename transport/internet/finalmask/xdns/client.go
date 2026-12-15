@@ -35,8 +35,6 @@ type packet struct {
 }
 
 type xdnsClient struct {
-	dialer *finalmask.Dialer
-
 	clientID  ClientID
 	fragID    atomic.Uint32
 	domains   []*Domain
@@ -46,11 +44,12 @@ type xdnsClient struct {
 	resolverSends []atomic.Uint32
 	resolverIndex atomic.Uint32
 
-	readCh  chan packet
-	poolCh  chan struct{}
-	closeCh chan struct{}
-	wg      sync.WaitGroup
-	mu      sync.Mutex
+	readCh    chan packet
+	poolCh    chan struct{}
+	closeCh   chan struct{}
+	wg        sync.WaitGroup
+	writeMu   sync.Mutex
+	closeOnce sync.Once
 }
 
 func NewClient(ctx context.Context, c *Config, dialer *finalmask.Dialer) (net.PacketConn, error) {
@@ -90,8 +89,6 @@ func NewClient(ctx context.Context, c *Config, dialer *finalmask.Dialer) (net.Pa
 		resolvers = append(resolvers, resolver)
 	}
 	client := &xdnsClient{
-		dialer: dialer,
-
 		clientID:  NewClientID(),
 		domains:   domains,
 		extraPoll: c.ExtraPoll,
@@ -364,8 +361,8 @@ func (c *xdnsClient) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 }
 
 func (c *xdnsClient) WriteTo(p []byte, addr net.Addr) (n int, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	if c.closed() {
 		return 0, io.ErrClosedPipe
 	}
@@ -381,15 +378,12 @@ func (c *xdnsClient) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 }
 
 func (c *xdnsClient) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed() {
-		return nil
-	}
-	close(c.closeCh)
-	for i := range c.resolvers {
-		c.resolvers[i].Close()
-	}
+	c.closeOnce.Do(func() {
+		close(c.closeCh)
+		for _, resolver := range c.resolvers {
+			resolver.Close()
+		}
+	})
 	return nil
 }
 
