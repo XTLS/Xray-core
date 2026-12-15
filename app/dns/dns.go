@@ -9,13 +9,14 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/xtls/xray-core/app/dns/types"
+	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // DNS is a DNS rely server.
@@ -373,28 +374,31 @@ func logDecision(ctx context.Context, domain string, domainRules []string, clien
 	}
 }
 
-func mergeQueryErrors(domain string, errs []error) error {
+func mergeQueryErrors(errs []error) error {
 	if len(errs) == 0 {
 		return dns.ErrEmptyResponse
 	}
-
-	var noRNF error
+	var result error
 	for _, err := range errs {
-		if go_errors.Is(err, errRecordNotFound) {
-			continue // server no response, ignore
-		} else if noRNF == nil {
-			noRNF = err
-		} else if !go_errors.Is(err, noRNF) {
-			return errors.New("returning nil for domain ", domain).Base(errors.Combine(errs...))
+		if err == errRecordNotFound {
+			continue
 		}
+		if err != dns.ErrEmptyResponse {
+			if rc, ok := err.(dns.RCodeError); !ok || rc == 0 {
+				// unknown upstream error
+				return dns.RCodeError(dnsmessage.RCodeServerFailure)
+			}
+		}
+		if result != nil && result != err {
+			return dns.RCodeError(dnsmessage.RCodeServerFailure)
+		}
+		result = err
 	}
-	if go_errors.Is(noRNF, dns.ErrEmptyResponse) {
-		return dns.ErrEmptyResponse
+
+	if result == nil {
+		return dns.RCodeError(dnsmessage.RCodeServerFailure)
 	}
-	if noRNF == nil {
-		noRNF = errRecordNotFound
-	}
-	return errors.New("returning nil for domain ", domain).Base(noRNF)
+	return result
 }
 
 func (s *DNS) serialQuery(domain string, option dns.IPOption) ([]net.IP, uint32, error) {
@@ -417,7 +421,7 @@ func (s *DNS) serialQuery(domain string, option dns.IPOption) ([]net.IP, uint32,
 		}
 		errs = append(errs, err)
 	}
-	return nil, 0, mergeQueryErrors(domain, errs)
+	return nil, 0, mergeQueryErrors(errs)
 }
 
 func (s *DNS) parallelQuery(domain string, option dns.IPOption) ([]net.IP, uint32, error) {
@@ -471,7 +475,7 @@ func (s *DNS) parallelQuery(domain string, option dns.IPOption) ([]net.IP, uint3
 		}
 	}
 
-	return nil, 0, mergeQueryErrors(domain, errs)
+	return nil, 0, mergeQueryErrors(errs)
 }
 
 type queryResult struct {
