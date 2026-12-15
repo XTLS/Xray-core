@@ -6,8 +6,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"runtime"
 	"slices"
 	"unsafe"
+
+	"github.com/xtls/xray-core/common/mmap"
 )
 
 // Flags of a level1 slot, stored above the record offset.
@@ -43,6 +46,8 @@ type MphMatcherGroup struct {
 	mul    uint64 // multiplier of the suffix hash
 	single uint32 // the only value if !multi
 	multi  bool
+
+	mapping *mmap.Mapping // keeps the mapped arena alive
 
 	buf    []byte   // build only, length-prefixed patterns in Add order
 	recs   []uint32 // flags | offset into buf
@@ -123,9 +128,18 @@ func (g *MphMatcherGroup) Build() error {
 		if len(g.arena) > mphOffMask {
 			return errors.New("too many rules for MphMatcherGroup")
 		}
-		if err := g.place(recs, start); err != errMphCollision {
+		if err := g.place(recs, start); err == errMphCollision {
+			continue
+		} else if err != nil {
 			return err
 		}
+		// Map only the final arena. The heap copy remains usable on failure.
+		if len(g.arena) >= 4<<10 {
+			if m, err := mmap.From(g.arena); err == nil {
+				g.arena, g.mapping = m.View(), m
+			}
+		}
+		return nil
 	}
 	return errMphCollision
 }
@@ -456,12 +470,14 @@ func (g *MphMatcherGroup) Match(input string) []uint32 {
 	}
 	exact := g.lookup(h, input)
 	if exact&(mphFull|mphDomain) == 0 && len(parents) == 0 {
+		runtime.KeepAlive(g)
 		return nil
 	}
 	result := g.appendValues(make([]uint32, 0, len(parents)+1), exact, mphFull|mphDomain)
 	for k := len(parents) - 1; k >= 0; k-- {
 		result = g.appendValues(result, parents[k], mphParent|mphDomain)
 	}
+	runtime.KeepAlive(g)
 	return result
 }
 
@@ -470,41 +486,12 @@ func (g *MphMatcherGroup) MatchAny(input string) bool {
 	h, mul := uint64(0), g.mul
 	for i := len(input) - 1; i >= 0; i-- {
 		if input[i] == '.' && g.lookup(h, input[i+1:])&(mphDomain|mphParent) != 0 {
+			runtime.KeepAlive(g)
 			return true
 		}
 		h = h*mul + uint64(input[i])
 	}
-	return g.lookup(h, input)&(mphFull|mphDomain) != 0
-}
-
-// mphSuffix is the suffix hash of input[off:], a parent domain of the input.
-type mphSuffix struct {
-	h   uint64
-	off int
-}
-
-// mphSuffixes appends the suffix hashes of the parent domains of input to dst, TLD side first, and returns them
-// with the hash of input itself: what MatchAny computes, computed once for several groups.
-func mphSuffixes(dst []mphSuffix, mul uint64, input string) ([]mphSuffix, uint64) {
-	h := uint64(0)
-	for i := len(input) - 1; i >= 0; i-- {
-		if input[i] == '.' {
-			dst = append(dst, mphSuffix{h, i + 1})
-		}
-		h = h*mul + uint64(input[i])
-	}
-	return dst, h
-}
-
-// matchAnyHashed is MatchAny with parents and h from mphSuffixes(_, mul, input).
-func (g *MphMatcherGroup) matchAnyHashed(input string, parents []mphSuffix, h, mul uint64) bool {
-	if g.mul != mul {
-		return g.MatchAny(input) // built with a later multiplier after a collision
-	}
-	for _, p := range parents {
-		if g.lookup(p.h, input[p.off:])&(mphDomain|mphParent) != 0 {
-			return true
-		}
-	}
-	return g.lookup(h, input)&(mphFull|mphDomain) != 0
+	matched := g.lookup(h, input)&(mphFull|mphDomain) != 0
+	runtime.KeepAlive(g)
+	return matched
 }
