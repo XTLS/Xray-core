@@ -28,7 +28,7 @@ type ClassicNameServer struct {
 	cacheController *CacheController
 	address         *net.Destination
 	requests        map[uint16]*udpDnsRequest
-	udpServer       *internet.UDPDispatcher
+	udpServer       *routing.UDPDispatcher
 	requestsCleanup *task.Periodic
 	reqID           uint32
 	clientIP        net.IP
@@ -56,7 +56,7 @@ func NewClassicNameServer(address net.Destination, dispatcher routing.Dispatcher
 		Interval: time.Minute,
 		Execute:  s.RequestsCleanup,
 	}
-	s.udpServer = internet.NewUDPDispatcher(dispatcher, s.HandleResponse)
+	s.udpServer = routing.NewUDPDispatcher(dispatcher, s.HandleResponse)
 
 	errors.LogInfo(context.Background(), "DNS: created UDP client initialized for ", address.NetAddr())
 	return s
@@ -64,8 +64,7 @@ func NewClassicNameServer(address net.Destination, dispatcher routing.Dispatcher
 
 // Close implements common.Closable.
 func (s *ClassicNameServer) Close() error {
-	s.udpServer.RemoveRay()
-	return errors.Combine(s.requestsCleanup.Close(), s.cacheController.Close())
+	return errors.Combine(s.udpServer.Close(), s.requestsCleanup.Close(), s.cacheController.Close())
 }
 
 // NewUDPNameServer creates a UDP DNS client from a URL.

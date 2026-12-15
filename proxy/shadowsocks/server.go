@@ -18,7 +18,6 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core/runtime"
-	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -101,7 +100,7 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 }
 
 func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {
-	udpServer := internet.NewUDPDispatcher(dispatcher, func(ctx context.Context, packet *udp_proto.Packet) {
+	udpServer := routing.NewUDPDispatcher(dispatcher, func(ctx context.Context, packet *udp_proto.Packet) {
 		request := protocol.RequestHeaderFromContext(ctx)
 		payload := packet.Payload
 		if request == nil {
@@ -127,7 +126,7 @@ func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dis
 		conn.Write(data.Bytes())
 		data.Release()
 	})
-	defer udpServer.RemoveRay()
+	defer udpServer.Close()
 
 	inbound := session.InboundFromContext(ctx)
 	var dest *net.Destination

@@ -1,4 +1,4 @@
-package internet_test
+package routing_test
 
 import (
 	"context"
@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol/udp"
-	"github.com/xtls/xray-core/transport/internet"
 )
 
 type testUDPDispatcher struct {
@@ -59,17 +59,17 @@ func TestSameDestinationDispatching(t *testing.T) {
 	}
 	dest := net.UDPDestination(net.LocalHostIP, 53)
 
-	b := buf.New()
-	b.WriteString("abcd")
-
 	var msgCount uint32
-	dispatcher := internet.NewUDPDispatcher(td, func(ctx context.Context, packet *udp.Packet) {
+	dispatcher := routing.NewUDPDispatcher(td, func(ctx context.Context, packet *udp.Packet) {
+		packet.Payload.Release()
 		atomic.AddUint32(&msgCount, 1)
 	})
+	defer dispatcher.Close()
 
-	dispatcher.Dispatch(ctx, dest, b)
-	for i := 0; i < 5; i++ {
-		dispatcher.Dispatch(ctx, dest, b)
+	for i := 0; i < 6; i++ {
+		b := buf.New()
+		b.WriteString("abcd")
+		_ = dispatcher.Dispatch(ctx, dest, b)
 	}
 
 	time.Sleep(time.Second)
