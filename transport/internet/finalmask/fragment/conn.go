@@ -30,8 +30,6 @@ func NewConnServer(c *Config, raw net.Conn, server bool) (net.Conn, error) {
 	return NewConnClient(c, raw, server)
 }
 
-func (c *fragmentConn) TcpMaskConn() {}
-
 func (c *fragmentConn) RawConn() net.Conn {
 	return c.Conn
 }

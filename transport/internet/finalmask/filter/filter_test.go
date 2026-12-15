@@ -126,7 +126,7 @@ func TestUDPFilter(t *testing.T) {
 				{data: []byte("blocked again"), addr: &net.UDPAddr{IP: net.ParseIP("192.0.2.2"), Port: 1234}},
 			}}
 			fm := internet.NewFinalMask(nil, []finalmask.UDPMask{policy.config}, nil)
-			conn, err := fm.WrapUDPPacketConn(context.Background(), raw, &net.UDPAddr{})
+			conn, err := fm.WrapUDPPacketConn(context.Background(), raw)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -168,7 +168,7 @@ func TestEmptyFilter(t *testing.T) {
 		if l, err := empty.Listen(rawListener); err != nil || l != rawListener {
 			t.Fatal("an empty TCP filter should preserve the listener")
 		}
-		if conn, err := empty.WrapPacketConnServer(t.Context(), rawPacket, nil, nil); err != nil || conn != rawPacket {
+		if conn, err := empty.WrapPacketConnServer(t.Context(), rawPacket); err != nil || conn != rawPacket {
 			t.Fatal("an empty UDP filter should preserve the socket")
 		}
 	}
@@ -190,7 +190,7 @@ func TestUDPFilterReadError(t *testing.T) {
 				t.Run(test.name, func(t *testing.T) {
 					source := test.source
 					raw := &testPacketConn{reads: []datagram{{data: []byte("partial"), addr: source, err: io.ErrShortBuffer}}}
-					conn, err := policy.config.WrapPacketConnServer(t.Context(), raw, nil, nil)
+					conn, err := policy.config.WrapPacketConnServer(t.Context(), raw)
 					if err != nil {
 						t.Fatal(err)
 					}

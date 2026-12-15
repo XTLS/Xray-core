@@ -16,24 +16,17 @@ type Dialer struct {
 	DialUDP func(context.Context, net.Destination) (net.PacketConn, net.Addr, error)
 }
 
-type ListenConfig struct {
-	Listen       func(net.Addr) (net.Listener, error)
-	ListenPacket func(net.Addr) (net.PacketConn, error)
-}
-
 type TCPMask interface {
 	WrapConnClient(context.Context, net.Conn, *net.Destination, *Dialer) (net.Conn, error)
 	WrapConnServer(context.Context, net.Conn) (net.Conn, error)
-	// Listen(net.Listener) (net.Listener, error)
 }
 
 type UDPMask interface {
 	WrapPacketConnClient(context.Context, net.PacketConn, *net.Destination, *Dialer) (net.PacketConn, error)
-	WrapPacketConnServer(context.Context, net.PacketConn, net.Addr, *ListenConfig) (net.PacketConn, error)
+	WrapPacketConnServer(context.Context, net.PacketConn) (net.PacketConn, error)
 }
 
 type TcpMaskConn interface {
-	TcpMaskConn()
 	RawConn() net.Conn
 	Splice() bool
 }

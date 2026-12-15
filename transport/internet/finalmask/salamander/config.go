@@ -13,7 +13,7 @@ func (c *Config) WrapPacketConnClient(_ context.Context, conn net.PacketConn, de
 	return NewSalamanderConnClient(c, conn)
 }
 
-func (c *Config) WrapPacketConnServer(_ context.Context, conn net.PacketConn, addr net.Addr, lc *finalmask.ListenConfig) (net.PacketConn, error) {
+func (c *Config) WrapPacketConnServer(_ context.Context, conn net.PacketConn) (net.PacketConn, error) {
 	return NewSalamanderConnServer(c, conn)
 }
 
@@ -21,6 +21,6 @@ func (c *GeckoConfig) WrapPacketConnClient(_ context.Context, conn net.PacketCon
 	return NewGeckoConnClient(c, conn)
 }
 
-func (c *GeckoConfig) WrapPacketConnServer(_ context.Context, conn net.PacketConn, addr net.Addr, lc *finalmask.ListenConfig) (net.PacketConn, error) {
+func (c *GeckoConfig) WrapPacketConnServer(_ context.Context, conn net.PacketConn) (net.PacketConn, error) {
 	return NewGeckoConnServer(c, conn)
 }

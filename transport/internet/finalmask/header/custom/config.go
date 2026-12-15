@@ -19,7 +19,7 @@ func (c *UDPConfig) WrapPacketConnClient(_ context.Context, conn net.PacketConn,
 	return NewConnClientUDP(c, conn)
 }
 
-func (c *UDPConfig) WrapPacketConnServer(_ context.Context, conn net.PacketConn, addr net.Addr, lc *finalmask.ListenConfig) (net.PacketConn, error) {
+func (c *UDPConfig) WrapPacketConnServer(_ context.Context, conn net.PacketConn) (net.PacketConn, error) {
 	return NewConnServerUDP(c, conn)
 }
 
@@ -27,6 +27,6 @@ func (c *UDPStandaloneConfig) WrapPacketConnClient(_ context.Context, conn net.P
 	return NewConnClientUDPStandalone(c, conn)
 }
 
-func (c *UDPStandaloneConfig) WrapPacketConnServer(_ context.Context, conn net.PacketConn, addr net.Addr, lc *finalmask.ListenConfig) (net.PacketConn, error) {
+func (c *UDPStandaloneConfig) WrapPacketConnServer(_ context.Context, conn net.PacketConn) (net.PacketConn, error) {
 	return NewConnServerUDPStandalone(c, conn)
 }

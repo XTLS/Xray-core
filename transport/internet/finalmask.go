@@ -14,23 +14,27 @@ import (
 	"github.com/xtls/xray-core/transport/internet/finalmask"
 )
 
+func newZeroUDPAddr() *net.UDPAddr {
+	return &net.UDPAddr{IP: []byte{0, 0, 0, 0}}
+}
+
 // PacketConnFromConn unwraps a UDP net.Conn returned by DialUDP or DialSystem into a PacketConn and remote address.
 func PacketConnFromConn(conn net.Conn) (net.PacketConn, net.Addr) {
 	switch c := conn.(type) {
 	case *net.PacketConnWrapper:
 		return c.PacketConn, c.RemoteAddr()
 	case *cnc.Connection:
-		return &FakePacketConn{Conn: c}, &net.UDPAddr{IP: []byte{0, 0, 0, 0}, Port: 0}
+		return &FakePacketConn{Conn: c}, newZeroUDPAddr()
 	case *net.UDPConn:
 		if addr, ok := c.RemoteAddr().(*net.UDPAddr); ok && addr != nil {
 			return &FakePacketConn{Conn: c}, addr
 		}
-		return c, &net.UDPAddr{IP: []byte{0, 0, 0, 0}}
+		return c, newZeroUDPAddr()
 	default:
 		if addr, ok := conn.RemoteAddr().(*net.UDPAddr); ok && addr != nil {
 			return &FakePacketConn{Conn: conn}, addr
 		}
-		return &FakePacketConn{Conn: conn}, &net.UDPAddr{IP: []byte{0, 0, 0, 0}}
+		return &FakePacketConn{Conn: conn}, newZeroUDPAddr()
 	}
 }
 
@@ -59,10 +63,6 @@ func (fm FinalMask) HasMasks() bool {
 	return len(fm.tcpMasks) > 0 || len(fm.udpMasks) > 0
 }
 
-func (fm FinalMask) dialBaseTCP(ctx context.Context, dest net.Destination) (net.Conn, error) {
-	return DialSystem(ctx, dest, fm.SocketSettings)
-}
-
 func (fm FinalMask) dialBaseUDPPacket(ctx context.Context, dest net.Destination) (net.PacketConn, net.Addr, error) {
 	conn, err := DialSystem(ctx, dest, fm.SocketSettings)
 	if err != nil {
@@ -72,40 +72,31 @@ func (fm FinalMask) dialBaseUDPPacket(ctx context.Context, dest net.Destination)
 	return pktConn, addr, nil
 }
 
-func (fm FinalMask) DialTCP(ctx context.Context, dest net.Destination) (net.Conn, error) {
-	if len(fm.tcpMasks) == 0 {
-		return fm.dialBaseTCP(ctx, dest)
-	}
-	for i := range fm.tcpMasks {
-		if i > 0 {
-			if _, ok := fm.tcpMasks[i].(interface{ HandleDial() }); ok {
-				return nil, fmt.Errorf("incorrect index: %d %T", i, fm.tcpMasks[i])
-			}
-		}
-	}
-	var conn net.Conn
-	var err error
-	if _, ok := fm.tcpMasks[0].(interface{ HandleDial() }); !ok {
-		conn, err = fm.dialBaseTCP(ctx, dest)
-		if err != nil {
-			return nil, err
-		}
-	}
-	dialer := &finalmask.Dialer{
-		DialTCP: fm.dialBaseTCP,
+func (fm FinalMask) maskDialer() *finalmask.Dialer {
+	return &finalmask.Dialer{
+		DialTCP: func(ctx context.Context, dest net.Destination) (net.Conn, error) {
+			return DialSystem(ctx, dest, fm.SocketSettings)
+		},
 		DialUDP: fm.dialBaseUDPPacket,
 	}
+}
+
+func (fm FinalMask) DialTCP(ctx context.Context, dest net.Destination) (net.Conn, error) {
+	conn, err := DialSystem(ctx, dest, fm.SocketSettings)
+	if err != nil || len(fm.tcpMasks) == 0 {
+		return conn, err
+	}
+	dialer := fm.maskDialer()
 	if inbound := session.InboundFromContext(ctx); inbound != nil && inbound.Source.IsValid() {
 		dialer.Source = inbound.Source.RawNetAddr()
 	}
-	for i := range fm.tcpMasks {
-		var newConn net.Conn
-		newConn, err = fm.tcpMasks[i].WrapConnClient(ctx, conn, &dest, dialer)
+	for _, mask := range fm.tcpMasks {
+		wrapped, err := mask.WrapConnClient(ctx, conn, &dest, dialer)
 		if err != nil {
-			common.CloseIfExists(conn)
+			_ = conn.Close()
 			return nil, err
 		}
-		conn = newConn
+		conn = wrapped
 	}
 	return conn, nil
 }
@@ -124,31 +115,24 @@ func (fm FinalMask) WrapTCPListener(ctx context.Context, listener net.Listener) 
 		return listener, nil
 	}
 	off := 0
-	for i := range fm.tcpMasks {
-		if _, ok := fm.tcpMasks[i].(interface {
+	for i, mask := range fm.tcpMasks {
+		wrapper, ok := mask.(interface {
 			Listen(net.Listener) (net.Listener, error)
-		}); ok {
-			if i-off == 0 {
-				l, err := fm.tcpMasks[i].(interface {
-					Listen(net.Listener) (net.Listener, error)
-				}).Listen(listener)
-				if err != nil {
-					listener.Close()
-					return nil, err
-				}
-				listener = l
-			} else {
-				l, err := fm.tcpMasks[i].(interface {
-					Listen(net.Listener) (net.Listener, error)
-				}).Listen(&finalMaskTCPListener{Listener: listener, ctx: ctx, tcpMasks: fm.tcpMasks[off:i]})
-				if err != nil {
-					listener.Close()
-					return nil, err
-				}
-				listener = l
-			}
-			off = i + 1
+		})
+		if !ok {
+			continue
 		}
+		base := listener
+		if i > off {
+			base = &finalMaskTCPListener{Listener: listener, ctx: ctx, tcpMasks: fm.tcpMasks[off:i]}
+		}
+		wrapped, err := wrapper.Listen(base)
+		if err != nil {
+			_ = listener.Close()
+			return nil, err
+		}
+		listener = wrapped
+		off = i + 1
 	}
 	if off < len(fm.tcpMasks) {
 		return &finalMaskTCPListener{Listener: listener, ctx: ctx, tcpMasks: fm.tcpMasks[off:]}, nil
@@ -160,13 +144,12 @@ func (fm FinalMask) DialUDP(ctx context.Context, dest net.Destination) (net.Conn
 	if len(fm.udpMasks) == 0 {
 		return DialSystem(ctx, dest, fm.SocketSettings)
 	}
-	for i := range fm.udpMasks {
-		if i > 0 {
-			if _, ok := fm.udpMasks[i].(interface{ HandleDial() }); ok {
-				return nil, fmt.Errorf("incorrect index: %d %T", i, fm.udpMasks[i])
-			}
+	for i := 1; i < len(fm.udpMasks); i++ {
+		if _, ok := fm.udpMasks[i].(interface{ HandleDial() }); ok {
+			return nil, fmt.Errorf("incorrect index: %d %T", i, fm.udpMasks[i])
 		}
 	}
+
 	var conn net.PacketConn
 	var addr net.Addr
 	var err error
@@ -176,43 +159,18 @@ func (fm FinalMask) DialUDP(ctx context.Context, dest net.Destination) (net.Conn
 			return nil, err
 		}
 	}
-	dialer := &finalmask.Dialer{
-		DialTCP: fm.dialBaseTCP,
-		DialUDP: fm.dialBaseUDPPacket,
-	}
-	var sizes []int
-	var conns []net.PacketConn
-	for i := range fm.udpMasks {
-		var newConn net.PacketConn
-		if _, ok := fm.udpMasks[i].(interface{ HeaderConn() }); ok {
-			newConn, err = fm.udpMasks[i].WrapPacketConnClient(ctx, nil, nil, nil)
-			if err != nil {
-				_ = conn.Close()
-				return nil, err
-			}
-			sizes = append(sizes, newConn.(interface{ Size() int }).Size())
-			conns = append(conns, newConn)
-		} else {
-			if len(conns) > 0 {
-				conn = &headerManagerConn{PacketConn: conn, ctx: ctx, sizes: sizes, conns: conns}
-				sizes = nil
-				conns = nil
-			}
-			newConn, err = fm.udpMasks[i].WrapPacketConnClient(ctx, conn, &dest, dialer)
-			if err != nil {
-				common.CloseIfExists(conn)
-				return nil, err
-			}
-			conn = newConn
+	dialer := fm.maskDialer()
+	conn, err = wrapUDPMasks(ctx, conn, fm.udpMasks, func(mask finalmask.UDPMask, c net.PacketConn) (net.PacketConn, error) {
+		if c == nil && isUDPHeaderMask(mask) {
+			return mask.WrapPacketConnClient(ctx, nil, nil, nil)
 		}
-	}
-	if len(conns) > 0 {
-		conn = &headerManagerConn{PacketConn: conn, ctx: ctx, sizes: sizes, conns: conns}
-		sizes = nil
-		conns = nil
+		return mask.WrapPacketConnClient(ctx, c, &dest, dialer)
+	})
+	if err != nil {
+		return nil, err
 	}
 	if addr == nil {
-		addr = &net.UDPAddr{IP: []byte{0, 0, 0, 0}}
+		addr = newZeroUDPAddr()
 	}
 	return &net.PacketConnWrapper{PacketConn: conn, Dest: addr}, nil
 }
@@ -221,13 +179,12 @@ func (fm FinalMask) ListenUDP(ctx context.Context, addr net.Addr) (net.PacketCon
 	if len(fm.udpMasks) == 0 {
 		return ListenSystemUDP(ctx, addr, fm.SocketSettings)
 	}
-	for i := range fm.udpMasks {
-		if i > 0 {
-			if _, ok := fm.udpMasks[i].(interface{ HandleListen() }); ok {
-				return nil, fmt.Errorf("incorrect index: %d %T", i, fm.udpMasks[i])
-			}
+	for i := 1; i < len(fm.udpMasks); i++ {
+		if _, ok := fm.udpMasks[i].(interface{ HandleListen() }); ok {
+			return nil, fmt.Errorf("incorrect index: %d %T", i, fm.udpMasks[i])
 		}
 	}
+
 	var conn net.PacketConn
 	var err error
 	if _, ok := fm.udpMasks[0].(interface{ HandleListen() }); !ok {
@@ -236,59 +193,83 @@ func (fm FinalMask) ListenUDP(ctx context.Context, addr net.Addr) (net.PacketCon
 			return nil, err
 		}
 	}
-	return fm.WrapUDPPacketConn(ctx, conn, addr)
+	return fm.WrapUDPPacketConn(ctx, conn)
 }
 
 // WrapUDPPacketConn applies the configured UDP masks to an already-opened net.PacketConn.
-func (fm FinalMask) WrapUDPPacketConn(ctx context.Context, conn net.PacketConn, addr net.Addr) (net.PacketConn, error) {
+func (fm FinalMask) WrapUDPPacketConn(ctx context.Context, conn net.PacketConn) (net.PacketConn, error) {
 	if len(fm.udpMasks) == 0 {
 		return conn, nil
 	}
-	lc := &finalmask.ListenConfig{
-		Listen:       func(addr net.Addr) (net.Listener, error) { return ListenSystemTCP(ctx, addr, fm.SocketSettings) },
-		ListenPacket: func(addr net.Addr) (net.PacketConn, error) { return ListenSystemUDP(ctx, addr, fm.SocketSettings) },
-	}
+	return wrapUDPMasks(ctx, conn, fm.udpMasks, func(mask finalmask.UDPMask, c net.PacketConn) (net.PacketConn, error) {
+		return mask.WrapPacketConnServer(ctx, c)
+	})
+}
+
+func isUDPHeaderMask(mask finalmask.UDPMask) bool {
+	_, ok := mask.(interface{ HeaderConn() })
+	return ok
+}
+
+func wrapUDPMasks(
+	ctx context.Context,
+	conn net.PacketConn,
+	masks []finalmask.UDPMask,
+	wrap func(finalmask.UDPMask, net.PacketConn) (net.PacketConn, error),
+) (net.PacketConn, error) {
 	var sizes []int
 	var conns []net.PacketConn
-	for i := range fm.udpMasks {
-		var newConn net.PacketConn
-		var err error
-		if _, ok := fm.udpMasks[i].(interface{ HeaderConn() }); ok {
-			newConn, err = fm.udpMasks[i].WrapPacketConnServer(ctx, nil, nil, nil)
-			if err != nil {
-				common.CloseIfExists(conn)
-				return nil, err
-			}
-			sizes = append(sizes, newConn.(interface{ Size() int }).Size())
-			conns = append(conns, newConn)
-		} else {
-			if len(conns) > 0 {
-				conn = &headerManagerConn{PacketConn: conn, ctx: ctx, sizes: sizes, conns: conns}
-				sizes = nil
-				conns = nil
-			}
-			newConn, err = fm.udpMasks[i].WrapPacketConnServer(ctx, conn, addr, lc)
-			if err != nil {
-				common.CloseIfExists(conn)
-				return nil, err
-			}
-			conn = newConn
+	flushHeaders := func() {
+		if len(conns) > 0 {
+			conn = newHeaderManagerConn(ctx, conn, sizes, conns)
+			sizes = nil
+			conns = nil
 		}
 	}
-	if len(conns) > 0 {
-		conn = &headerManagerConn{PacketConn: conn, ctx: ctx, sizes: sizes, conns: conns}
-		sizes = nil
-		conns = nil
+
+	for _, mask := range masks {
+		if isUDPHeaderMask(mask) {
+			hc, err := wrap(mask, nil)
+			if err != nil {
+				common.CloseIfExists(conn)
+				return nil, err
+			}
+			sizes = append(sizes, hc.(interface{ Size() int }).Size())
+			conns = append(conns, hc)
+			continue
+		}
+		flushHeaders()
+		next, err := wrap(mask, conn)
+		if err != nil {
+			common.CloseIfExists(conn)
+			return nil, err
+		}
+		conn = next
 	}
+	flushHeaders()
 	return conn, nil
 }
 
 type headerManagerConn struct {
 	net.PacketConn
-	ctx context.Context
+	ctx        context.Context
+	headerSize int
+	sizes      []int
+	conns      []net.PacketConn
+}
 
-	sizes []int
-	conns []net.PacketConn
+func newHeaderManagerConn(ctx context.Context, conn net.PacketConn, sizes []int, conns []net.PacketConn) *headerManagerConn {
+	sum := 0
+	for _, s := range sizes {
+		sum += s
+	}
+	return &headerManagerConn{
+		PacketConn: conn,
+		ctx:        ctx,
+		headerSize: sum,
+		sizes:      sizes,
+		conns:      conns,
+	}
 }
 
 func (c *headerManagerConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
@@ -305,53 +286,40 @@ func (c *headerManagerConn) ReadFrom(p []byte) (n int, addr net.Addr, err error)
 		if err != nil {
 			return n, addr, err
 		}
-		buf := b[:n]
-
-		sum := 0
-		for _, size := range c.sizes {
-			sum += size
-		}
-
-		if n < sum {
+		if n < c.headerSize {
 			errors.LogError(c.ctx, "[mask] drop packet from ", addr, " with size ", n)
 			continue
 		}
 
-		for i := range c.conns {
-			n, _, err = c.conns[i].ReadFrom(buf)
+		payload := b[:n]
+		for i, hc := range c.conns {
+			n, _, err = hc.ReadFrom(payload)
 			if err != nil {
 				errors.LogErrorInner(c.ctx, err, "[mask] drop packet from ", addr, " with size ", n)
 				break
 			}
-			buf = buf[c.sizes[i] : n+c.sizes[i]]
+			payload = payload[c.sizes[i] : n+c.sizes[i]]
 		}
-
 		if err != nil {
 			continue
 		}
-
-		return copy(p, buf), addr, nil
+		return copy(p, payload), addr, nil
 	}
 }
 
 func (c *headerManagerConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
-	buf := buf.New()
-	buf.Resize(0, finalmask.UDPSize)
-	b := buf.Bytes()
-	defer buf.Release()
-
-	sum := 0
-	for _, size := range c.sizes {
-		sum += size
-	}
-
+	sum := c.headerSize
 	if sum+len(p) > finalmask.UDPSize {
 		errors.LogError(c.ctx, "[mask] drop packet to ", addr, " with size ", len(p))
 		return 0, nil
 	}
 
-	n = copy(b[sum:], p)
+	buf := buf.New()
+	buf.Resize(0, finalmask.UDPSize)
+	b := buf.Bytes()
+	defer buf.Release()
 
+	n = copy(b[sum:], p)
 	for i := len(c.conns) - 1; i >= 0; i-- {
 		n, err = c.conns[i].WriteTo(b[sum-c.sizes[i]:n+sum], nil)
 		if err != nil {
@@ -365,12 +333,9 @@ func (c *headerManagerConn) WriteTo(p []byte, addr net.Addr) (n int, err error) 
 		errors.LogError(c.ctx, "[mask] drop packet to ", addr, " with size ", len(p))
 		return 0, nil
 	}
-
-	_, err = c.PacketConn.WriteTo(b[:n], addr)
-	if err != nil {
+	if _, err = c.PacketConn.WriteTo(b[:n], addr); err != nil {
 		return 0, err
 	}
-
 	return len(p), nil
 }
 
@@ -385,10 +350,8 @@ func (l *finalMaskTCPListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return conn, err
 	}
-
-	for i := range l.tcpMasks {
-		var newConn net.Conn
-		newConn, err = l.tcpMasks[i].WrapConnServer(l.ctx, conn)
+	for _, mask := range l.tcpMasks {
+		newConn, err := mask.WrapConnServer(l.ctx, conn)
 		if err != nil {
 			_ = conn.Close()
 			return nil, err

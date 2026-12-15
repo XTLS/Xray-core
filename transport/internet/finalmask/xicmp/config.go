@@ -19,6 +19,6 @@ func (c *Config) WrapPacketConnClient(_ context.Context, conn net.PacketConn, de
 	return NewConnClient(c, dest)
 }
 
-func (c *Config) WrapPacketConnServer(_ context.Context, conn net.PacketConn, addr net.Addr, lc *finalmask.ListenConfig) (net.PacketConn, error) {
+func (c *Config) WrapPacketConnServer(_ context.Context, conn net.PacketConn) (net.PacketConn, error) {
 	return NewConnServer(c)
 }

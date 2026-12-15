@@ -237,7 +237,7 @@ func newUDPClientServerPair(t *testing.T, cfg *custom.UDPStandaloneConfig) (net.
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := cfg.WrapPacketConnServer(t.Context(), serverRaw, nil, nil)
+	server, err := cfg.WrapPacketConnServer(t.Context(), serverRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -893,7 +893,7 @@ func TestSudokuBDD(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		server, err := cfg.WrapPacketConnServer(t.Context(), serverRaw, nil, nil)
+		server, err := cfg.WrapPacketConnServer(t.Context(), serverRaw)
 		if err != nil {
 			t.Fatal(err)
 		}

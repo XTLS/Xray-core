@@ -125,8 +125,6 @@ func (c *wrappedConn) Write(p []byte) (int, error) {
 	return c.writer.Write(p)
 }
 
-func (c *wrappedConn) TcpMaskConn() {}
-
 func (c *wrappedConn) RawConn() net.Conn {
 	return c.Conn
 }

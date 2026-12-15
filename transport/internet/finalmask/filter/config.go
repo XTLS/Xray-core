@@ -53,7 +53,7 @@ func (c *Config) WrapPacketConnClient(_ context.Context, conn net.PacketConn, de
 	return conn, nil
 }
 
-func (c *Config) WrapPacketConnServer(_ context.Context, conn net.PacketConn, addr net.Addr, lc *finalmask.ListenConfig) (net.PacketConn, error) {
+func (c *Config) WrapPacketConnServer(_ context.Context, conn net.PacketConn) (net.PacketConn, error) {
 	f, err := c.buildFilter()
 	if err != nil {
 		return nil, err

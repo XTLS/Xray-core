@@ -1,13 +1,18 @@
 package internet
 
 import (
+	"bytes"
 	"encoding/binary"
+	"encoding/gob"
+	"io"
 	"net"
 	"os"
 	"syscall"
 	"unsafe"
 
 	"github.com/xtls/xray-core/common/errors"
+	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/transport/internet/stat"
 	"golang.org/x/sys/unix"
 )
 
@@ -236,4 +241,51 @@ func setReusePort(fd uintptr) error {
 		}
 	}
 	return nil
+}
+
+// GetOriginalDestination from tcp conn
+func GetOriginalDestination(conn stat.Connection) (xnet.Destination, error) {
+	la := conn.LocalAddr()
+	ra := conn.RemoteAddr()
+	ip, port, err := OriginalDst(la, ra)
+	if err != nil {
+		return xnet.Destination{}, errors.New("failed to get destination").Base(err)
+	}
+	dest := xnet.TCPDestination(xnet.IPAddress(ip), xnet.Port(port))
+	if !dest.IsValid() {
+		return xnet.Destination{}, errors.New("failed to parse destination.")
+	}
+	return dest, nil
+}
+
+// RetrieveOriginalDest from stored laddr, caddr
+func RetrieveOriginalDest(oob []byte) xnet.Destination {
+	dec := gob.NewDecoder(bytes.NewBuffer(oob))
+	var la, ra xnet.UDPAddr
+	dec.Decode(&la)
+	dec.Decode(&ra)
+	ip, port, err := OriginalDst(&la, &ra)
+	if err != nil {
+		return xnet.Destination{}
+	}
+	return xnet.UDPDestination(xnet.IPAddress(ip), xnet.Port(port))
+}
+
+// ReadUDPMsg stores laddr, caddr for later use
+func ReadUDPMsg(conn *xnet.UDPConn, payload []byte, oob []byte) (int, int, int, *xnet.UDPAddr, error) {
+	nBytes, addr, err := conn.ReadFromUDP(payload)
+	var buf bytes.Buffer
+	enc := gob.NewEncoder(&buf)
+	udpAddr, ok := conn.LocalAddr().(*xnet.UDPAddr)
+	if !ok {
+		return 0, 0, 0, nil, errors.New("invalid local address")
+	}
+	if addr == nil {
+		return 0, 0, 0, nil, errors.New("invalid remote address")
+	}
+	enc.Encode(udpAddr)
+	enc.Encode(addr)
+	var reader io.Reader = &buf
+	noob, _ := reader.Read(oob)
+	return nBytes, noob, 0, addr, err
 }

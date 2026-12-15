@@ -63,7 +63,7 @@ func TestStateUDPResponseReusesPriorCapturedValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := cfg.WrapPacketConnServer(t.Context(), serverRaw, nil, nil)
+	server, err := cfg.WrapPacketConnServer(t.Context(), serverRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
