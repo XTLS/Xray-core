@@ -724,8 +724,8 @@ func UnwrapRawConn(conn net.Conn) (net.Conn, stats.Counter, stats.Counter) {
 	return conn, readCounter, writerCounter
 }
 
-// spliceChunkSize bounds one splice ReadFrom call so traffic stats are updated while a long connection is still open.
-const spliceChunkSize = 1 << 20
+// see https://github.com/golang/go/blob/8af21751f066eced273ca3ce49506b366847c623/src/internal/poll/splice_linux.go#L25
+const maxSpliceSize = 1 << 20
 
 // CopyRawConnIfExist use the most efficient copy method.
 // - If caller don't want to turn on splice, do not pass in both reader conn and writer conn
@@ -775,7 +775,7 @@ func CopyRawConnIfExist(ctx context.Context, readerConn net.Conn, writerConn net
 			// splice in chunks so stats move during the transfer, not only when it ends.
 			// net.TCPConn.ReadFrom still splices through an *io.LimitedReader.
 			for {
-				w, err := tc.ReadFrom(&io.LimitedReader{R: readerConn, N: spliceChunkSize})
+				w, err := tc.ReadFrom(&io.LimitedReader{R: readerConn, N: maxSpliceSize})
 				if readCounter != nil {
 					readCounter.Add(w) // outbound stats
 				}
@@ -788,7 +788,7 @@ func CopyRawConnIfExist(ctx context.Context, readerConn net.Conn, writerConn net
 				if err != nil && errors.Cause(err) != io.EOF {
 					return err
 				}
-				if err != nil || w < spliceChunkSize {
+				if err != nil || w < maxSpliceSize {
 					return nil
 				}
 			}
