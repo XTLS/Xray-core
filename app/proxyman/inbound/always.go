@@ -128,22 +128,59 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 		address = net.AnyIP
 	}
 
-	addWorker := func(network net.Network, port net.Port) {
+	fail := func(err error) (*AlwaysOnInboundHandler, error) {
+		h.cancel()
+		_ = common.Close(p)
+		return nil, err
+	}
+
+	var listenFunc internet.ListenFunc
+	if pl == nil && net.HasNetwork(nl, net.Network_UNIX) {
+		if !address.Family().IsDomain() || address.Domain() == "localhost" {
+			return fail(errors.New("unix socket requires a socket path listen address"))
+		}
+		listenFunc = internet.Transports[mss.ProtocolName].Listen
+		if listenFunc == nil {
+			return fail(errors.New(mss.ProtocolName, " listener not registered."))
+		}
 		h.workers = append(h.workers, &inboundWorker{
-			gateway: net.Destination{Network: network, Address: address, Port: port},
-			handler: h,
+			gateway:    net.Destination{Network: net.Network_UNIX, Address: address, Port: 0},
+			handler:    h,
+			listenFunc: listenFunc,
 		})
 	}
-	if pl == nil && net.HasNetwork(nl, net.Network_UNIX) {
-		addWorker(net.Network_UNIX, 0)
-	}
 	if pl != nil {
+		if address.Family().IsDomain() {
+			if address.Domain() != "localhost" {
+				return fail(errors.New("domain address is not allowed for listening: ", address.Domain()))
+			}
+			address = net.LocalHostIP
+		}
+		hasTCP := net.HasNetwork(nl, net.Network_TCP)
+		hasUDP := net.HasNetwork(nl, net.Network_UDP)
+		if hasTCP {
+			listenFunc = internet.Transports[mss.ProtocolName].Listen
+			if listenFunc == nil {
+				return fail(errors.New(mss.ProtocolName, " listener not registered."))
+			}
+		}
 		for _, pr := range pl.Range {
 			for port := pr.From; port <= pr.To; port++ {
-				for _, network := range []net.Network{net.Network_TCP, net.Network_UDP} {
-					if net.HasNetwork(nl, network) {
-						addWorker(network, net.Port(port))
+				if hasTCP {
+					if port == 0 {
+						return fail(errors.New("port 0 is not allowed for listening on TCP"))
 					}
+					h.workers = append(h.workers, &inboundWorker{
+						gateway:    net.Destination{Network: net.Network_TCP, Address: address, Port: net.Port(port)},
+						handler:    h,
+						listenFunc: listenFunc,
+					})
+				}
+				if hasUDP {
+					h.workers = append(h.workers, &inboundWorker{
+						gateway: net.Destination{Network: net.Network_UDP, Address: address, Port: net.Port(port)},
+						handler: h,
+					})
 				}
 			}
 		}

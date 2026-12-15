@@ -15,6 +15,7 @@ import (
 type inboundWorker struct {
 	gateway       net.Destination
 	handler       *AlwaysOnInboundHandler
+	listenFunc    internet.ListenFunc
 	cancel        context.CancelFunc
 	closeListener func() error
 }
@@ -35,9 +36,23 @@ func (w *inboundWorker) Start() error {
 		listener, err = internet.ListenUDP(ctx, w.gateway.Address, w.gateway.Port, w.handler.StreamSettings, w.handle,
 			internet.UDPSessionCounters(w.handler.UplinkCounter, w.handler.DownlinkCounter))
 	} else {
-		listener, err = internet.ListenTCP(ctx, w.gateway.Address, w.gateway.Port, w.handler.StreamSettings, func(ctx context.Context, conn stat.Connection) {
+		handler := func(ctx context.Context, conn stat.Connection) {
 			go w.handle(ctx, conn)
-		})
+		}
+		if sockopt := w.handler.StreamSettings.SocketSettings; w.gateway.Network != net.Network_UNIX && sockopt != nil && sockopt.ReceiveOriginalDestAddress {
+			next := handler
+			handler = func(ctx context.Context, conn stat.Connection) {
+				next(internet.CaptureOriginalDestination(ctx, conn, sockopt), conn)
+			}
+		}
+		listener, err = w.listenFunc(ctx, w.gateway.Address, w.gateway.Port, w.handler.StreamSettings, handler)
+		if err != nil {
+			if w.gateway.Network == net.Network_UNIX {
+				err = errors.New("failed to listen on unix address: ", w.gateway.Address).Base(err)
+			} else {
+				err = errors.New("failed to listen on address: ", w.gateway.Address, ":", w.gateway.Port).Base(err)
+			}
+		}
 	}
 	if err != nil {
 		cancel()

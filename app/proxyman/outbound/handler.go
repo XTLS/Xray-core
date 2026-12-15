@@ -63,6 +63,7 @@ type Handler struct {
 	tag             string
 	senderSettings  *proxyman.SenderConfig
 	StreamSettings  *internet.MemoryStreamConfig
+	dialFunc        internet.DialFunc
 	proxyConfig     proto.Message
 	Proxy           proxy.Outbound
 	UplinkCounter   stats.Counter
@@ -81,6 +82,7 @@ func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, pm 
 		DownlinkCounter: downlinkCounter,
 	}
 
+	var streamSettings *internet.StreamConfig
 	if config.SenderSettings != nil {
 		senderSettings, err := config.SenderSettings.GetInstance()
 		if err != nil {
@@ -89,15 +91,21 @@ func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, pm 
 		switch s := senderSettings.(type) {
 		case *proxyman.SenderConfig:
 			h.senderSettings = s
-			mss, err := internet.ToMemoryStreamConfig(s.StreamSettings)
-			if err != nil {
-				return nil, errors.New("failed to parse stream settings").Base(err)
-			}
-			h.StreamSettings = mss
+			streamSettings = s.StreamSettings
 		default:
 			return nil, errors.New("settings is not SenderConfig")
 		}
 	}
+	mss, err := internet.ToMemoryStreamConfig(streamSettings)
+	if err != nil {
+		return nil, errors.New("failed to parse stream settings").Base(err)
+	}
+	dialFunc := internet.Transports[mss.ProtocolName].Dial
+	if dialFunc == nil {
+		return nil, errors.New(mss.ProtocolName, " dialer not registered")
+	}
+	h.StreamSettings = mss
+	h.dialFunc = dialFunc
 
 	handlerCtx, cancel := context.WithCancel(context.WithValue(ctx, handlerKey{}, h))
 	h.Ctx = handlerCtx
@@ -224,14 +232,15 @@ func (h *Handler) prepareGateway(ctx context.Context) {
 // DialTCP implements internet.Dialer.
 func (h *Handler) DialTCP(ctx context.Context, dest net.Destination) (stat.Connection, error) {
 	h.prepareGateway(ctx)
-	conn, err := internet.DialTCP(ctx, dest, h.StreamSettings)
+	conn, err := h.dialFunc(ctx, dest, h.StreamSettings)
 	return h.getStatCouterConnection(conn), err
 }
 
 // DialUDP implements internet.Dialer.
 func (h *Handler) DialUDP(ctx context.Context, dest net.Destination) (stat.Connection, error) {
 	h.prepareGateway(ctx)
-	conn, err := internet.DialUDP(ctx, dest, h.StreamSettings)
+	dest.Network = net.Network_UDP
+	conn, err := h.StreamSettings.FinalMask.DialUDP(ctx, dest)
 	return h.getStatCouterConnection(conn), err
 }
 
