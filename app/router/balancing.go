@@ -17,6 +17,37 @@ type BalancingPrincipleTarget interface {
 	GetPrincipleTarget([]string) []string
 }
 
+// Round-robin and random only exclude outbounds known to be down.
+func filterAvailableOutbounds(ctx context.Context, observer observatory.Observatory, tags []string) []string {
+	if observer == nil {
+		return tags
+	}
+	report, err := observer.GetObservation(ctx)
+	if err != nil {
+		return tags
+	}
+	result, ok := report.(*observatory.ObservationResult)
+	if !ok {
+		return tags
+	}
+
+	statuses := result.GetStatus()
+	byTag := make(map[string]*observatory.OutboundStatus, len(statuses))
+	for _, status := range statuses {
+		byTag[status.OutboundTag] = status
+	}
+
+	available := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		status := byTag[tag]
+		// Treat an expired burst window like a tag that hasn't been probed yet.
+		if status == nil || status.Alive || (status.HealthPing != nil && status.HealthPing.All == 0) {
+			available = append(available, tag)
+		}
+	}
+	return available
+}
+
 type RoundRobinStrategy struct {
 	ctx         context.Context
 	observatory observatory.Observatory
@@ -29,31 +60,7 @@ func (s *RoundRobinStrategy) GetPrincipleTarget(strings []string) []string {
 }
 
 func (s *RoundRobinStrategy) PickOutbound(tags []string) string {
-	if s.observatory != nil {
-		observeReport, err := s.observatory.GetObservation(s.ctx)
-		if err == nil {
-			aliveTags := make([]string, 0)
-			if result, ok := observeReport.(*observatory.ObservationResult); ok {
-				status := result.Status
-				statusMap := make(map[string]*observatory.OutboundStatus)
-				for _, outboundStatus := range status {
-					statusMap[outboundStatus.OutboundTag] = outboundStatus
-				}
-				for _, candidate := range tags {
-					if outboundStatus, found := statusMap[candidate]; found {
-						if outboundStatus.Alive {
-							aliveTags = append(aliveTags, candidate)
-						}
-					} else {
-						// unfound candidate is considered alive
-						aliveTags = append(aliveTags, candidate)
-					}
-				}
-				tags = aliveTags
-			}
-		}
-	}
-
+	tags = filterAvailableOutbounds(s.ctx, s.observatory, tags)
 	n := len(tags)
 	if n == 0 {
 		// goes to fallbackTag
