@@ -293,6 +293,7 @@ func TestServerReleasesAddresses(t *testing.T) {
 func TestServerRemoveUserClosesTunnels(t *testing.T) {
 	s, _ := newTestServer(t)
 	s.validator = newValidator()
+	s.ctx = t.Context()
 	alice := &protocol.MemoryUser{Email: "a@example.com", Account: &MemoryAccount{Password: "p"}}
 	bob := &protocol.MemoryUser{Email: "b@example.com", Account: &MemoryAccount{Password: "p"}}
 	require.NoError(t, s.AddUser(context.Background(), alice))

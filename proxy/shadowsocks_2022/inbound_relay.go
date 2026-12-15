@@ -16,7 +16,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/uuid"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -38,6 +38,7 @@ type RelayInbound struct {
 }
 
 func NewRelayServer(ctx context.Context, config *RelayServerConfig) (*RelayInbound, error) {
+	instance := runtime.MustFromContext(ctx)
 	networks := config.Network
 	if len(networks) == 0 {
 		networks = []net.Network{
@@ -64,7 +65,6 @@ func NewRelayServer(ctx context.Context, config *RelayServerConfig) (*RelayInbou
 		return nil, err
 	}
 
-	deps := proxy.DependenciesFromContext(ctx)
 	i := &RelayInbound{
 		networks:      networks,
 		method:        method,
@@ -72,7 +72,7 @@ func NewRelayServer(ctx context.Context, config *RelayServerConfig) (*RelayInbou
 		relayBlock:    relayBlock,
 		destinations:  make(map[[AESBlockSize]byte]*relayDest),
 		udpSessions:   NewUDPSessionManager(500 * time.Second),
-		policyManager: deps.Policy,
+		policyManager: instance.Policy,
 	}
 
 	for idx, d := range config.Destinations {
@@ -175,11 +175,11 @@ func (i *RelayInbound) processTCP(ctx context.Context, conn net.Conn, dispatcher
 
 	errors.LogInfo(ctx, "relaying connection to ", targetDest.destination)
 
-	link, err := dispatcher.Dispatch(ctx, targetDest.destination)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		requestHeader.Release()
 		return err
 	}
+	link, route := routing.NewLinkPair(ctx, dispatcher)
 
 	// Unwrap outer EIH: send client salt and remaining handshake bytes to next hop
 	// in a single write call, satisfying downstream server's single-read handshake expectation (SIP022 §3.1.3).
@@ -191,6 +191,8 @@ func (i *RelayInbound) processTCP(ctx context.Context, conn net.Conn, dispatcher
 	if err := link.Writer.WriteMultiBuffer(buf.MultiBuffer{requestHeader}); err != nil {
 		return err
 	}
+
+	go routing.RunLink(ctx, dispatcher, targetDest.destination, route)
 
 	return TransportTCP(ctx, i.policyManager.ForLevel(targetDest.level), buf.NewReader(conn), buf.NewWriter(conn), link)
 }

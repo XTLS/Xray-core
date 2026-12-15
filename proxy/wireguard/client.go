@@ -10,8 +10,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/xtls/xray-core/app/dns/types"
+	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -23,7 +24,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun"
@@ -41,30 +42,14 @@ type Handler struct {
 }
 
 func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
-	deps := proxy.DependenciesFromContext(ctx)
-	p := deps.Policy
-	d := deps.DNS
-
-	streamSettings := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig)
-	tag := session.FullHandlerFromContext(ctx).Tag()
-	var uplinkCounter stats.Counter
-	var downlinkCounter stats.Counter
-	if len(tag) > 0 && p.ForSystem().Stats.OutboundUplink {
-		statsManager := deps.Stats
-		name := "outbound>>>" + tag + ">>>traffic>>>uplink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
-		if c != nil {
-			uplinkCounter = c
-		}
+	parent := proxyman.FromContext(ctx)
+	instance := runtime.MustFromContext(ctx)
+	streamSettings := parent.StreamSettings
+	if streamSettings == nil {
+		return nil, errors.New("missing WireGuard transport settings")
 	}
-	if len(tag) > 0 && p.ForSystem().Stats.OutboundDownlink {
-		statsManager := deps.Stats
-		name := "outbound>>>" + tag + ">>>traffic>>>downlink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
-		if c != nil {
-			downlinkCounter = c
-		}
-	}
+	uplinkCounter := parent.UplinkCounter
+	downlinkCounter := parent.DownlinkCounter
 
 	if len(conf.Peers) == 0 {
 		return nil, errors.New("empty peers")
@@ -113,7 +98,7 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 		tun, tnet, err = createKernelTun(localAddresses, dnses, int(conf.Mtu))
 	} else {
 		errors.LogWarning(context.Background(), "Using built-in TCP/IP stack")
-		tun, tnet, err = CreateNetTUN(localAddresses, dnses, int(conf.Mtu), nil)
+		tun, tnet, err = CreateNetTUN(ctx, localAddresses, dnses, int(conf.Mtu), nil)
 	}
 	if err != nil {
 		return nil, err
@@ -136,8 +121,8 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 		},
 	}
 	dev := device.NewDevice(blockup, bind, logger)
-	bind.ctx = context.Background()
-	bind.resolveFunc = MakeResolveLocal(d, streamSettings)
+	bind.ctx = ctx
+	bind.resolveFunc = MakeResolveLocal(instance.DNS, streamSettings)
 	bind.listenFunc = func(ctx context.Context) (net.PacketConn, error) {
 		dest, err := net.ParseDestination("udp:" + conf.Peers[0].Endpoint)
 		if err != nil {
@@ -192,7 +177,7 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 	}
 
 	return &Handler{
-		p: p,
+		p: instance.Policy,
 
 		canup: blockup.canup,
 		tnet:  tnet,
@@ -217,24 +202,9 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.D
 		return err
 	}
 
-	var newCtx context.Context
-	var newCancel context.CancelFunc
-	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
-	}
-
 	sessionPolicy := h.p.ForLevel(0)
 	ctx, cancel := context.WithCancel(ctx)
-	timer := signal.CancelAfterInactivity(ctx, func() {
-		cancel()
-		if newCancel != nil {
-			newCancel()
-		}
-	}, sessionPolicy.Timeouts.ConnectionIdle)
-
-	if newCtx != nil {
-		ctx = newCtx
-	}
+	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 
 	var reader buf.Reader
 	var writer buf.Writer

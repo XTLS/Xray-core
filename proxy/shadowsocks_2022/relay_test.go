@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	gonet "net"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -106,7 +105,7 @@ func TestRelayUDPSessionStabilityAndDispatch(t *testing.T) {
 		},
 	}
 
-	inbound, err := NewRelayServer(newTestContext(), config)
+	inbound, err := NewRelayServer(newTestContext(t), config)
 	if err != nil {
 		t.Fatalf("failed to create RelayServer: %v", err)
 	}
@@ -124,43 +123,35 @@ func TestRelayUDPSessionStabilityAndDispatch(t *testing.T) {
 	}
 
 	var dispatchCount atomic.Int32
-	var receivedPackets [][]byte
-	var mu sync.Mutex
+	received := make(chan []byte, 2)
 
 	disp := &dummyDispatcher{
-		onDispatch: func(ctx context.Context, d net.Destination) (*buf.Link, error) {
+		onDispatch: func(_ context.Context, _ net.Destination, link *buf.Link) error {
 			dispatchCount.Add(1)
-			linkR, linkW := gonet.Pipe()
-			t.Cleanup(func() {
-				linkW.Close()
-				linkR.Close()
-			})
-			link := &buf.Link{
-				Reader: buf.NewReader(linkR),
-				Writer: &customWriter{
-					write: func(mb buf.MultiBuffer) error {
-						mu.Lock()
-						defer mu.Unlock()
-						for _, b := range mb {
-							cpy := make([]byte, b.Len())
-							copy(cpy, b.Bytes())
-							receivedPackets = append(receivedPackets, cpy)
-							b.Release()
+			t.Cleanup(func() { common.Interrupt(link.Reader) })
+			return buf.Copy(link.Reader, &customWriter{
+				write: func(mb buf.MultiBuffer) error {
+					defer buf.ReleaseMulti(mb)
+					for _, b := range mb {
+						select {
+						case received <- append([]byte(nil), b.Bytes()...):
+						default:
+							return errors.New("too many relayed packets")
 						}
-						return nil
-					},
+					}
+					return nil
 				},
-			}
-			return link, nil
+			})
 		},
 	}
 
 	clientConn, serverConn := gonet.Pipe()
 	defer clientConn.Close()
 	defer serverConn.Close()
+	common.Must(clientConn.SetDeadline(time.Now().Add(3 * time.Second)))
 
 	inboundConn := &dummyStatConn{Conn: serverConn}
-	ctx, cancel := context.WithCancel(newTestContext())
+	ctx, cancel := context.WithCancel(newTestContext(t))
 	defer cancel()
 
 	go func() {
@@ -172,33 +163,31 @@ func TestRelayUDPSessionStabilityAndDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("write pkt1 failed: %v", err)
 	}
-	time.Sleep(50 * time.Millisecond)
 
 	// Send Packet 2 (same sessionID, packetID=2)
 	_, err = clientConn.Write(pkt2)
 	if err != nil {
 		t.Fatalf("write pkt2 failed: %v", err)
 	}
-	time.Sleep(50 * time.Millisecond)
 
-	// Check dispatch count: For the SAME UDP session, Dispatch MUST be called exactly ONCE!
+	var pkts [2][]byte
+	deadline := time.After(3 * time.Second)
+	for idx := range pkts {
+		select {
+		case pkts[idx] = <-received:
+		case <-deadline:
+			t.Fatalf("received %d of 2 relayed packets", idx)
+		}
+	}
 	if count := dispatchCount.Load(); count != 1 {
-		t.Fatalf("CRITICAL BUG CONFIRMED: expected dispatchCount = 1 for same session, got %d (sessionID was corrupted by Encrypt!)", count)
+		t.Fatalf("expected one route for the same UDP session, got %d", count)
 	}
 
-	// Verify downstream destination can decode both packets
+	// Verify downstream destination can decode both packets.
 	method, err := GetCipherMethod(MethodAES128GCM)
 	common.Must(err)
 	destCodec, err := NewUDPServerCodec(method, destKey, nil, 300*time.Second)
 	common.Must(err)
-
-	mu.Lock()
-	pkts := receivedPackets
-	mu.Unlock()
-
-	if len(pkts) != 2 {
-		t.Fatalf("expected 2 received packets at destination, got %d", len(pkts))
-	}
 
 	dec1, dec2 := DecodedUDPPacket{}, DecodedUDPPacket{}
 	_, dec1, err = destCodec.DecodePacket(pkts[0])
@@ -226,25 +215,16 @@ func (w *customWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	return w.write(mb)
 }
 
-func (w *customWriter) Close() error {
-	return nil
-}
-
-func (w *customWriter) Interrupt() {}
-
 type dummyDispatcher struct {
-	onDispatch func(ctx context.Context, dest net.Destination) (*buf.Link, error)
-}
-
-func (d *dummyDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
-	if d.onDispatch != nil {
-		return d.onDispatch(ctx, dest)
-	}
-	return nil, errors.New("not handled")
+	onDispatch func(context.Context, net.Destination, *buf.Link) error
 }
 
 func (d *dummyDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *buf.Link) error {
-	return nil
+	if d.onDispatch == nil {
+		return errors.New("not handled")
+	}
+	defer common.Close(link.Writer)
+	return d.onDispatch(ctx, dest, link)
 }
 
 func (d *dummyDispatcher) Start() error { return nil }
@@ -257,6 +237,10 @@ type dummyStatConn struct {
 func (c *dummyStatConn) ReadMultiBuffer() (buf.MultiBuffer, error) {
 	b := buf.New()
 	_, err := b.ReadFrom(c.Conn)
+	if err != nil && b.IsEmpty() {
+		b.Release()
+		return nil, err
+	}
 	return buf.MultiBuffer{b}, err
 }
 
@@ -296,7 +280,7 @@ func TestRelayTCPHandshakeForwarding(t *testing.T) {
 				},
 			}
 
-			testCtx := newTestContext()
+			testCtx := newTestContext(t)
 			inbound, err := NewRelayServer(testCtx, relayConfig)
 			common.Must(err)
 
@@ -307,22 +291,8 @@ func TestRelayTCPHandshakeForwarding(t *testing.T) {
 			defer downstreamW.Close()
 
 			disp := &dummyDispatcher{
-				onDispatch: func(ctx context.Context, dest net.Destination) (*buf.Link, error) {
-					inLink := &buf.Link{
-						Reader: buf.NewReader(downstreamR),
-						Writer: &customWriter{
-							write: func(mb buf.MultiBuffer) error {
-								defer buf.ReleaseMulti(mb)
-								for _, b := range mb {
-									if _, err := downstreamW.Write(b.Bytes()); err != nil {
-										return err
-									}
-								}
-								return nil
-							},
-						},
-					}
-					return inLink, nil
+				onDispatch: func(_ context.Context, _ net.Destination, link *buf.Link) error {
+					return buf.Copy(link.Reader, buf.NewWriter(downstreamW))
 				},
 			}
 

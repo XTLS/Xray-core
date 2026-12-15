@@ -381,7 +381,7 @@ end`)
 		t.Fatal(err)
 	}
 	defer instance.Close()
-	r := instance.Router()
+	r := instance.Router
 	route, err := r.PickRoute(routing_session.AsRoutingContext(session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: net.TCPDestination(net.DomainAddress("example.com"), 80)}})))
 	if err != nil || route.GetOutboundTag() != "direct" || route.GetRuleTag() != "outer-route" {
 		t.Fatalf("nested DNS routing = %v, %v", route, err)

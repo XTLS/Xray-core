@@ -32,16 +32,16 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Creator decodes configuration into a fresh message from NewConfig and passes it to Build.
-type Creator[T, D any] struct {
+// Creator pairs a configuration type with its constructor.
+type Creator[F any] struct {
 	NewConfig func() proto.Message
-	Build     func(context.Context, proto.Message, D) (T, error)
+	Build     F
 }
 
 type (
-	ProxyInboundCreator   = Creator[proxy.Inbound, proxy.Dependencies]
-	ProxyOutboundCreator  = Creator[proxy.Outbound, proxy.Dependencies]
-	CommandServiceCreator = Creator[commander.Service, commander.Dependencies]
+	ProxyInboundCreator   = Creator[func(context.Context, proto.Message) (proxy.Inbound, error)]
+	ProxyOutboundCreator  = Creator[func(context.Context, proto.Message) (proxy.Outbound, error)]
+	CommandServiceCreator = Creator[func(context.Context, proto.Message) (commander.Service, error)]
 )
 
 // ProxyInbounds maps protobuf message names to inbound creators. Update it before creating instances or handlers.
@@ -57,7 +57,7 @@ var ProxyInbounds = map[string]ProxyInboundCreator{
 	serial.GetMessageType((*socks.ServerConfig)(nil)):                     inboundCreator(socks.NewServer),
 	serial.GetMessageType((*trojan.ServerConfig)(nil)):                    inboundCreator(trojan.NewServer),
 	serial.GetMessageType((*tun.Config)(nil)):                             inboundCreator(tun.New),
-	serial.GetMessageType((*vlessinbound.Config)(nil)):                    inboundCreator(vlessinbound.NewFromConfig),
+	serial.GetMessageType((*vlessinbound.Config)(nil)):                    inboundCreator(vlessinbound.New),
 	serial.GetMessageType((*vmessinbound.Config)(nil)):                    inboundCreator(vmessinbound.New),
 	serial.GetMessageType((*wireguard.DeviceConfig)(nil)): inboundCreator(func(ctx context.Context, cfg *wireguard.DeviceConfig) (*wireguard.Server, error) {
 		if cfg.IsClient {
@@ -91,46 +91,52 @@ var ProxyOutbounds = map[string]ProxyOutboundCreator{
 
 // CommandServices maps protobuf message names to gRPC service creators. Update it before creating instances.
 var CommandServices = map[string]CommandServiceCreator{
-	serial.GetMessageType((*commander.ReflectionConfig)(nil)): typedCreator(commander.NewReflectionService),
-	serial.GetMessageType((*logcommand.Config)(nil)):          typedCreator(logcommand.NewService),
-	serial.GetMessageType((*observatorycommand.Config)(nil)):  typedCreator(observatorycommand.NewService),
-	serial.GetMessageType((*proxymancommand.Config)(nil)):     typedCreator(proxymancommand.NewService),
-	serial.GetMessageType((*routercommand.Config)(nil)):       typedCreator(routercommand.NewService),
-	serial.GetMessageType((*statscommand.Config)(nil)):        typedCreator(statscommand.NewService),
-}
-
-func typedCreator[T, D, C any, P interface {
-	*C
-	proto.Message
-}](build func(context.Context, P, D) (T, error)) Creator[T, D] {
-	return Creator[T, D]{
-		NewConfig: func() proto.Message { return P(new(C)) },
-		Build: func(ctx context.Context, config proto.Message, deps D) (T, error) {
-			return build(ctx, config.(P), deps)
-		},
-	}
+	serial.GetMessageType((*commander.ReflectionConfig)(nil)): commandCreator(commander.NewReflectionService),
+	serial.GetMessageType((*logcommand.Config)(nil)):          commandCreator(logcommand.NewService),
+	serial.GetMessageType((*observatorycommand.Config)(nil)):  commandCreator(observatorycommand.NewService),
+	serial.GetMessageType((*proxymancommand.Config)(nil)):     commandCreator(proxymancommand.NewService),
+	serial.GetMessageType((*routercommand.Config)(nil)):       commandCreator(routercommand.NewService),
+	serial.GetMessageType((*statscommand.Config)(nil)):        commandCreator(statscommand.NewService),
 }
 
 func inboundCreator[T proxy.Inbound, C any, P interface {
 	*C
 	proto.Message
 }](build func(context.Context, P) (T, error)) ProxyInboundCreator {
-	return typedCreator(func(ctx context.Context, config P, deps proxy.Dependencies) (proxy.Inbound, error) {
-		return build(proxy.ContextWithDependencies(ctx, deps), config)
-	})
+	return ProxyInboundCreator{
+		NewConfig: func() proto.Message { return P(new(C)) },
+		Build: func(ctx context.Context, config proto.Message) (proxy.Inbound, error) {
+			return build(ctx, config.(P))
+		},
+	}
 }
 
 func outboundCreator[T proxy.Outbound, C any, P interface {
 	*C
 	proto.Message
 }](build func(context.Context, P) (T, error)) ProxyOutboundCreator {
-	return typedCreator(func(ctx context.Context, config P, deps proxy.Dependencies) (proxy.Outbound, error) {
-		return build(proxy.ContextWithDependencies(ctx, deps), config)
-	})
+	return ProxyOutboundCreator{
+		NewConfig: func() proto.Message { return P(new(C)) },
+		Build: func(ctx context.Context, config proto.Message) (proxy.Outbound, error) {
+			return build(ctx, config.(P))
+		},
+	}
 }
 
-func buildFromConfig[T, D any](ctx context.Context, message *serial.TypedMessage, deps D, creators map[string]Creator[T, D], kind string) (T, proto.Message, error) {
-	var zero T
+func commandCreator[T commander.Service, C any, P interface {
+	*C
+	proto.Message
+}](build func(context.Context, P) (T, error)) CommandServiceCreator {
+	return CommandServiceCreator{
+		NewConfig: func() proto.Message { return P(new(C)) },
+		Build: func(ctx context.Context, config proto.Message) (commander.Service, error) {
+			return build(ctx, config.(P))
+		},
+	}
+}
+
+func decodeConfig[F any](message *serial.TypedMessage, creators map[string]Creator[F], kind string) (F, proto.Message, error) {
+	var zero F
 	if message == nil {
 		return zero, nil, errors.New("missing ", kind, " configuration")
 	}
@@ -142,16 +148,25 @@ func buildFromConfig[T, D any](ctx context.Context, message *serial.TypedMessage
 	if err := proto.Unmarshal(message.Value, config); err != nil {
 		return zero, nil, errors.New("failed to decode ", kind, " configuration: ", message.Type).Base(err)
 	}
-	result, err := creator.Build(ctx, config, deps)
-	return result, config, err
+	return creator.Build, config, nil
 }
 
-// NewInboundProxy builds an inbound using ProxyInbounds and returns its decoded configuration.
-func NewInboundProxy(ctx context.Context, message *serial.TypedMessage, deps proxy.Dependencies) (proxy.Inbound, proto.Message, error) {
-	return buildFromConfig(ctx, message, deps, ProxyInbounds, "inbound proxy")
+// NewInboundProxy builds the proxy and returns its decoded configuration.
+func NewInboundProxy(ctx context.Context, message *serial.TypedMessage) (proxy.Inbound, proto.Message, error) {
+	build, config, err := decodeConfig(message, ProxyInbounds, "inbound proxy")
+	if err != nil {
+		return nil, nil, err
+	}
+	p, err := build(ctx, config)
+	return p, config, err
 }
 
-// NewOutboundProxy builds an outbound using ProxyOutbounds and returns its decoded configuration.
-func NewOutboundProxy(ctx context.Context, message *serial.TypedMessage, deps proxy.Dependencies) (proxy.Outbound, proto.Message, error) {
-	return buildFromConfig(ctx, message, deps, ProxyOutbounds, "outbound proxy")
+// NewOutboundProxy builds the proxy and returns its decoded configuration.
+func NewOutboundProxy(ctx context.Context, message *serial.TypedMessage) (proxy.Outbound, proto.Message, error) {
+	build, config, err := decodeConfig(message, ProxyOutbounds, "outbound proxy")
+	if err != nil {
+		return nil, nil, err
+	}
+	p, err := build(ctx, config)
+	return p, config, err
 }

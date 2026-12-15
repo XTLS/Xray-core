@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -26,6 +27,7 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/common/utils"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -61,12 +63,15 @@ func reloadEnvSettings() error {
 }
 
 func New(ctx context.Context, config *Config) (*Handler, error) {
+	parent := proxyman.FromContext(ctx)
+	instance := runtime.MustFromContext(ctx)
+	streamSettings := parent.StreamSettings
 	h := new(Handler)
-	if streamSettings, ok := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig); ok && streamSettings.SocketSettings != nil {
+	if streamSettings != nil && streamSettings.SocketSettings != nil {
 		h.resolveStrategy = streamSettings.SocketSettings.DomainStrategy
 		h.usesDialerProxy = len(streamSettings.SocketSettings.DialerProxy) > 0
 	}
-	if err := h.Init(config, proxy.DependenciesFromContext(ctx).Policy); err != nil {
+	if err := h.Init(config, instance.Policy); err != nil {
 		return nil, err
 	}
 	return h, nil
@@ -403,7 +408,13 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.D
 			}
 		}
 
-		rawConn, err := dialer.Dial(ctx, destination)
+		var rawConn stat.Connection
+		var err error
+		if destination.Network == net.Network_UDP {
+			rawConn, err = dialer.DialUDP(ctx, destination)
+		} else {
+			rawConn, err = dialer.DialTCP(ctx, destination)
+		}
 		if err != nil {
 			return err
 		}
@@ -429,20 +440,9 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.D
 	defer conn.Close()
 	errors.LogInfo(ctx, "connection opened to ", destination, ", local endpoint ", conn.LocalAddr(), ", remote endpoint ", conn.RemoteAddr())
 
-	var newCtx context.Context
-	var newCancel context.CancelFunc
-	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
-	}
-
 	plcy := h.policy()
 	ctx, cancel := context.WithCancel(ctx)
-	timer := signal.CancelAfterInactivity(ctx, func() {
-		cancel()
-		if newCancel != nil {
-			newCancel()
-		}
-	}, plcy.Timeouts.ConnectionIdle)
+	timer := signal.CancelAfterInactivity(ctx, cancel, plcy.Timeouts.ConnectionIdle)
 
 	requestDone := func() error {
 		defer timer.SetTimeout(plcy.Timeouts.DownlinkOnly)
@@ -501,10 +501,6 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.D
 			return errors.New("failed to process response").Base(err)
 		}
 		return nil
-	}
-
-	if newCtx != nil {
-		ctx = newCtx
 	}
 
 	if err := task.Run(ctx, requestDone, task.OnSuccess(responseDone, task.Close(output))); err != nil {

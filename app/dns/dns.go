@@ -11,6 +11,7 @@ import (
 
 	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
@@ -18,7 +19,9 @@ import (
 	"github.com/xtls/xray-core/common/utils"
 )
 
-// DNS is a DNS rely server.
+type dnsKey struct{}
+
+// DNS resolves queries using the configured name servers.
 type DNS struct {
 	sync.Mutex
 	disableFallback        bool
@@ -28,6 +31,7 @@ type DNS struct {
 	hosts                  *StaticHosts
 	clients                []*Client
 	ctx                    context.Context
+	cancel                 context.CancelFunc
 	domainMatcher          geodata.DomainMatcher
 	matcherInfos           []*DomainMatcherInfo
 	checkSystem            bool
@@ -177,11 +181,10 @@ func New(ctx context.Context, config *Config, dispatcher routing.Dispatcher, fak
 		}
 	}
 
-	return &DNS{
+	s := &DNS{
 		hosts:                  hosts,
 		ipOption:               &ipOption,
 		clients:                clients,
-		ctx:                    ctx,
 		domainMatcher:          domainMatcher,
 		matcherInfos:           matcherInfos,
 		disableFallback:        config.DisableFallback,
@@ -189,7 +192,9 @@ func New(ctx context.Context, config *Config, dispatcher routing.Dispatcher, fak
 		enableParallelQuery:    config.EnableParallelQuery,
 		checkSystem:            checkSystem,
 		script:                 script,
-	}, nil
+	}
+	s.ctx, s.cancel = context.WithCancel(context.WithValue(ctx, dnsKey{}, s))
+	return s, nil
 }
 
 // Start implements common.Runnable.
@@ -204,6 +209,10 @@ func (s *DNS) Start() error {
 
 // Close implements common.Closable.
 func (s *DNS) Close() error {
+	s.cancel()
+	for _, client := range s.clients {
+		_ = common.Close(client.server)
+	}
 	if s.script != nil {
 		s.script.close()
 	}
@@ -499,7 +508,7 @@ func asyncQueryAll(domain string, option dns.IPOption, clients []*Client, ctx co
 		go func(i int, c *Client) {
 			qctx := ctx
 			if !c.server.IsDisableCache() {
-				nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeoutMs*2)
+				nctx, cancel := context.WithTimeout(ctx, c.timeoutMs*2)
 				qctx = nctx
 				defer cancel()
 			}

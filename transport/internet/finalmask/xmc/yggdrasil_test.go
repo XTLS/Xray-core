@@ -382,7 +382,7 @@ func TestHandshakeWithYggdrasil(t *testing.T) {
 			t.Errorf("new verifier: %v", err)
 			return
 		}
-		server, err := wrapConnServer(rawConn, nil, password, privateKey, publicKey, nil, verifier, DefaultDataChannel, DefaultPaddingChannel)
+		server, err := wrapConnServer(t.Context(), rawConn, nil, password, privateKey, publicKey, nil, verifier, DefaultDataChannel, DefaultPaddingChannel)
 		if err != nil {
 			t.Errorf("wrap server: %v", err)
 			return
@@ -414,7 +414,7 @@ func TestHandshakeWithYggdrasil(t *testing.T) {
 
 	// The client intentionally has no pinned server key: Yggdrasil mode accepts
 	// the key sent by the server and binds it through the session hash.
-	client, err := newClientConn(rawClient, latestProtocolVersion, nil, password, nil, "localhost", nil, newTestYggdrasilAuth(t, api, "SkinUser"), DefaultDataChannel, DefaultPaddingChannel)
+	client, err := newClientConn(t.Context(), rawClient, latestProtocolVersion, nil, password, nil, "localhost", nil, newTestYggdrasilAuth(t, api, "SkinUser"), DefaultDataChannel, DefaultPaddingChannel)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -489,7 +489,7 @@ func TestYggdrasilConcurrentLoginsSerialized(t *testing.T) {
 					t.Errorf("new verifier: %v", err)
 					return
 				}
-				server, err := wrapConnServer(conn, nil, password, privateKey, publicKey, nil, verifier, DefaultDataChannel, DefaultPaddingChannel)
+				server, err := wrapConnServer(t.Context(), conn, nil, password, privateKey, publicKey, nil, verifier, DefaultDataChannel, DefaultPaddingChannel)
 				if err != nil {
 					t.Errorf("wrap server: %v", err)
 					return
@@ -530,7 +530,7 @@ func TestYggdrasilConcurrentLoginsSerialized(t *testing.T) {
 			}
 			defer rawConn.Close()
 
-			client, err := newClientConn(rawConn, latestProtocolVersion, nil, "", nil, "localhost", nil, auth, DefaultDataChannel, DefaultPaddingChannel)
+			client, err := newClientConn(t.Context(), rawConn, latestProtocolVersion, nil, "", nil, "localhost", nil, auth, DefaultDataChannel, DefaultPaddingChannel)
 			if err != nil {
 				errs <- fmt.Errorf("new client: %w", err)
 				return
@@ -589,7 +589,7 @@ func TestYggdrasilVerifiesTexturesSignature(t *testing.T) {
 	}
 
 	valid := signTextures(state.signingKey, "textures-value")
-	if err := auth.verifyLoginProfile(valid); err != nil {
+	if err := auth.verifyLoginProfile(t.Context(), valid); err != nil {
 		t.Fatalf("valid textures signature was rejected: %v", err)
 	}
 
@@ -597,7 +597,7 @@ func TestYggdrasilVerifiesTexturesSignature(t *testing.T) {
 	tampered.Properties = loginProperties{
 		{Name: "textures", Value: "tampered-value", Signature: valid.Properties[0].Signature, Signed: true},
 	}
-	if err := auth.verifyLoginProfile(tampered); err == nil {
+	if err := auth.verifyLoginProfile(t.Context(), tampered); err == nil {
 		t.Fatal("tampered textures value was accepted")
 	}
 
@@ -607,12 +607,12 @@ func TestYggdrasilVerifiesTexturesSignature(t *testing.T) {
 			{Name: "textures", Value: "textures-value"},
 		},
 	}
-	if err := auth.verifyLoginProfile(unsigned); err == nil {
+	if err := auth.verifyLoginProfile(t.Context(), unsigned); err == nil {
 		t.Fatal("unsigned textures property was accepted")
 	}
 
 	missing := loginProfile{Username: "SkinUser"}
-	if err := auth.verifyLoginProfile(missing); err == nil {
+	if err := auth.verifyLoginProfile(t.Context(), missing); err == nil {
 		t.Fatal("missing textures property was accepted")
 	}
 
@@ -630,7 +630,7 @@ func TestYggdrasilVerifiesTexturesSignature(t *testing.T) {
 	state.publicKeyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 	state.mu.Unlock()
 
-	if err := auth.verifyLoginProfile(signTextures(rotatedKey, "textures-value")); err != nil {
+	if err := auth.verifyLoginProfile(t.Context(), signTextures(rotatedKey, "textures-value")); err != nil {
 		t.Fatalf("rotated textures signature was rejected: %v", err)
 	}
 }
@@ -703,7 +703,7 @@ func TestYggdrasilLoginFailure(t *testing.T) {
 		if err != nil {
 			return
 		}
-		server, err := wrapConnServer(rawConn, nil, password, privateKey, publicKey, nil, verifier, DefaultDataChannel, DefaultPaddingChannel)
+		server, err := wrapConnServer(t.Context(), rawConn, nil, password, privateKey, publicKey, nil, verifier, DefaultDataChannel, DefaultPaddingChannel)
 		if err != nil {
 			return
 		}
@@ -717,7 +717,7 @@ func TestYggdrasilLoginFailure(t *testing.T) {
 	}
 	defer rawClient.Close()
 
-	client, err := newClientConn(rawClient, latestProtocolVersion, nil, password, publicKey, "localhost", nil, newTestYggdrasilAuth(t, api, ""), DefaultDataChannel, DefaultPaddingChannel)
+	client, err := newClientConn(t.Context(), rawClient, latestProtocolVersion, nil, password, publicKey, "localhost", nil, newTestYggdrasilAuth(t, api, ""), DefaultDataChannel, DefaultPaddingChannel)
 	if err != nil {
 		t.Fatal(err)
 	}

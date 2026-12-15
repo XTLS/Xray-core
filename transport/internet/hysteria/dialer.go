@@ -13,10 +13,12 @@ import (
 
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
+	"github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/session"
+	xruntime "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
@@ -27,7 +29,7 @@ import (
 
 type client struct {
 	lock         chan struct{}
-	isRunning    func() bool
+	instance     *xruntime.Instance
 	forced       bool
 	dest         net.Destination
 	config       *Config
@@ -116,17 +118,19 @@ func (c *client) dial(ctx context.Context) error {
 	// 	quicConfig.KeepAlivePeriod = 10 * time.Second
 	// }
 
+	// Shared QUIC transport outlives the first caller's ctx; mark TimeoutOnly so dialerProxy stays open.
+	dialCtx := session.ContextWithTimeoutOnly(ctx, true)
 	var pktConn net.PacketConn
 	var udpAddr net.Addr
 	if c.finalMask != nil {
-		conn, err := c.finalMask.DialUDP(ctx, c.dest)
+		conn, err := c.finalMask.DialUDP(dialCtx, c.dest)
 		if err != nil {
 			return errors.New("failed to dial to dest").Base(err)
 		}
 		pktConn = conn.(*net.PacketConnWrapper).PacketConn
 		udpAddr = conn.RemoteAddr()
 	} else {
-		conn, err := internet.DialSystem(ctx, c.dest, c.socketConfig)
+		conn, err := internet.DialSystem(dialCtx, c.dest, c.socketConfig)
 		if err != nil {
 			return errors.New("failed to dial to dest").Base(err)
 		}
@@ -223,6 +227,7 @@ func (c *client) dial(ctx context.Context) error {
 	c.tr = tr
 	c.conn = conn
 	c.udpSM = &udpSessionManager{
+		ctx:  conn.Context(),
 		conn: conn,
 		m:    make(map[uint32]*InterConn),
 		next: 1,
@@ -311,11 +316,14 @@ func (m *clientManager) clean() {
 		}
 		m.RUnlock()
 		for k, c := range entries {
-			force := c.isRunning != nil && !c.isRunning()
+			force := c.instance != nil && !c.instance.IsRunning()
 			c.clean(force)
 			if force {
 				m.Lock()
-				delete(m.m, k)
+				// Match the exact client instance so a stale snapshot cannot evict a newer entry for the same key.
+				if m.m[k] == c {
+					delete(m.m, k)
+				}
 				m.Unlock()
 			}
 		}
@@ -335,6 +343,12 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 
 	datagram := DatagramFromContext(ctx)
 	dest.Network = net.Network_UDP
+	handler := outbound.FromContext(ctx)
+	if handler != nil {
+		if err := handler.Ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 
 	initmanager.Do(func() {
 		manager = &clientManager{
@@ -355,7 +369,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		if c == nil {
 			c = &client{
 				lock:         make(chan struct{}, 1),
-				isRunning:    session.RunningCheckFromContext(ctx),
+				instance:     xruntime.FromContext(ctx),
 				dest:         dest,
 				config:       streamSettings.ProtocolSettings.(*Config),
 				tlsConfig:    tlsConfig.GetTLSConfig(tls.WithDestination(dest)),
@@ -364,6 +378,16 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 				quicParams:   streamSettings.QuicParams,
 			}
 			manager.m[dialerConfKey] = c
+			if handler != nil {
+				context.AfterFunc(handler.Ctx, func() {
+					manager.Lock()
+					if manager.m[dialerConfKey] == c {
+						delete(manager.m, dialerConfKey)
+					}
+					manager.Unlock()
+					c.clean(true)
+				})
+			}
 		}
 		manager.Unlock()
 	}

@@ -71,7 +71,7 @@ func ToMemoryStreamConfig(s *StreamConfig) (*MemoryStreamConfig, error) {
 			return DialSystem(ctx, dest, mss.SocketSettings)
 		}
 		listen := func(ctx context.Context, addr net.Addr) (net.Listener, error) {
-			return ListenSystem(ctx, addr, mss.SocketSettings)
+			return ListenSystemTCP(ctx, addr, mss.SocketSettings)
 		}
 		dialUDP := func(ctx context.Context, dest net.Destination) (net.PacketConn, net.Addr, error) {
 			conn, err := DialSystem(ctx, dest, mss.SocketSettings)
@@ -93,7 +93,7 @@ func ToMemoryStreamConfig(s *StreamConfig) (*MemoryStreamConfig, error) {
 			return newConn, udpAddr, nil
 		}
 		listenPacket := func(ctx context.Context, addr net.Addr) (net.PacketConn, error) {
-			return ListenSystemPacket(ctx, addr, mss.SocketSettings)
+			return ListenSystemUDP(ctx, addr, mss.SocketSettings)
 		}
 		mss.FinalMask = finalmask.NewFinalMask(tcpMasks, udpMasks, dialTCP, listen, dialUDP, listenPacket)
 	}

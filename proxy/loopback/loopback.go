@@ -8,7 +8,7 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 )
 
@@ -63,6 +63,7 @@ func (l *Loopback) init(config *Config, dispatcherInstance routing.Dispatcher) e
 }
 
 func New(ctx context.Context, config *Config) (*Loopback, error) {
+	instance := runtime.MustFromContext(ctx)
 	l := new(Loopback)
-	return l, l.init(config, proxy.DependenciesFromContext(ctx).Dispatcher)
+	return l, l.init(config, instance.Dispatcher)
 }

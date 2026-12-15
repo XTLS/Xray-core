@@ -169,7 +169,7 @@ func TestEmptyFilter(t *testing.T) {
 		if l, err := empty.Listen(rawListener); err != nil || l != rawListener {
 			t.Fatal("an empty TCP filter should preserve the listener")
 		}
-		if conn, err := empty.WrapPacketConnServer(rawPacket, nil, nil); err != nil || conn != rawPacket {
+		if conn, err := empty.WrapPacketConnServer(t.Context(), rawPacket, nil, nil); err != nil || conn != rawPacket {
 			t.Fatal("an empty UDP filter should preserve the socket")
 		}
 	}
@@ -191,7 +191,7 @@ func TestUDPFilterReadError(t *testing.T) {
 				t.Run(test.name, func(t *testing.T) {
 					source := test.source
 					raw := &testPacketConn{reads: []datagram{{data: []byte("partial"), addr: source, err: io.ErrShortBuffer}}}
-					conn, err := policy.config.WrapPacketConnServer(raw, nil, nil)
+					conn, err := policy.config.WrapPacketConnServer(t.Context(), raw, nil, nil)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -301,11 +301,11 @@ func (c *testPacketConn) Close() error { c.closed = true; return nil }
 
 type recordMask struct{ seen []net.Conn }
 
-func (m *recordMask) WrapConnClient(c net.Conn, _ *xnet.Destination, _ *finalmask.Dialer) (net.Conn, error) {
+func (m *recordMask) WrapConnClient(_ context.Context, c net.Conn, _ *xnet.Destination, _ *finalmask.Dialer) (net.Conn, error) {
 	return c, nil
 }
 
-func (m *recordMask) WrapConnServer(c net.Conn) (net.Conn, error) {
+func (m *recordMask) WrapConnServer(_ context.Context, c net.Conn) (net.Conn, error) {
 	m.seen = append(m.seen, c)
 	return c, nil
 }

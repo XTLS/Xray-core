@@ -17,12 +17,14 @@ import (
 
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
+	"github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/pipe"
+	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal/done"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/browser_dialer"
@@ -44,15 +46,24 @@ var (
 	globalDialerAccess sync.Mutex
 )
 
-func getHTTPClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (DialerClient, *XmuxClient) {
+func getHTTPClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (DialerClient, *XmuxClient, error) {
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 
 	if browser_dialer.HasBrowserDialer() && realityConfig == nil {
-		return &BrowserDialerClient{transportConfig: streamSettings.ProtocolSettings.(*Config)}, nil
+		return &BrowserDialerClient{transportConfig: streamSettings.ProtocolSettings.(*Config)}, nil, nil
 	}
+
+	handler := outbound.FromContext(ctx)
 
 	globalDialerAccess.Lock()
 	defer globalDialerAccess.Unlock()
+
+	// Reject canceled owners before cache lookup to avoid returning entries pending AfterFunc eviction.
+	if handler != nil {
+		if err := handler.Ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+	}
 
 	if globalDialerMap == nil {
 		globalDialerMap = make(map[dialerConf]*XmuxManager)
@@ -73,10 +84,21 @@ func getHTTPClient(ctx context.Context, dest net.Destination, streamSettings *in
 			return createHTTPClient(dest, streamSettings)
 		})
 		globalDialerMap[key] = xmuxManager
+		if handler != nil {
+			context.AfterFunc(handler.Ctx, func() {
+				globalDialerAccess.Lock()
+				if globalDialerMap[key] == xmuxManager {
+					delete(globalDialerMap, key)
+				}
+				clients := xmuxManager.detachClients()
+				globalDialerAccess.Unlock()
+				closeXmuxClients(clients)
+			})
+		}
 	}
 
 	xmuxClient := xmuxManager.GetXmuxClient(ctx)
-	return xmuxClient.XmuxConn.(DialerClient), xmuxClient
+	return xmuxClient.XmuxConn.(DialerClient), xmuxClient, nil
 }
 
 func decideHTTPVersion(tlsConfig *tls.Config, realityConfig *reality.Config) string {
@@ -192,17 +214,19 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
 			QUICConfig:      quicConfig,
 			TLSClientConfig: gotlsConfig,
 			Dial: func(ctx context.Context, addr string, tlsCfg *gotls.Config, cfg *quic.Config) (*quic.Conn, error) {
+				// Shared H3/QUIC carrier outlives the first request's ctx; mark TimeoutOnly so dialerProxy stays open.
+				dialCtx := session.ContextWithTimeoutOnly(ctx, true)
 				var pktConn net.PacketConn
 				var udpAddr net.Addr
 				if streamSettings.FinalMask != nil {
-					conn, err := streamSettings.FinalMask.DialUDP(ctx, dest)
+					conn, err := streamSettings.FinalMask.DialUDP(dialCtx, dest)
 					if err != nil {
 						return nil, errors.New("failed to dial to dest").Base(err)
 					}
 					pktConn = conn.(*net.PacketConnWrapper).PacketConn
 					udpAddr = conn.RemoteAddr()
 				} else {
-					conn, err := internet.DialSystem(ctx, dest, streamSettings.SocketSettings)
+					conn, err := internet.DialSystem(dialCtx, dest, streamSettings.SocketSettings)
 					if err != nil {
 						return nil, errors.New("failed to dial to dest").Base(err)
 					}
@@ -256,7 +280,8 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
 		}
 		transport = &http2.Transport{
 			DialTLSContext: func(ctxInner context.Context, network string, addr string, cfg *gotls.Config) (net.Conn, error) {
-				return dialContext(ctxInner)
+				// Shared H2 carrier outlives the first request's ctx; mark TimeoutOnly so dialerProxy stays open.
+				return dialContext(session.ContextWithTimeoutOnly(ctxInner, true))
 			},
 			IdleConnTimeout: net.ConnIdleTimeout,
 			ReadIdleTimeout: keepAlivePeriod,
@@ -326,7 +351,10 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	requestURL.Path = transportConfiguration.GetNormalizedPath()
 	requestURL.RawQuery = transportConfiguration.GetNormalizedQuery()
 
-	httpClient, xmuxClient := getHTTPClient(ctx, dest, streamSettings)
+	httpClient, xmuxClient, err := getHTTPClient(ctx, dest, streamSettings)
+	if err != nil {
+		return nil, err
+	}
 
 	mode := transportConfiguration.Mode
 	if mode == "" || mode == "auto" {
@@ -390,7 +418,10 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		}
 		requestURL2.Path = config2.GetNormalizedPath()
 		requestURL2.RawQuery = config2.GetNormalizedQuery()
-		httpClient2, xmuxClient2 = getHTTPClient(ctx, dest2, memory2)
+		httpClient2, xmuxClient2, err = getHTTPClient(ctx, dest2, memory2)
+		if err != nil {
+			return nil, err
+		}
 		errors.LogInfo(ctx, fmt.Sprintf("XHTTP is downloading from %s, mode %s, HTTP version %s, host %s", dest2, "stream-down", httpVersion2, requestURL2.Host))
 	}
 
@@ -418,7 +449,6 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		},
 	}
 
-	var err error
 	if mode == "stream-one" {
 		requestURL.Path = transportConfiguration.GetNormalizedPath()
 		if xmuxClient != nil {
@@ -510,7 +540,15 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 
 				if dynamicXmuxClient != nil && (dynamicXmuxClient.LeftRequests.Add(-1) <= 0 ||
 					(dynamicXmuxClient.UnreusableAt != time.Time{} && lastWrite.After(dynamicXmuxClient.UnreusableAt))) {
-					dynamicHTTPClient, dynamicXmuxClient = getHTTPClient(ctx, dest, streamSettings)
+					var err error
+					dynamicHTTPClient, dynamicXmuxClient, err = getHTTPClient(ctx, dest, streamSettings)
+					if err != nil {
+						buf.ReleaseMulti(chunk)
+						buf.ReleaseMulti(remainder)
+						errors.LogInfoInner(ctx, err, "failed to get upload client")
+						uploadPipeReader.Interrupt()
+						return
+					}
 				}
 
 				go func(hClient DialerClient) {

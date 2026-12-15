@@ -254,9 +254,12 @@ L:
 	return ipRecord, nil
 }
 
-// toDnsContext create a new background context with parent inbound, session and dns log
+// Shared DNS links outlive individual queries but retain their routing metadata.
 func toDnsContext(ctx context.Context, addr string) context.Context {
-	dnsCtx := session.DetachedContext(ctx)
+	dnsCtx := context.Background()
+	if server, ok := ctx.Value(dnsKey{}).(*DNS); ok {
+		dnsCtx = server.ctx
+	}
 	if inbound := session.InboundFromContext(ctx); inbound != nil {
 		dnsCtx = session.ContextWithInbound(dnsCtx, inbound)
 	}

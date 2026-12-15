@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"context"
 
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/net/cnc"
-	"github.com/xtls/xray-core/transport/internet/udp"
+	xruntime "github.com/xtls/xray-core/core/runtime"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 // StartInstance starts a new Xray instance with given serialized config.
@@ -36,24 +37,14 @@ func StartInstance(configFormat string, configBytes []byte) (*Instance, error) {
 //
 // xray:api:stable
 func Dial(ctx context.Context, v *Instance, dest net.Destination) (net.Conn, error) {
-	ctx = v.withContext(ctx)
+	ctx = xruntime.ContextWithInstance(ctx, v)
 
-	dispatcher := v.dispatcher
+	dispatcher := v.Dispatcher
 	if dispatcher == nil {
 		return nil, errors.New("routing.Dispatcher is not registered in Xray core")
 	}
 
-	r, err := dispatcher.Dispatch(ctx, dest)
-	if err != nil {
-		return nil, err
-	}
-	var readerOpt cnc.ConnectionOption
-	if dest.Network == net.Network_TCP {
-		readerOpt = cnc.ConnectionOutputMulti(r.Reader)
-	} else {
-		readerOpt = cnc.ConnectionOutputMultiUDP(r.Reader)
-	}
-	return cnc.NewConnection(cnc.ConnectionInputMulti(r.Writer), readerOpt), nil
+	return routing.Dial(ctx, dispatcher, dest, v.Ctx), nil
 }
 
 // DialUDP provides a way to exchange UDP packets through Xray instance to remote servers.
@@ -63,11 +54,12 @@ func Dial(ctx context.Context, v *Instance, dest net.Destination) (net.Conn, err
 //
 // xray:api:beta
 func DialUDP(ctx context.Context, v *Instance) (net.PacketConn, error) {
-	ctx = v.withContext(ctx)
+	ctx = xruntime.ContextWithInstance(ctx, v)
 
-	dispatcher := v.dispatcher
+	dispatcher := v.Dispatcher
 	if dispatcher == nil {
 		return nil, errors.New("routing.Dispatcher is not registered in Xray core")
 	}
-	return udp.DialDispatcher(ctx, dispatcher)
+	// Before the first WriteTo there is no outbound to propagate shutdown.
+	return internet.DialUDPDispatcher(ctx, dispatcher, v.Ctx), nil
 }

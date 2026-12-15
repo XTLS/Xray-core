@@ -1,6 +1,7 @@
 package xmc
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"strconv"
@@ -43,7 +44,7 @@ func statusTestDestination(t *testing.T, listener net.Listener) xnet.Destination
 }
 
 func statusTestDialer(dialErr error) *finalmask.Dialer {
-	return &finalmask.Dialer{DialTCP: func(dest xnet.Destination) (net.Conn, error) {
+	return &finalmask.Dialer{DialTCP: func(_ context.Context, dest xnet.Destination) (net.Conn, error) {
 		if dialErr != nil {
 			return nil, dialErr
 		}
@@ -62,7 +63,7 @@ func TestProbeProtocolVersion(t *testing.T) {
 	statusTestServer(t, listener, 767, "1.21.1")
 
 	dest := statusTestDestination(t, listener)
-	number, name, err := probeProtocolVersion(&dest, "localhost", statusTestDialer(nil))
+	number, name, err := probeProtocolVersion(t.Context(), &dest, "localhost", statusTestDialer(nil))
 	if err != nil {
 		t.Fatalf("probe: %v", err)
 	}
@@ -91,14 +92,14 @@ func TestProbeProtocolVersionRejectsBrokenPeer(t *testing.T) {
 	}()
 
 	dest := statusTestDestination(t, listener)
-	if _, _, err := probeProtocolVersion(&dest, "localhost", statusTestDialer(nil)); err == nil || !strings.Contains(err.Error(), "no version") {
+	if _, _, err := probeProtocolVersion(t.Context(), &dest, "localhost", statusTestDialer(nil)); err == nil || !strings.Contains(err.Error(), "no version") {
 		t.Fatalf("probe error = %v", err)
 	}
 
-	if _, _, err := probeProtocolVersion(&dest, "localhost", nil); err == nil || !strings.Contains(err.Error(), "no TCP dialer") {
+	if _, _, err := probeProtocolVersion(t.Context(), &dest, "localhost", nil); err == nil || !strings.Contains(err.Error(), "no TCP dialer") {
 		t.Fatalf("nil dialer error = %v", err)
 	}
-	if _, _, err := probeProtocolVersion(nil, "localhost", statusTestDialer(nil)); err == nil || !strings.Contains(err.Error(), "no destination") {
+	if _, _, err := probeProtocolVersion(t.Context(), nil, "localhost", statusTestDialer(nil)); err == nil || !strings.Contains(err.Error(), "no destination") {
 		t.Fatalf("nil destination error = %v", err)
 	}
 }
@@ -113,7 +114,7 @@ func TestDetectProtocolVersionCaches(t *testing.T) {
 	statusTestServer(t, listener, 776, "26.2")
 	dest := statusTestDestination(t, listener)
 
-	number, name, err := detectProtocolVersion(&dest, "localhost", statusTestDialer(nil))
+	number, name, err := detectProtocolVersion(t.Context(), &dest, "localhost", statusTestDialer(nil))
 	if err != nil {
 		t.Fatalf("detect: %v", err)
 	}
@@ -124,7 +125,7 @@ func TestDetectProtocolVersionCaches(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	number, _, err = detectProtocolVersion(&dest, "localhost", statusTestDialer(fmt.Errorf("must not dial")))
+	number, _, err = detectProtocolVersion(t.Context(), &dest, "localhost", statusTestDialer(fmt.Errorf("must not dial")))
 	if err != nil {
 		t.Fatalf("cached detect: %v", err)
 	}
@@ -139,7 +140,7 @@ func TestDetectProtocolVersionCaches(t *testing.T) {
 func TestClientProtocol(t *testing.T) {
 	t.Run("configured", func(t *testing.T) {
 		// No destination and no dialer: a configured version must not probe.
-		version, err := (&Config{ProtocolVersion: 775}).clientProtocol(nil, nil)
+		version, err := (&Config{ProtocolVersion: 775}).clientProtocol(t.Context(), nil, nil)
 		if err != nil || version.number != 775 {
 			t.Fatalf("configured = %v, %v", version.number, err)
 		}
@@ -154,7 +155,7 @@ func TestClientProtocol(t *testing.T) {
 		statusTestServer(t, listener, 767, "1.21.1")
 		dest := statusTestDestination(t, listener)
 
-		version, err := (&Config{}).clientProtocol(&dest, statusTestDialer(nil))
+		version, err := (&Config{}).clientProtocol(t.Context(), &dest, statusTestDialer(nil))
 		if err != nil || version.number != 767 || version.name != "1.21.1" {
 			t.Fatalf("detected = %v %q, %v", version.number, version.name, err)
 		}
@@ -169,7 +170,7 @@ func TestClientProtocol(t *testing.T) {
 		statusTestServer(t, listener, 999, "999")
 		dest := statusTestDestination(t, listener)
 
-		if _, err := (&Config{}).clientProtocol(&dest, statusTestDialer(nil)); err == nil || !strings.Contains(err.Error(), "not in the supported table") {
+		if _, err := (&Config{}).clientProtocol(t.Context(), &dest, statusTestDialer(nil)); err == nil || !strings.Contains(err.Error(), "not in the supported table") {
 			t.Fatalf("unknown version error = %v", err)
 		}
 	})
@@ -188,7 +189,7 @@ func TestClientProtocol(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		version, err := (&Config{}).clientProtocol(&dest, statusTestDialer(nil))
+		version, err := (&Config{}).clientProtocol(t.Context(), &dest, statusTestDialer(nil))
 		if err != nil {
 			t.Fatalf("fallback: %v", err)
 		}
@@ -209,7 +210,7 @@ func TestForgetProbedVersions(t *testing.T) {
 	statusTestServer(t, listener, 767, "1.21.1")
 	dest := statusTestDestination(t, listener)
 
-	if number, _, err := detectProtocolVersion(&dest, "localhost", statusTestDialer(nil)); err != nil || number != 767 {
+	if number, _, err := detectProtocolVersion(t.Context(), &dest, "localhost", statusTestDialer(nil)); err != nil || number != 767 {
 		t.Fatalf("detect = %v, %v", number, err)
 	}
 	forgetProbedVersions()
@@ -228,10 +229,10 @@ func TestForgetProbedVersions(t *testing.T) {
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if number, _, err := detectProtocolVersion(&dest, "localhost", statusTestDialer(fmt.Errorf("must probe again"))); err == nil {
+	if number, _, err := detectProtocolVersion(t.Context(), &dest, "localhost", statusTestDialer(fmt.Errorf("must probe again"))); err == nil {
 		t.Fatalf("stale cache was reused: %v", number)
 	}
-	if number, _, err := detectProtocolVersion(&dest2, "localhost", statusTestDialer(nil)); err != nil || number != 775 {
+	if number, _, err := detectProtocolVersion(t.Context(), &dest2, "localhost", statusTestDialer(nil)); err != nil || number != 775 {
 		t.Fatalf("fresh detect = %v, %v", number, err)
 	}
 }

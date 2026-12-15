@@ -1,11 +1,10 @@
 //go:build freebsd
 
-package tcp
+package internet
 
 import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -13,7 +12,7 @@ import (
 func GetOriginalDestination(conn stat.Connection) (net.Destination, error) {
 	la := conn.LocalAddr()
 	ra := conn.RemoteAddr()
-	ip, port, err := internet.OriginalDst(la, ra)
+	ip, port, err := OriginalDst(la, ra)
 	if err != nil {
 		return net.Destination{}, errors.New("failed to get destination").Base(err)
 	}

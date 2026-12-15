@@ -2,8 +2,10 @@ package shadowsocks_2022
 
 import (
 	"context"
+	"maps"
 
 	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -36,12 +38,8 @@ func (s *ServerUDPSession) WriteToClient(b []byte) error {
 }
 
 func (s *ServerUDPSession) Close() {
-	if s.timer != nil {
+	if s.link.Load() != nil {
 		s.timer.SetTimeout(0)
-	}
-	if link := s.link.Load(); link != nil {
-		common.Interrupt(link.Reader)
-		common.Interrupt(link.Writer)
 	}
 }
 
@@ -63,16 +61,24 @@ func (s *ServerUDPSession) EnsureLink(
 
 	s.currentConn.Store(conn)
 
-	// UDP Session might travel across multiple connections
-	// don't bind its lifetime to a parent context
-	var sessCtx context.Context
-	var cancel context.CancelFunc
+	// A logical session can move between peers. Its user or inbound owns the link.
+	var owner context.Context
 	if s.User != nil && s.User.Account != nil {
-		sessCtx, cancel = c.ContextWithParents(context.WithoutCancel(ctx), s.User.Account.(*MemoryAccount).Ctx)
+		owner = s.User.Account.(*MemoryAccount).Ctx
 	} else {
-		sessCtx, cancel = context.WithCancel(context.WithoutCancel(ctx))
+		owner = inbound.FromContext(ctx).Ctx
 	}
-	inbound := session.InboundFromContext(sessCtx)
+	if err := owner.Err(); err != nil {
+		return nil, err
+	}
+	sessCtx, cancel := context.WithCancel(owner)
+	sessCtx = c.ContextWithID(sessCtx, c.IDFromContext(ctx))
+	if content := session.ContentFromContext(ctx); content != nil {
+		newContent := *content
+		newContent.Attributes = maps.Clone(content.Attributes)
+		sessCtx = session.ContextWithContent(sessCtx, &newContent)
+	}
+	inbound := session.InboundFromContext(ctx)
 	if inbound != nil {
 		newInbound := *inbound
 		if s.User != nil {
@@ -93,22 +99,22 @@ func (s *ServerUDPSession) EnsureLink(
 		Email:  email,
 	})
 
-	link, err := dispatcher.Dispatch(sessCtx, dest)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
+	link, route := routing.NewLinkPair(sessCtx, dispatcher)
 
 	sessionPolicy := policyManager.ForLevel(level)
+	// The timer runs this cleanup once, including when cancellation wakes a blocked link.
 	s.timer = signal.CancelAfterInactivity(sessCtx, func() {
-		if s.manager != nil {
-			s.manager.Delete(s.SessionID)
-		}
-		s.Close()
 		cancel()
+		if s.manager != nil {
+			s.manager.sessions.CompareAndDelete(s.SessionID, s)
+		}
+		common.Interrupt(link.Reader)
+		common.Interrupt(link.Writer)
 	}, sessionPolicy.Timeouts.ConnectionIdle)
 	s.link.Store(link)
+	context.AfterFunc(sessCtx, s.Close)
 
+	go routing.RunLink(sessCtx, dispatcher, dest, route)
 	go handleUDPResponse(s, link, dest, responseEncoder)
 	return link, nil
 }
@@ -123,7 +129,7 @@ func ResetTCPConn(conn net.Conn) {
 }
 
 func handleUDPResponse(s *ServerUDPSession, link *buf.Link, fallbackDest net.Destination, encode func(dest net.Destination, payload []byte) ([]byte, error)) {
-	defer s.timer.SetTimeout(0)
+	defer s.Close()
 	for {
 		resMb, err := link.Reader.ReadMultiBuffer()
 		if err != nil {

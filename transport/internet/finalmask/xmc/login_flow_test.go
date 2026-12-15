@@ -20,7 +20,7 @@ func newLoginTestClient(t *testing.T, conn net.Conn, version protocolVersion) *c
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := newClientConn(conn, version, []loginProfile{{Username: "TestUser"}}, "password", publicKey, "localhost", nil, nil, DefaultDataChannel, DefaultPaddingChannel)
+	client, err := newClientConn(t.Context(), conn, version, []loginProfile{{Username: "TestUser"}}, "password", publicKey, "localhost", nil, nil, DefaultDataChannel, DefaultPaddingChannel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestServerRejectsUnknownProtocolVersion(t *testing.T) {
 	defer clientRaw.Close()
 	defer serverRaw.Close()
 
-	server, err := wrapConnServer(serverRaw, []loginProfile{{Username: "TestUser"}}, "password", x509.MarshalPKCS1PrivateKey(key), publicKey, nil, nil, DefaultDataChannel, DefaultPaddingChannel)
+	server, err := wrapConnServer(t.Context(), serverRaw, []loginProfile{{Username: "TestUser"}}, "password", x509.MarshalPKCS1PrivateKey(key), publicKey, nil, nil, DefaultDataChannel, DefaultPaddingChannel)
 	if err != nil {
 		t.Fatal(err)
 	}

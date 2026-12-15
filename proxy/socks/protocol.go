@@ -140,7 +140,7 @@ func (s *ServerSession) auth5(nMethod byte, reader io.Reader, writer io.Writer) 
 	return "", nil
 }
 
-func (s *ServerSession) handshake5(nMethod byte, reader io.Reader, writer net.Conn) (*protocol.RequestHeader, *TempUDPConn, error) {
+func (s *ServerSession) handshake5(ctx context.Context, nMethod byte, reader io.Reader, writer net.Conn) (*protocol.RequestHeader, *TempUDPConn, error) {
 	var (
 		username string
 		err      error
@@ -203,7 +203,7 @@ func (s *ServerSession) handshake5(nMethod byte, reader io.Reader, writer net.Co
 			// Use conn.LocalAddr() IP as remote address in the response by default
 			responseAddress = s.localAddress
 		}
-		udpHub, err := internet.ListenSystemPacket(context.Background(), &net.UDPAddr{IP: responseAddress.IP(), Port: 0}, nil)
+		udpHub, err := internet.ListenSystemUDP(ctx, &net.UDPAddr{IP: responseAddress.IP(), Port: 0}, nil)
 		if err != nil {
 			return nil, nil, errors.New("failed to create UDP listener").Base(err)
 		}
@@ -227,7 +227,7 @@ func (s *ServerSession) handshake5(nMethod byte, reader io.Reader, writer net.Co
 }
 
 // Handshake performs a Socks4/4a/5 handshake.
-func (s *ServerSession) Handshake(reader io.Reader, writer net.Conn) (*protocol.RequestHeader, *TempUDPConn, error) {
+func (s *ServerSession) Handshake(ctx context.Context, reader io.Reader, writer net.Conn) (*protocol.RequestHeader, *TempUDPConn, error) {
 	buffer := buf.StackNew()
 	if _, err := buffer.ReadFullFrom(reader, 2); err != nil {
 		buffer.Release()
@@ -243,7 +243,7 @@ func (s *ServerSession) Handshake(reader io.Reader, writer net.Conn) (*protocol.
 		header, err := s.handshake4(cmd, reader, writer)
 		return header, nil, err
 	case socks5Version:
-		return s.handshake5(cmd, reader, writer)
+		return s.handshake5(ctx, cmd, reader, writer)
 	default:
 		return nil, nil, errors.New("unknown Socks version: ", version)
 	}

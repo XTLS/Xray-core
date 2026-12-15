@@ -38,14 +38,15 @@ type DOHResolver struct {
 	mu      sync.Mutex
 }
 
-func NewDOHResolver(config *ResolverProto, dialer *finalmask.Dialer) (Resolver, error) {
+func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *finalmask.Dialer) (Resolver, error) {
 	if config.Worker < 1 {
 		return nil, errors.New("invalid worker")
 	}
 	if config.TlsConfig == nil {
 		return nil, errors.New("empty tls config")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	// Detach the long-lived resolver lifecycle from the initial dial ctx; Close() cancels it.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	var tr http.RoundTripper
 	var setaddr func(addr net.Addr)
 	switch {
@@ -72,7 +73,7 @@ func NewDOHResolver(config *ResolverProto, dialer *finalmask.Dialer) (Resolver, 
 				if err != nil {
 					return nil, err
 				}
-				conn, err := dialer.DialUDP(dest)
+				conn, err := dialer.DialUDP(ctx, dest)
 				if err != nil {
 					return nil, err
 				}
@@ -108,7 +109,7 @@ func NewDOHResolver(config *ResolverProto, dialer *finalmask.Dialer) (Resolver, 
 				if err != nil {
 					return nil, err
 				}
-				conn, err := dialer.DialTCP(dest)
+				conn, err := dialer.DialTCP(ctx, dest)
 				if err != nil {
 					return nil, err
 				}

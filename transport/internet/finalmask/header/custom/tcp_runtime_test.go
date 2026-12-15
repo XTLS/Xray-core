@@ -37,11 +37,11 @@ func TestDSLTCPHandshakeReusesCapturedValue(t *testing.T) {
 	defer clientRaw.Close()
 	defer serverRaw.Close()
 
-	client, err := cfg.WrapConnClient(clientRaw, nil, nil)
+	client, err := cfg.WrapConnClient(t.Context(), clientRaw, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := cfg.WrapConnServer(serverRaw)
+	server, err := cfg.WrapConnServer(t.Context(), serverRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,11 +117,11 @@ func TestDSLTCPClientRejectsMismatchedResponseSequence(t *testing.T) {
 	defer clientRaw.Close()
 	defer serverRaw.Close()
 
-	client, err := clientCfg.WrapConnClient(clientRaw, nil, nil)
+	client, err := clientCfg.WrapConnClient(t.Context(), clientRaw, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := serverCfg.WrapConnServer(serverRaw)
+	server, err := serverCfg.WrapConnServer(t.Context(), serverRaw)
 	if err != nil {
 		t.Fatal(err)
 	}

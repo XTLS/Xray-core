@@ -10,14 +10,12 @@ import (
 
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/policy"
-	"github.com/xtls/xray-core/app/proxyman"
 	. "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	core "github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/freedom"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
@@ -50,9 +48,9 @@ func TestOutboundWithoutStatCounter(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = v.Close() })
-	h := v.OutboundManager().GetHandler("tag").(*Handler)
+	h := v.Outbound.GetHandler("tag").(*Handler)
 	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{}})
-	conn, _ := h.Dial(ctx, net.TCPDestination(net.DomainAddress("localhost"), 13146))
+	conn, _ := h.DialTCP(ctx, net.TCPDestination(net.DomainAddress("localhost"), 13146))
 	_, ok := conn.(*stat.CounterConnection)
 	if ok {
 		t.Errorf("Expected conn to not be CounterConnection")
@@ -83,9 +81,9 @@ func TestOutboundWithStatCounter(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = v.Close() })
-	h := v.OutboundManager().GetHandler("tag").(*Handler)
+	h := v.Outbound.GetHandler("tag").(*Handler)
 	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{}})
-	conn, _ := h.Dial(ctx, net.TCPDestination(net.DomainAddress("localhost"), 13146))
+	conn, _ := h.DialTCP(ctx, net.TCPDestination(net.DomainAddress("localhost"), 13146))
 	_, ok := conn.(*stat.CounterConnection)
 	if !ok {
 		t.Errorf("Expected conn to be CounterConnection")
@@ -101,12 +99,13 @@ func TestTagsCache(t *testing.T) {
 	tags := sync.Map{}
 	counter := atomic.Uint64{}
 
-	ohm, err := New(context.Background(), &proxyman.OutboundConfig{})
+	instance, err := core.New(&core.Config{})
 	if err != nil {
-		t.Error("failed to create outbound handler manager")
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = instance.Close() })
 	ctx := context.Background()
-	deps := proxy.Dependencies{Policy: new(policy.Instance), Stats: new(stats.Instance)}
+	ohm := instance.Outbound
 
 	var stop_add_rm atomic.Bool
 	wg_add_rm := sync.WaitGroup{}
@@ -120,13 +119,9 @@ func TestTagsCache(t *testing.T) {
 				Tag:           tag,
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}}}),
 			}
-			if h, err := NewHandler(ctx, cfg, deps, core.NewOutboundProxy); err == nil {
-				if err := ohm.AddHandler(ctx, h); err == nil {
-					// t.Log("add handler:", tag)
-					tags.Store(tag, nil)
-				} else {
-					t.Error("failed to add handler:", tag)
-				}
+			if err := core.AddOutboundHandler(instance, cfg); err == nil {
+				// t.Log("add handler:", tag)
+				tags.Store(tag, nil)
 			} else {
 				t.Error("failed to create handler:", tag)
 			}

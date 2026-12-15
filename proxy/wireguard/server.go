@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
@@ -21,7 +22,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	xtun "github.com/xtls/xray-core/proxy/tun"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -52,32 +53,12 @@ type Server struct {
 }
 
 func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
-	deps := proxy.DependenciesFromContext(ctx)
-	p := deps.Policy
-	d := deps.Dispatcher
-
-	inbound := session.InboundFromContext(ctx)
-	content := session.ContentFromContext(ctx)
-	streamSettings := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig)
-	tag := inbound.Tag
-	var uplinkCounter stats.Counter
-	var downlinkCounter stats.Counter
-	if len(tag) > 0 && p.ForSystem().Stats.InboundUplink {
-		statsManager := deps.Stats
-		name := "inbound>>>" + tag + ">>>traffic>>>uplink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
-		if c != nil {
-			uplinkCounter = c
-		}
-	}
-	if len(tag) > 0 && p.ForSystem().Stats.InboundDownlink {
-		statsManager := deps.Stats
-		name := "inbound>>>" + tag + ">>>traffic>>>downlink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
-		if c != nil {
-			downlinkCounter = c
-		}
-	}
+	parent := proxyman.FromContext(ctx)
+	instance := runtime.MustFromContext(ctx)
+	streamSettings := parent.StreamSettings
+	tag := parent.Tag
+	uplinkCounter := parent.UplinkCounter
+	downlinkCounter := parent.DownlinkCounter
 
 	localAddresses := make([]netip.Addr, 0, len(conf.Endpoint))
 	for _, localaddress := range conf.Endpoint {
@@ -105,19 +86,19 @@ func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
 			return nil, err
 		}
 		peer := user.Account.(*MemoryAccount)
-		peer.Ctx, peer.Cancel = context.WithCancel(context.Background())
+		peer.Ctx, peer.Cancel = context.WithCancel(ctx)
 		users.Store(peer.Pub, user)
 	}
 
 	s := &Server{
 		conf:          conf,
-		ctx:           session.DetachedContext(ctx),
-		policyManager: p,
-		dispatcher:    d,
+		ctx:           ctx,
+		policyManager: instance.Policy,
+		dispatcher:    instance.Dispatcher,
 
-		tag:             inbound.Tag,
-		src:             inbound.Source,
-		sniffingRequest: content.SniffingRequest,
+		tag:             tag,
+		src:             parent.Source,
+		sniffingRequest: parent.SniffingRequest,
 		streamSettings:  streamSettings,
 		uplinkCounter:   uplinkCounter,
 		downlinkCounter: downlinkCounter,
@@ -126,7 +107,7 @@ func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
 		users: users,
 	}
 	// The stack hands its connections to s from the first packet on, which the device delivers after Start -> dev.Up.
-	tun, _, err := CreateNetTUN(localAddresses, nil, int(conf.Mtu), s)
+	tun, _, err := CreateNetTUN(ctx, localAddresses, nil, int(conf.Mtu), s)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +141,7 @@ func (s *Server) AddUser(ctx context.Context, user *protocol.MemoryUser) error {
 	if err != nil {
 		return err
 	}
-	peer.Ctx, peer.Cancel = context.WithCancel(context.Background())
+	peer.Ctx, peer.Cancel = context.WithCancel(s.ctx)
 	s.users.Store(peer.Pub, user)
 	return nil
 }
@@ -259,13 +240,13 @@ func (s *Server) Start() error {
 	if s.src.Address.Family().IsDomain() {
 		return errors.New("address is domain")
 	}
-	listenFunc := func(context.Context) (net.PacketConn, error) {
+	listenFunc := func(ctx context.Context) (net.PacketConn, error) {
 		var pktConn net.PacketConn
 		var err error
 		if s.streamSettings.FinalMask != nil {
-			pktConn, err = s.streamSettings.FinalMask.ListenPacket(context.Background(), &net.UDPAddr{IP: s.src.Address.IP(), Port: int(s.src.Port)})
+			pktConn, err = s.streamSettings.FinalMask.ListenPacket(ctx, &net.UDPAddr{IP: s.src.Address.IP(), Port: int(s.src.Port)})
 		} else {
-			pktConn, err = internet.ListenSystemPacket(context.Background(), &net.UDPAddr{IP: s.src.Address.IP(), Port: int(s.src.Port)}, s.streamSettings.SocketSettings)
+			pktConn, err = internet.ListenSystemUDP(ctx, &net.UDPAddr{IP: s.src.Address.IP(), Port: int(s.src.Port)}, s.streamSettings.SocketSettings)
 		}
 		if err != nil {
 			return nil, err
@@ -280,6 +261,7 @@ func (s *Server) Start() error {
 		return pktConn, nil
 	}
 	bind := &bind{
+		ctx:        s.ctx,
 		listenFunc: listenFunc,
 	}
 	logger := &device.Logger{
@@ -327,13 +309,10 @@ func (s *Server) Start() error {
 
 func (s *Server) HandleConnection(conn net.Conn, dest net.Destination) {
 	defer conn.Close()
-	ctx, cancel := context.WithCancel(s.ctx)
-	defer cancel()
-	ctx = c.ContextWithID(ctx, session.NewID())
 
 	remote := conn.RemoteAddr()
 	if remote == nil {
-		errors.LogError(context.Background(), "nil remote")
+		errors.LogError(s.ctx, "nil remote")
 		return
 	}
 
@@ -344,19 +323,19 @@ func (s *Server) HandleConnection(conn net.Conn, dest net.Destination) {
 	case *net.UDPAddr:
 		addr, _ = netip.AddrFromSlice(v.IP)
 	default:
-		errors.LogError(context.Background(), "invalid addr type ", reflect.TypeOf(v))
+		errors.LogError(s.ctx, "invalid addr type ", reflect.TypeOf(v))
 		return
 	}
 
-	user := s.GetUserByAddr(context.TODO(), addr)
+	user := s.GetUserByAddr(s.ctx, addr)
 	if user == nil {
-		errors.LogError(context.Background(), "nil user form ", remote, " to ", dest)
+		errors.LogError(s.ctx, "nil user form ", remote, " to ", dest)
 		return
 	}
 
-	var userCancel context.CancelFunc
-	ctx, userCancel = c.ContextWithParents(ctx, user.Account.(*MemoryAccount).Ctx)
-	defer userCancel()
+	ctx, cancel := context.WithCancel(user.Account.(*MemoryAccount).Ctx)
+	defer cancel()
+	ctx = c.ContextWithID(ctx, session.NewID())
 
 	source := net.DestinationFromAddr(remote)
 	inbound := session.Inbound{

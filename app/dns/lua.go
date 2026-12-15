@@ -51,6 +51,7 @@ func luaServers(s *DNS) []luaDNSServer {
 }
 
 func registerLua(L *lua.LState, servers []luaDNSServer, client featureDNS.Client) {
+	owner, _ := client.(*DNS)
 	L.PreloadModule("xray.dns", func(L *lua.LState) int {
 		pushIPs := xlua.NewReadOnlySlicePusher[net.IP](L)
 
@@ -75,6 +76,10 @@ func registerLua(L *lua.LState, servers []luaDNSServer, client featureDNS.Client
 				if ctx == nil {
 					L.RaiseError("server:Query requires an active DNS query")
 					return 0
+				}
+				// Router scripts use the router's context when querying a server directly.
+				if owner != nil {
+					ctx = context.WithValue(ctx, dnsKey{}, owner)
 				}
 				var ips []net.IP
 				var ttl uint32

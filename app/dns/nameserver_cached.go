@@ -48,7 +48,12 @@ func queryIP(ctx context.Context, s CachedNameserver, domain string, option dns.
 }
 
 func pull(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOption) {
-	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+	// Refresh independently of the expired query, within the DNS server lifetime.
+	root := context.WithoutCancel(ctx)
+	if _, ok := ctx.Value(dnsKey{}).(*DNS); ok {
+		root = toDnsContext(ctx, s.getCacheController().name)
+	}
+	nctx, cancel := context.WithTimeout(root, 8*time.Second)
 	defer cancel()
 
 	fetch(nctx, s, fqdn, option)

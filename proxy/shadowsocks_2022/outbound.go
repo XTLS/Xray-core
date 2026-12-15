@@ -13,7 +13,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 )
 
@@ -27,6 +27,7 @@ type Outbound struct {
 }
 
 func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
+	instance := runtime.MustFromContext(ctx)
 	method, err := GetCipherMethod(config.Method)
 	if err != nil {
 		return nil, errors.New("unsupported method: ", config.Method).Base(err)
@@ -47,7 +48,6 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
 		return nil, errors.New("failed to create udp client codec").Base(err)
 	}
 
-	deps := proxy.DependenciesFromContext(ctx)
 	return &Outbound{
 		server: net.Destination{
 			Address: config.Address.AsAddress(),
@@ -58,7 +58,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
 		pskList:       pskList,
 		finalPSK:      finalPSK,
 		udpCodec:      udpCodec,
-		policyManager: deps.Policy,
+		policyManager: instance.Policy,
 	}, nil
 }
 
@@ -80,7 +80,13 @@ func (o *Outbound) Process(ctx context.Context, link *buf.Link, dialer internet.
 
 	var conn net.Conn
 	if err := retry.ExponentialBackoff(5, 100).On(func() error {
-		rawConn, err := dialer.Dial(ctx, serverDestination)
+		var rawConn net.Conn
+		var err error
+		if network == net.Network_UDP {
+			rawConn, err = dialer.DialUDP(ctx, serverDestination)
+		} else {
+			rawConn, err = dialer.DialTCP(ctx, serverDestination)
+		}
 		if err != nil {
 			return err
 		}
@@ -91,26 +97,11 @@ func (o *Outbound) Process(ctx context.Context, link *buf.Link, dialer internet.
 	}
 	defer conn.Close()
 
-	var newCtx context.Context
-	var newCancel context.CancelFunc
-	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
-	}
-
 	sessionPolicy := o.policyManager.ForLevel(0)
 	ctx, cancel := context.WithCancel(ctx)
-	timer := signal.CancelAfterInactivity(ctx, func() {
-		cancel()
-		if newCancel != nil {
-			newCancel()
-		}
-	}, sessionPolicy.Timeouts.ConnectionIdle)
+	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 
 	ctx = policy.ContextWithBufferPolicy(ctx, sessionPolicy.Buffer)
-
-	if newCtx != nil {
-		ctx = newCtx
-	}
 
 	if network == net.Network_TCP {
 		var clientSalt [32]byte

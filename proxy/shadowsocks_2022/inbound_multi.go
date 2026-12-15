@@ -20,12 +20,13 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/common/uuid"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 type MultiUserInbound struct {
 	sync.Mutex
+	ctx           context.Context
 	networks      []net.Network
 	method        *CipherMethod
 	masterPSK     []byte
@@ -38,6 +39,7 @@ type MultiUserInbound struct {
 }
 
 func NewMultiServer(ctx context.Context, config *MultiUserServerConfig) (*MultiUserInbound, error) {
+	instance := runtime.MustFromContext(ctx)
 	networks := config.Network
 	if len(networks) == 0 {
 		networks = []net.Network{
@@ -64,8 +66,8 @@ func NewMultiServer(ctx context.Context, config *MultiUserServerConfig) (*MultiU
 		return nil, err
 	}
 
-	deps := proxy.DependenciesFromContext(ctx)
 	i := &MultiUserInbound{
+		ctx:           ctx,
 		networks:      networks,
 		method:        method,
 		masterPSK:     masterPSK,
@@ -73,7 +75,7 @@ func NewMultiServer(ctx context.Context, config *MultiUserServerConfig) (*MultiU
 		usersByEmail:  &utils.TypedSyncMap[string, *protocol.MemoryUser]{},
 		saltFilter:    antireplay.NewMapFilter[[32]byte](60),
 		udpCodec:      udpCodec,
-		policyManager: deps.Policy,
+		policyManager: instance.Policy,
 	}
 
 	for idx, user := range config.Users {
@@ -115,7 +117,7 @@ func (i *MultiUserInbound) AddUser(ctx context.Context, u *protocol.MemoryUser) 
 		return ErrBadKey
 	}
 
-	memAcc.Ctx, memAcc.Cancel = context.WithCancel(context.Background())
+	memAcc.Ctx, memAcc.Cancel = context.WithCancel(i.ctx)
 
 	pskHash := DeriveUserPSKHash(memAcc.Key)
 	i.usersByHash.Store(pskHash, u)
@@ -254,10 +256,10 @@ func (i *MultiUserInbound) processTCP(ctx context.Context, conn net.Conn, dispat
 
 	errors.LogInfo(ctx, "tunneling request to ", dest, " for user ", user.Email)
 
-	link, err := dispatcher.Dispatch(ctx, dest)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
+	link, route := routing.NewLinkPair(ctx, dispatcher)
 
 	if len(reqHeader.EarlyData) > 0 {
 		mb := buf.MergeBytes(nil, reqHeader.EarlyData)
@@ -265,6 +267,8 @@ func (i *MultiUserInbound) processTCP(ctx context.Context, conn net.Conn, dispat
 			return err
 		}
 	}
+
+	go routing.RunLink(ctx, dispatcher, dest, route)
 
 	return TransportTCP(ctx, i.policyManager.ForLevel(user.Level), reader, writer, link)
 }
@@ -298,7 +302,7 @@ func (i *MultiUserInbound) processUDP(ctx context.Context, conn stat.Connection,
 				userPSK := user.Account.(*MemoryAccount).Key
 				var err error
 				link, err = sessionItem.EnsureLink(ctx, conn, decoded.Destination, dispatcher, i.policyManager, func(replyDest net.Destination, payload []byte) ([]byte, error) {
-					return i.udpCodec.EncodeServerPacket(decoded.SessionID, userPSK, replyDest, payload)
+					return sessionItem.encodeReply(i.method, userPSK, replyDest, payload)
 				})
 				if err != nil {
 					continue

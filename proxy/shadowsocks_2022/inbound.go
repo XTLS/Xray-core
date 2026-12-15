@@ -13,7 +13,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -28,6 +28,7 @@ type Inbound struct {
 }
 
 func NewServer(ctx context.Context, config *ServerConfig) (*Inbound, error) {
+	instance := runtime.MustFromContext(ctx)
 	networks := config.Network
 	if len(networks) == 0 {
 		networks = []net.Network{
@@ -56,7 +57,6 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Inbound, error) {
 		return nil, err
 	}
 
-	deps := proxy.DependenciesFromContext(ctx)
 	return &Inbound{
 		networks:      networks,
 		method:        method,
@@ -64,7 +64,7 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Inbound, error) {
 		saltFilter:    antireplay.NewMapFilter[[32]byte](60),
 		user:          user,
 		udpCodec:      udpCodec,
-		policyManager: deps.Policy,
+		policyManager: instance.Policy,
 	}, nil
 }
 
@@ -125,10 +125,10 @@ func (i *Inbound) processTCP(ctx context.Context, conn net.Conn, dispatcher rout
 
 	errors.LogInfo(ctx, "tunneling request to ", dest)
 
-	link, err := dispatcher.Dispatch(ctx, dest)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
+	link, route := routing.NewLinkPair(ctx, dispatcher)
 
 	if len(reqHeader.EarlyData) > 0 {
 		mb := buf.MergeBytes(nil, reqHeader.EarlyData)
@@ -136,6 +136,8 @@ func (i *Inbound) processTCP(ctx context.Context, conn net.Conn, dispatcher rout
 			return err
 		}
 	}
+
+	go routing.RunLink(ctx, dispatcher, dest, route)
 
 	return TransportTCP(ctx, i.policyManager.ForLevel(uint32(i.user.Level)), reader, writer, link)
 }
@@ -162,7 +164,7 @@ func (i *Inbound) processUDP(ctx context.Context, conn stat.Connection, dispatch
 			} else {
 				var err error
 				link, err = sessionItem.EnsureLink(ctx, conn, decoded.Destination, dispatcher, i.policyManager, func(dest net.Destination, payload []byte) ([]byte, error) {
-					return i.udpCodec.EncodeServerPacket(decoded.SessionID, dest, payload)
+					return sessionItem.encodeReply(i.method, i.psk, dest, payload)
 				})
 				if err != nil {
 					continue

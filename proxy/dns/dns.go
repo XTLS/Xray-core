@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xtls/xray-core/app/dns/types"
+	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -19,17 +19,17 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
 func New(ctx context.Context, config *Config) (*Handler, error) {
+	instance := runtime.MustFromContext(ctx)
 	h := new(Handler)
-	deps := proxy.DependenciesFromContext(ctx)
-	h.fdns = deps.FakeDNS
-	if err := h.Init(config, deps.DNS, deps.Policy); err != nil {
+	h.fdns = instance.FakeDNS
+	if err := h.Init(config, instance.DNS, instance.Policy); err != nil {
 		return nil, err
 	}
 	return h, nil
@@ -171,7 +171,10 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, d internet.Dialer
 
 	conn := &outboundConn{
 		dialer: func() (stat.Connection, error) {
-			return d.Dial(ctx, dest)
+			if dest.Network == net.Network_UDP {
+				return d.DialUDP(ctx, dest)
+			}
+			return d.DialTCP(ctx, dest)
 		},
 		connReady: make(chan struct{}, 1),
 	}
@@ -206,10 +209,6 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, d internet.Dialer
 		connWriter = &dns_proto.UDPWriter{
 			Writer: buf.NewWriter(conn),
 		}
-	}
-
-	if session.TimeoutOnlyFromContext(ctx) {
-		ctx = context.Background()
 	}
 
 	ctx, cancel := context.WithCancel(ctx)

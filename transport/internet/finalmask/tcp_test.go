@@ -57,11 +57,11 @@ type layerMaskTcp struct {
 type failingWrapMask struct{}
 
 func (failingWrapMask) TCP() {}
-func (f failingWrapMask) WrapConnClient(conn net.Conn, dest *net.Destination, dialer *finalmask.Dialer) (net.Conn, error) {
+func (f failingWrapMask) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Destination, dialer *finalmask.Dialer) (net.Conn, error) {
 	return conn, nil
 }
 
-func (f failingWrapMask) WrapConnServer(conn net.Conn) (net.Conn, error) {
+func (f failingWrapMask) WrapConnServer(_ context.Context, conn net.Conn) (net.Conn, error) {
 	return nil, io.ErrClosedPipe
 }
 
@@ -231,11 +231,11 @@ func TestTCPcustomClientRejectsMismatchedServerSequence(t *testing.T) {
 	defer clientRaw.Close()
 	defer serverRaw.Close()
 
-	client, err := clientCfg.WrapConnClient(clientRaw, nil, nil)
+	client, err := clientCfg.WrapConnClient(t.Context(), clientRaw, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := serverCfg.WrapConnServer(serverRaw)
+	server, err := serverCfg.WrapConnServer(t.Context(), serverRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
