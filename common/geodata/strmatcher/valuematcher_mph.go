@@ -1,6 +1,9 @@
 package strmatcher
 
-import "runtime"
+import (
+	"runtime"
+	"slices"
+)
 
 // A MphValueMatcher is divided into three parts:
 // 1. `full` and `domain` patterns are matched by Rabin-Karp algorithm and minimal perfect hash table;
@@ -16,19 +19,39 @@ func NewMphValueMatcher() *MphValueMatcher {
 	return new(MphValueMatcher)
 }
 
+// AddDomainPattern copies a decoded domain or full pattern before the input window is reused.
+func (g *MphValueMatcher) AddDomainPattern(pattern []byte, full bool, value uint32) {
+	if g.mph == nil {
+		g.mph = NewMphMatcherGroup()
+	}
+	flag := uint32(mphDomain)
+	if full {
+		flag = mphFull
+	}
+	g.mph.add(pattern, flag, value)
+}
+
+// ReservePatterns estimates storage from the first decoded window of a large section.
+func (g *MphValueMatcher) ReservePatterns(read, remaining int) {
+	m := g.mph
+	if m == nil || read < 32<<10 || remaining < read || len(m.buf) > read {
+		return
+	}
+	// Allow for longer names later in the file. Spare record capacity can
+	// hold the bucket offsets. Cap the estimate when the sample is atypical.
+	n := int64(min(remaining, 64<<20))
+	n += n / 12
+	m.buf = slices.Grow(m.buf, int(n*int64(len(m.buf))/int64(read)))
+	m.recs = slices.Grow(m.recs, int(n*int64(len(m.recs))/int64(read)))
+}
+
 // Add implements ValueMatcher.Add.
 func (g *MphValueMatcher) Add(matcher Matcher, value uint32) {
 	switch matcher := matcher.(type) {
 	case FullMatcher:
-		if g.mph == nil {
-			g.mph = NewMphMatcherGroup()
-		}
-		g.mph.AddFullMatcher(matcher, value)
+		g.AddDomainPattern([]byte(matcher.Pattern()), true, value)
 	case DomainMatcher:
-		if g.mph == nil {
-			g.mph = NewMphMatcherGroup()
-		}
-		g.mph.AddDomainMatcher(matcher, value)
+		g.AddDomainPattern([]byte(matcher.Pattern()), false, value)
 	case SubstrMatcher:
 		if g.ac == nil {
 			g.ac = NewACAutomatonMatcherGroup()

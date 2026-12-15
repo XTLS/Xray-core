@@ -82,7 +82,7 @@ func (f *MphDomainMatcherFactory) BuildMatcher(rules []*DomainRule) (DomainMatch
 			}
 			g.Add(m, uint32(i))
 		case *DomainRule_Geosite:
-			err := loadSiteMatchers(v.Geosite, func(m strmatcher.Matcher) { g.Add(m, uint32(i)) })
+			err := loadSiteMatchers(v.Geosite, g, uint32(i))
 			if err != nil {
 				return nil, err
 			}
@@ -117,7 +117,7 @@ func (f *CompactMphDomainMatcherFactory) getOrCreateFrom(rule *GeoSiteRule) (*st
 	errors.LogDebug(context.Background(), "geodata geosite matcher cache MISS ", key)
 
 	s := strmatcher.NewMphValueMatcher()
-	if err := loadSiteMatchers(rule, func(m strmatcher.Matcher) { s.Add(m, 0) }); err != nil {
+	if err := loadSiteMatchers(rule, s, 0); err != nil {
 		return nil, err
 	}
 	if err := s.Build(); err != nil {
@@ -179,18 +179,21 @@ func (c *CompactMphDomainMatcher) MatchAny(input string) bool {
 	return c.combiner.MatchAny(input)
 }
 
-// loadSiteMatchers calls add with a matcher for every domain of the geosite rule and logs the invalid ones.
-func loadSiteMatchers(rule *GeoSiteRule, add func(strmatcher.Matcher)) error {
-	i := 0
-	return loadSite(rule.File, rule.Code, rule.Attrs, func(t Domain_Type, value []byte) {
+func loadSiteMatchers(rule *GeoSiteRule, g *strmatcher.MphValueMatcher, index uint32) error {
+	i := -1
+	return readSite(rule.File, rule.Code, rule.Attrs, func(t Domain_Type, value []byte) {
+		i++
+		if t == Domain_Full || t == Domain_Domain {
+			g.AddDomainPattern(value, t == Domain_Full, index)
+			return
+		}
 		m, err := parseDomain(&Domain{Type: t, Value: string(value)})
 		if err != nil {
 			errors.LogError(context.Background(), "ignore invalid geosite entry in ", rule.File, ":", rule.Code, " at index ", i, ", ", err)
 		} else {
-			add(m)
+			g.Add(m, index)
 		}
-		i++
-	})
+	}, g.ReservePatterns)
 }
 
 func parseDomain(d *Domain) (strmatcher.Matcher, error) {
