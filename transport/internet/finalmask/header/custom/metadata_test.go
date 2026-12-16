@@ -154,7 +154,7 @@ func TestMetadataUDPStandaloneWriteUsesRemotePort(t *testing.T) {
 	}
 	defer serverRaw.Close()
 
-	client, err := cfg.WrapPacketConnClient(clientRaw, nil, nil)
+	client, err := cfg.WrapPacketConnClient(t.Context(), clientRaw, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,11 +299,11 @@ func TestMetadataTCPHandshakeUsesEndpointPorts(t *testing.T) {
 	}
 	defer serverRaw.Close()
 
-	client, err := clientCfg.WrapConnClient(clientRaw, nil, nil)
+	client, err := clientCfg.WrapConnClient(t.Context(), clientRaw, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := serverCfg.WrapConnServer(serverRaw)
+	server, err := serverCfg.WrapConnServer(t.Context(), serverRaw)
 	if err != nil {
 		t.Fatal(err)
 	}

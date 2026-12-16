@@ -21,7 +21,7 @@ type luaRouteDNSClient struct {
 	lookup func(string, featureDNS.IPOption) ([]net.IP, uint32, error)
 }
 
-func (d *luaRouteDNSClient) LookupIP(domain string, option featureDNS.IPOption) ([]net.IP, uint32, error) {
+func (d *luaRouteDNSClient) LookupIP(_ context.Context, domain string, option featureDNS.IPOption) ([]net.IP, uint32, error) {
 	return d.lookup(domain, option)
 }
 

@@ -2,6 +2,7 @@
 package xmc
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -9,7 +10,7 @@ import (
 	"time"
 
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 const (
@@ -51,7 +52,7 @@ var protocolProbeCache = struct {
 // client does when it refreshes a server in its list, so the peer sees nothing
 // unusual. It only works when the destination speaks plain Minecraft: for a
 // destination behind another transport, set protocol_version instead.
-func probeProtocolVersion(dest *xnet.Destination, hostname string, dialer *finalmask.Dialer) (Varint, string, error) {
+func probeProtocolVersion(ctx context.Context, dest *xnet.Destination, hostname string, dialer *internet.MaskDialer) (Varint, string, error) {
 	if dest == nil {
 		return 0, "", fmt.Errorf("status probe: no destination")
 	}
@@ -59,11 +60,16 @@ func probeProtocolVersion(dest *xnet.Destination, hostname string, dialer *final
 		return 0, "", fmt.Errorf("status probe: no TCP dialer")
 	}
 
-	conn, err := dialer.DialTCP(*dest)
+	conn, err := dialer.DialTCP(ctx, *dest)
 	if err != nil {
 		return 0, "", fmt.Errorf("status probe: dial: %w", err)
 	}
-	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer func() {
+		if stop() {
+			_ = conn.Close()
+		}
+	}()
 	if err := conn.SetDeadline(time.Now().Add(protocolProbeTimeout)); err != nil {
 		return 0, "", fmt.Errorf("status probe: set deadline: %w", err)
 	}
@@ -107,7 +113,7 @@ func probeProtocolVersion(dest *xnet.Destination, hostname string, dialer *final
 
 // detectProtocolVersion returns the peer's protocol version, reusing a recent
 // probe for the same destination.
-func detectProtocolVersion(dest *xnet.Destination, hostname string, dialer *finalmask.Dialer) (Varint, string, error) {
+func detectProtocolVersion(ctx context.Context, dest *xnet.Destination, hostname string, dialer *internet.MaskDialer) (Varint, string, error) {
 	key := protocolProbeKey(dest)
 	now := time.Now()
 
@@ -118,7 +124,7 @@ func detectProtocolVersion(dest *xnet.Destination, hostname string, dialer *fina
 	}
 	protocolProbeCache.mu.Unlock()
 
-	number, name, err := probeProtocolVersion(dest, hostname, dialer)
+	number, name, err := probeProtocolVersion(ctx, dest, hostname, dialer)
 	if err != nil {
 		return 0, "", err
 	}

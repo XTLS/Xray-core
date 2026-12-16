@@ -9,6 +9,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/core/configpb"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy"
 	grpc "google.golang.org/grpc"
 )
@@ -27,7 +28,7 @@ type OutboundOperation interface {
 
 // ApplyInbound implements InboundOperation.
 func (op *AddUserOperation) ApplyInbound(ctx context.Context, handler *inbound.AlwaysOnInboundHandler) error {
-	p := handler.GetInbound()
+	p := handler.Proxy
 	um, ok := p.(proxy.UserManager)
 	if !ok {
 		return errors.New("proxy is not a UserManager")
@@ -41,7 +42,7 @@ func (op *AddUserOperation) ApplyInbound(ctx context.Context, handler *inbound.A
 
 // ApplyInbound implements InboundOperation.
 func (op *RemoveUserOperation) ApplyInbound(ctx context.Context, handler *inbound.AlwaysOnInboundHandler) error {
-	p := handler.GetInbound()
+	p := handler.Proxy
 	um, ok := p.(proxy.UserManager)
 	if !ok {
 		return errors.New("proxy is not a UserManager")
@@ -92,13 +93,13 @@ func (s *handlerServer) ListInbounds(ctx context.Context, request *ListInboundsR
 	if request.GetIsOnlyTags() {
 		for _, handler := range handlers {
 			response.Inbounds = append(response.Inbounds, &configpb.InboundHandlerConfig{
-				Tag: handler.Tag(),
+				Tag: handler.Tag,
 			})
 		}
 	} else {
 		for _, handler := range handlers {
 			response.Inbounds = append(response.Inbounds, &configpb.InboundHandlerConfig{
-				Tag:              handler.Tag(),
+				Tag:              handler.Tag,
 				ReceiverSettings: handler.ReceiverSettings(),
 				ProxySettings:    handler.ProxySettings(),
 			})
@@ -113,7 +114,7 @@ func (s *handlerServer) GetInboundUsers(ctx context.Context, request *GetInbound
 	if err != nil {
 		return nil, errors.New("failed to get handler: ", request.Tag).Base(err)
 	}
-	p := handler.GetInbound()
+	p := handler.Proxy
 	um, ok := p.(proxy.UserManager)
 	if !ok {
 		return nil, errors.New("proxy is not a UserManager")
@@ -134,7 +135,7 @@ func (s *handlerServer) GetInboundUsersCount(ctx context.Context, request *GetIn
 	if err != nil {
 		return nil, errors.New("failed to get handler: ", request.Tag).Base(err)
 	}
-	p := handler.GetInbound()
+	p := handler.Proxy
 	um, ok := p.(proxy.UserManager)
 	if !ok {
 		return nil, errors.New("proxy is not a UserManager")
@@ -200,11 +201,12 @@ func (s *service) Register(server *grpc.Server) {
 	server.RegisterService(&vCoreDesc, hs)
 }
 
-func NewService(_ context.Context, _ *Config, deps commander.Dependencies) (commander.Service, error) {
+func NewService(ctx context.Context, _ *Config) (commander.Service, error) {
+	instance := runtime.MustFromContext(ctx)
 	return &service{handlers: &handlerServer{
-		ihm:         deps.Inbound,
-		ohm:         deps.Outbound,
-		addInbound:  deps.AddInbound,
-		addOutbound: deps.AddOutbound,
+		ihm:         instance.Inbound,
+		ohm:         instance.Outbound,
+		addInbound:  instance.AddInbound,
+		addOutbound: instance.AddOutbound,
 	}}, nil
 }

@@ -11,15 +11,20 @@ import (
 
 // Validator stores valid trojan users.
 type Validator struct {
+	ctx context.Context
 	// Considering email's usage here, map + sync.Mutex/RWMutex may have better performance.
 	email utils.TypedSyncMap[string, *protocol.MemoryUser]
 	users utils.TypedSyncMap[string, *protocol.MemoryUser]
 }
 
+func NewValidator(ctx context.Context) *Validator {
+	return &Validator{ctx: ctx}
+}
+
 // Add a trojan user, Email must be empty or unique.
 func (v *Validator) Add(u *protocol.MemoryUser) error {
 	a := u.Account.(*MemoryAccount)
-	a.Ctx, a.Cancel = context.WithCancel(context.Background())
+	a.Ctx, a.Cancel = context.WithCancel(v.ctx)
 	if u.Email != "" {
 		_, loaded := v.email.LoadOrStore(strings.ToLower(u.Email), u)
 		if loaded {

@@ -41,8 +41,6 @@ func NewConnClientTCP(c *TCPConfig, raw net.Conn) (net.Conn, error) {
 	return conn, nil
 }
 
-func (c *tcpCustomClientConn) TcpMaskConn() {}
-
 func (c *tcpCustomClientConn) RawConn() net.Conn {
 	// c.wg.Wait()
 
@@ -139,8 +137,6 @@ func NewConnServerTCP(c *TCPConfig, raw net.Conn) (net.Conn, error) {
 
 	return conn, nil
 }
-
-func (c *tcpCustomServerConn) TcpMaskConn() {}
 
 func (c *tcpCustomServerConn) RawConn() net.Conn {
 	// c.wg.Wait()

@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -13,11 +14,11 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/proxy"
-	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/core/runtime"
 )
 
 type Outbound struct {
+	parent        *proxyman.Handler
 	server        net.Destination
 	method        *CipherMethod
 	pskList       [][]byte
@@ -27,6 +28,7 @@ type Outbound struct {
 }
 
 func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
+	instance := runtime.MustFromContext(ctx)
 	method, err := GetCipherMethod(config.Method)
 	if err != nil {
 		return nil, errors.New("unsupported method: ", config.Method).Base(err)
@@ -47,8 +49,8 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
 		return nil, errors.New("failed to create udp client codec").Base(err)
 	}
 
-	deps := proxy.DependenciesFromContext(ctx)
 	return &Outbound{
+		parent: proxyman.FromContext(ctx),
 		server: net.Destination{
 			Address: config.Address.AsAddress(),
 			Port:    net.Port(config.Port),
@@ -58,11 +60,11 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
 		pskList:       pskList,
 		finalPSK:      finalPSK,
 		udpCodec:      udpCodec,
-		policyManager: deps.Policy,
+		policyManager: instance.Policy,
 	}, nil
 }
 
-func (o *Outbound) Process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
+func (o *Outbound) Process(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -80,37 +82,28 @@ func (o *Outbound) Process(ctx context.Context, link *buf.Link, dialer internet.
 
 	var conn net.Conn
 	if err := retry.ExponentialBackoff(5, 100).On(func() error {
-		rawConn, err := dialer.Dial(ctx, serverDestination)
+		var rawConn net.Conn
+		var err error
+		if network == net.Network_UDP {
+			rawConn, err = o.parent.StreamSettings.FinalMask.DialUDP(ctx, serverDestination)
+		} else {
+			rawConn, err = o.parent.Transport.Dial(ctx, serverDestination)
+		}
 		if err != nil {
 			return err
 		}
-		conn = rawConn
+		conn = o.parent.WrapStatConn(rawConn)
 		return nil
 	}); err != nil {
 		return errors.New("failed to find an available destination").Base(err)
 	}
 	defer conn.Close()
 
-	var newCtx context.Context
-	var newCancel context.CancelFunc
-	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
-	}
-
 	sessionPolicy := o.policyManager.ForLevel(0)
 	ctx, cancel := context.WithCancel(ctx)
-	timer := signal.CancelAfterInactivity(ctx, func() {
-		cancel()
-		if newCancel != nil {
-			newCancel()
-		}
-	}, sessionPolicy.Timeouts.ConnectionIdle)
+	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 
 	ctx = policy.ContextWithBufferPolicy(ctx, sessionPolicy.Buffer)
-
-	if newCtx != nil {
-		ctx = newCtx
-	}
 
 	if network == net.Network_TCP {
 		var clientSalt [32]byte

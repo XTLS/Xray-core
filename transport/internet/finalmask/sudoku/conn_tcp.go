@@ -6,12 +6,12 @@ import (
 	"net"
 	"sync"
 
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 const ioBufferSize = 32 * 1024
 
-var _ finalmask.TcpMaskConn = (*wrappedConn)(nil)
+var _ internet.TcpMaskConn = (*wrappedConn)(nil)
 
 type streamDecoder interface {
 	decodeChunk(in []byte, pending []byte) ([]byte, error)
@@ -124,8 +124,6 @@ func (c *wrappedConn) Read(p []byte) (int, error) {
 func (c *wrappedConn) Write(p []byte) (int, error) {
 	return c.writer.Write(p)
 }
-
-func (c *wrappedConn) TcpMaskConn() {}
 
 func (c *wrappedConn) RawConn() net.Conn {
 	return c.Conn

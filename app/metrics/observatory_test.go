@@ -23,7 +23,7 @@ func TestBurstStatusReportsFalse(t *testing.T) {
 		{OutboundTag: "empty", HealthPing: &observatory.HealthPingMeasurementResult{}},
 		{OutboundTag: "plain"},
 	}
-	h := NewMetricsHandler(&Config{}, nil, &stats.Instance{}, observer)
+	h := NewMetricsHandler(t.Context(), &Config{}, nil, &stats.Instance{}, observer)
 	rec := httptest.NewRecorder()
 	h.httpHandler().ServeHTTP(rec, httptest.NewRequest("GET", "/debug/vars", nil))
 	var payload struct {

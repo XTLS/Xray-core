@@ -8,8 +8,7 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/proxy"
-	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/core/runtime"
 )
 
 type Loopback struct {
@@ -18,7 +17,7 @@ type Loopback struct {
 	dispatcherInstance routing.Dispatcher
 }
 
-func (l *Loopback) Process(ctx context.Context, link *buf.Link, _ internet.Dialer) error {
+func (l *Loopback) Process(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -63,6 +62,7 @@ func (l *Loopback) init(config *Config, dispatcherInstance routing.Dispatcher) e
 }
 
 func New(ctx context.Context, config *Config) (*Loopback, error) {
+	instance := runtime.MustFromContext(ctx)
 	l := new(Loopback)
-	return l, l.init(config, proxy.DependenciesFromContext(ctx).Dispatcher)
+	return l, l.init(config, instance.Dispatcher)
 }

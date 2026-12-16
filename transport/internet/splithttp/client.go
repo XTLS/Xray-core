@@ -13,6 +13,7 @@ import (
 	"github.com/apernet/quic-go/http3"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/signal/done"
@@ -31,6 +32,8 @@ type DialerClient interface {
 
 // implements splithttp.DialerClient in terms of direct network connections
 type DefaultDialerClient struct {
+	ctx             context.Context
+	cancel          context.CancelFunc
 	transportConfig *Config
 	client          *http.Client
 	closed          atomic.Bool
@@ -61,14 +64,16 @@ func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessio
 	if body != nil {
 		method = c.transportConfig.GetNormalizedUplinkHTTPMethod() // stream-up/one
 	}
-	req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), method, url, body)
+	reqCtx, cancelReq := xctx.ContextWithParents(context.WithoutCancel(ctx), c.ctx)
+	req, err := http.NewRequestWithContext(reqCtx, method, url, body)
 	if err != nil {
+		cancelReq()
 		errors.LogInfoInner(ctx, err, "failed to create HTTP request for "+url)
 		return nil, nil, nil, err
 	}
 	c.transportConfig.FillStreamRequest(req, sessionId, "")
 
-	wrc = &WaitReadCloser{wait: done.New()}
+	wrc = &WaitReadCloser{wait: done.New(), cancel: cancelReq}
 	go func() {
 		resp, err := c.client.Do(req)
 		if err != nil {
@@ -100,13 +105,15 @@ func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessio
 
 func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessionId string, seqStr string, payload buf.MultiBuffer) error {
 	method := c.transportConfig.GetNormalizedUplinkHTTPMethod()
-	req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), method, url, nil)
-	if err != nil {
-		return err
-	}
-	c.transportConfig.FillPacketRequest(req, sessionId, seqStr, payload)
-
 	if c.httpVersion != "1.1" {
+		reqCtx, cancelReq := xctx.ContextWithParents(context.WithoutCancel(ctx), c.ctx)
+		defer cancelReq()
+		req, err := http.NewRequestWithContext(reqCtx, method, url, nil)
+		if err != nil {
+			return err
+		}
+		c.transportConfig.FillPacketRequest(req, sessionId, seqStr, payload)
+
 		resp, err := c.client.Do(req)
 		if err != nil {
 			c.closed.Store(true)
@@ -120,6 +127,14 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 			return errors.New("bad status code:", resp.Status)
 		}
 	} else {
+		// HTTP/1.1 upload connections are pooled across PostPacket calls (idle timeout TBD), so do not cancel connCtx on return.
+		connCtx, _ := xctx.ContextWithParents(context.WithoutCancel(ctx), c.ctx)
+		req, err := http.NewRequestWithContext(connCtx, method, url, nil)
+		if err != nil {
+			return err
+		}
+		c.transportConfig.FillPacketRequest(req, sessionId, seqStr, payload)
+
 		// stringify the entire HTTP/1.1 request so it can be
 		// safely retried. if instead req.Write is called multiple
 		// times, the body is already drained after the first
@@ -135,7 +150,7 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 			uploadConn = c.uploadRawPool.Get()
 			newConnection := uploadConn == nil
 			if newConnection {
-				newConn, err := c.dialUploadConn(context.WithoutCancel(ctx))
+				newConn, err := c.dialUploadConn(connCtx)
 				if err != nil {
 					return err
 				}
@@ -178,8 +193,11 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 	return nil
 }
 
-// HTTP/1.1 and HTTP/2 will close itself, we only handle HTTP/3 here
 func (c *DefaultDialerClient) Close() error {
+	if c.cancel != nil {
+		c.cancel()
+	}
+	c.client.CloseIdleConnections()
 	transport := c.client.Transport
 	if h3Transport, ok := transport.(*http3.Transport); ok {
 		h3Transport.Close()
@@ -189,6 +207,7 @@ func (c *DefaultDialerClient) Close() error {
 
 type WaitReadCloser struct {
 	wait   *done.Instance
+	cancel context.CancelFunc
 	reader atomic.Pointer[io.ReadCloser]
 }
 
@@ -215,6 +234,9 @@ func (w *WaitReadCloser) Read(b []byte) (int, error) {
 
 func (w *WaitReadCloser) Close() error {
 	w.wait.Close()
+	if w.cancel != nil {
+		w.cancel()
+	}
 	if p := w.reader.Swap(nil); p != nil {
 		return (*p).Close()
 	}

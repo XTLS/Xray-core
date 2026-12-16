@@ -16,7 +16,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/uuid"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -38,6 +38,7 @@ type RelayInbound struct {
 }
 
 func NewRelayServer(ctx context.Context, config *RelayServerConfig) (*RelayInbound, error) {
+	instance := runtime.MustFromContext(ctx)
 	networks := config.Network
 	if len(networks) == 0 {
 		networks = []net.Network{
@@ -64,7 +65,6 @@ func NewRelayServer(ctx context.Context, config *RelayServerConfig) (*RelayInbou
 		return nil, err
 	}
 
-	deps := proxy.DependenciesFromContext(ctx)
 	i := &RelayInbound{
 		networks:      networks,
 		method:        method,
@@ -72,7 +72,7 @@ func NewRelayServer(ctx context.Context, config *RelayServerConfig) (*RelayInbou
 		relayBlock:    relayBlock,
 		destinations:  make(map[[AESBlockSize]byte]*relayDest),
 		udpSessions:   NewUDPSessionManager(500 * time.Second),
-		policyManager: deps.Policy,
+		policyManager: instance.Policy,
 	}
 
 	for idx, d := range config.Destinations {

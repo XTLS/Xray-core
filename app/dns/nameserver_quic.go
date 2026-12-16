@@ -32,7 +32,21 @@ type QUICNameServer struct {
 	cacheController *CacheController
 	destination     *net.Destination
 	connection      *quic.Conn
+	closed          bool
 	clientIP        net.IP
+}
+
+// Close implements common.Closable.
+func (s *QUICNameServer) Close() error {
+	s.Lock()
+	s.closed = true
+	conn := s.connection
+	s.connection = nil
+	s.Unlock()
+	if conn != nil {
+		_ = conn.CloseWithError(0, "")
+	}
+	return s.cacheController.Close()
 }
 
 // NewQUICNameServer creates DNS-over-QUIC client object for local resolving
@@ -223,9 +237,13 @@ func isActive(s *quic.Conn) bool {
 	}
 }
 
-func (s *QUICNameServer) getConnection() (*quic.Conn, error) {
+func (s *QUICNameServer) getConnection(ctx context.Context) (*quic.Conn, error) {
 	var conn *quic.Conn
 	s.RLock()
+	if s.closed {
+		s.RUnlock()
+		return nil, context.Canceled
+	}
 	conn = s.connection
 	if conn != nil && isActive(conn) {
 		s.RUnlock()
@@ -239,16 +257,19 @@ func (s *QUICNameServer) getConnection() (*quic.Conn, error) {
 
 	s.Lock()
 	defer s.Unlock()
+	if s.closed {
+		return nil, context.Canceled
+	}
 
 	var err error
-	conn, err = s.openConnection()
+	conn, err = s.openConnection(ctx)
 	if err != nil {
 		// This does not look too nice, but QUIC (or maybe quic-go)
 		// doesn't seem stable enough.
 		// Maybe retransmissions aren't fully implemented in quic-go?
 		// Anyways, the simple solution is to make a second try when
 		// it fails to open the QUIC connection.
-		conn, err = s.openConnection()
+		conn, err = s.openConnection(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -257,13 +278,13 @@ func (s *QUICNameServer) getConnection() (*quic.Conn, error) {
 	return conn, nil
 }
 
-func (s *QUICNameServer) openConnection() (*quic.Conn, error) {
+func (s *QUICNameServer) openConnection(ctx context.Context) (*quic.Conn, error) {
 	tlsConfig := tls.Config{}
 	quicConfig := &quic.Config{
 		HandshakeIdleTimeout: handshakeTimeout,
 	}
 	tlsConfig.ServerName = s.destination.Address.String()
-	conn, err := quic.DialAddr(context.Background(), s.destination.NetAddr(), tlsConfig.GetTLSConfig(tls.WithNextProto("http/1.1", http2.NextProtoTLS, NextProtoDQ)), quicConfig)
+	conn, err := quic.DialAddr(ctx, s.destination.NetAddr(), tlsConfig.GetTLSConfig(tls.WithNextProto("http/1.1", http2.NextProtoTLS, NextProtoDQ)), quicConfig)
 	log.Record(&log.AccessMessage{
 		From:   "DNS",
 		To:     s.destination,
@@ -278,7 +299,7 @@ func (s *QUICNameServer) openConnection() (*quic.Conn, error) {
 }
 
 func (s *QUICNameServer) openStream(ctx context.Context) (*quic.Stream, error) {
-	conn, err := s.getConnection()
+	conn, err := s.getConnection(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -23,12 +23,32 @@ type PublicEndpoint struct {
 	observer observatory.Observatory
 	tag      string
 	closed   bool
+	owners   int
 	access   sync.Mutex
 	workers  []*PublicWorker
 }
 
 func NewPublicEndpoint(tag string, observer observatory.Observatory) *PublicEndpoint {
-	return &PublicEndpoint{tag: tag, observer: observer}
+	return &PublicEndpoint{tag: tag, observer: observer, owners: 1}
+}
+
+// Retain shares the endpoint with another reverse account.
+func (p *PublicEndpoint) Retain() bool {
+	p.access.Lock()
+	defer p.access.Unlock()
+	if p.closed || p.owners == 0 {
+		return false
+	}
+	p.owners++
+	return true
+}
+
+// Release reports whether the last owner should unregister and close the endpoint.
+func (p *PublicEndpoint) Release() bool {
+	p.access.Lock()
+	defer p.access.Unlock()
+	p.owners--
+	return p.owners == 0
 }
 
 func (p *PublicEndpoint) Tag() string                          { return p.tag }
@@ -46,7 +66,7 @@ func (p *PublicEndpoint) Dispatch(ctx context.Context, link *buf.Link) {
 func (p *PublicEndpoint) Accept(ctx context.Context, link *buf.Link) error {
 	client := multiplex.NewClientWorker(ctx, *link, multiplex.ClientStrategy{})
 	target := net.UDPDestination(net.DomainAddress(internalDomain), 0)
-	controlCtx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: target}})
+	controlCtx := session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: target}})
 	s := multiplex.NewSession(controlCtx, &buf.Link{Writer: buf.Discard})
 	if !client.TryAdmit(controlCtx, s) {
 		client.Close()
@@ -54,7 +74,7 @@ func (p *PublicEndpoint) Accept(ctx context.Context, link *buf.Link) error {
 	}
 	worker := &PublicWorker{
 		client: client,
-		timer:  signal.CancelAfterInactivity(context.Background(), func() { client.Close() }, 24*time.Hour),
+		timer:  signal.CancelAfterInactivity(ctx, func() { client.Close() }, 24*time.Hour),
 	}
 	defer func() {
 		worker.Close()

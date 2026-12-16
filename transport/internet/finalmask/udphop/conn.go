@@ -13,14 +13,15 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/crypto"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 var pool = sync.Pool{
 	New: func() any {
-		return make([]byte, finalmask.UDPSize)
+		return make([]byte, internet.UDPSize)
 	},
 }
 
@@ -31,7 +32,9 @@ type packet struct {
 }
 
 type udpHopConn struct {
-	dialer *finalmask.Dialer
+	ctx    context.Context
+	cancel context.CancelFunc
+	dialer *internet.MaskDialer
 	local  bool
 	remote bool
 
@@ -44,16 +47,16 @@ type udpHopConn struct {
 	readDeadline  time.Time
 	writeDeadline time.Time
 
-	pre     net.PacketConn
-	cur     net.PacketConn
-	addr    *net.UDPAddr
-	readCh  chan packet
-	closeCh chan struct{}
-	wg      sync.WaitGroup
-	mu      sync.RWMutex
+	pre       net.PacketConn
+	cur       net.PacketConn
+	addr      *net.UDPAddr
+	readCh    chan packet
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+	mu        sync.RWMutex
 }
 
-func NewUDPHopConn(c *Config, dest *net.Destination, dialer *finalmask.Dialer) (net.PacketConn, error) {
+func NewUDPHopConn(ctx context.Context, c *Config, dest *net.Destination, dialer *internet.MaskDialer) (net.PacketConn, error) {
 	if c.IntervalMin < 5 || c.IntervalMax < 5 {
 		return nil, errors.New("invalid interval")
 	}
@@ -70,13 +73,15 @@ func NewUDPHopConn(c *Config, dest *net.Destination, dialer *finalmask.Dialer) (
 			dest.Port = net.Port(remotePorts[mrand.Intn(len(remotePorts))])
 		}
 	}
-	conn, err := dialer.DialUDP(*dest)
+	cur, remoteAddr, err := dialer.DialUDP(ctx, *dest)
 	if err != nil {
 		return nil, err
 	}
-	cur := conn.(*net.PacketConnWrapper).PacketConn
-	addr := conn.RemoteAddr().(*net.UDPAddr)
+	addr := remoteAddr.(*net.UDPAddr)
+	connCtx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), dialer.Owner())
 	client := &udpHopConn{
+		ctx:    connCtx,
+		cancel: cancel,
 		dialer: dialer,
 		local:  c.Local,
 		remote: c.Remote,
@@ -86,10 +91,9 @@ func NewUDPHopConn(c *Config, dest *net.Destination, dialer *finalmask.Dialer) (
 		remoteIPs:   remoteIPs,
 		remotePorts: remotePorts,
 
-		cur:     cur,
-		addr:    addr,
-		readCh:  make(chan packet),
-		closeCh: make(chan struct{}),
+		cur:    cur,
+		addr:   addr,
+		readCh: make(chan packet),
 	}
 	go client.run()
 	client.wg.Add(1)
@@ -97,21 +101,12 @@ func NewUDPHopConn(c *Config, dest *net.Destination, dialer *finalmask.Dialer) (
 	return client, nil
 }
 
-func (c *udpHopConn) closed() bool {
-	select {
-	case <-c.closeCh:
-		return true
-	default:
-		return false
-	}
-}
-
 func (c *udpHopConn) run() {
 	ticker := time.NewTicker(time.Second * time.Duration(crypto.RandBetween(c.intervalMin, c.intervalMax+1)))
 	defer ticker.Stop()
 	for {
 		select {
-		case <-c.closeCh:
+		case <-c.ctx.Done():
 			return
 		case <-ticker.C:
 			ticker.Reset(time.Second * time.Duration(crypto.RandBetween(c.intervalMin, c.intervalMax+1)))
@@ -123,7 +118,7 @@ func (c *udpHopConn) run() {
 func (c *udpHopConn) hop() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed() {
+	if c.ctx.Err() != nil {
 		return
 	}
 	oldIP := c.addr.IP
@@ -137,11 +132,15 @@ func (c *udpHopConn) hop() {
 		}
 	}
 	if c.local {
-		conn, err := c.dialer.DialUDP(net.UDPDestination(net.IPAddress(c.addr.IP), net.Port(c.addr.Port)))
+		conn, _, err := c.dialer.DialUDP(c.ctx, net.UDPDestination(net.IPAddress(c.addr.IP), net.Port(c.addr.Port)))
 		if err != nil {
 			c.addr.IP = oldIP
 			c.addr.Port = oldPort
 			errors.LogErrorInner(context.Background(), err, "hop err")
+			return
+		}
+		if c.ctx.Err() != nil {
+			_ = conn.Close()
 			return
 		}
 		conn.SetDeadline(c.deadline)
@@ -151,7 +150,7 @@ func (c *udpHopConn) hop() {
 			_ = c.pre.Close()
 		}
 		c.pre = c.cur
-		c.cur = conn.(*net.PacketConnWrapper).PacketConn
+		c.cur = conn
 		c.wg.Add(1)
 		go c.recv(c.cur)
 	}
@@ -165,14 +164,14 @@ func (c *udpHopConn) recv(conn net.PacketConn) {
 		n, addr, err := conn.ReadFrom(p)
 		if err != nil {
 			pool.Put(p[:cap(p)])
-			if c.closed() || goerrors.Is(err, stdnet.ErrClosed) {
+			if c.ctx.Err() != nil || goerrors.Is(err, stdnet.ErrClosed) {
 				return
 			}
 			var netErr net.Error
 			if goerrors.As(err, &netErr) && netErr.Timeout() {
 				select {
 				case c.readCh <- packet{err: err}:
-				case <-c.closeCh:
+				case <-c.ctx.Done():
 					return
 				}
 				continue
@@ -182,7 +181,7 @@ func (c *udpHopConn) recv(conn net.PacketConn) {
 		}
 		select {
 		case c.readCh <- packet{p: p[:n], addr: addr}:
-		case <-c.closeCh:
+		case <-c.ctx.Done():
 			pool.Put(p[:cap(p)])
 			return
 		}
@@ -203,8 +202,9 @@ func (c *udpHopConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 
 func (c *udpHopConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-	_, err = c.cur.WriteTo(p, c.addr)
+	conn, remote := c.cur, *c.addr
+	c.mu.RUnlock()
+	_, err = conn.WriteTo(p, &remote)
 	if err != nil {
 		errors.LogErrorInner(context.Background(), err, "send err")
 		return 0, err
@@ -213,18 +213,19 @@ func (c *udpHopConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 }
 
 func (c *udpHopConn) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed() {
-		return nil
-	}
-	close(c.closeCh)
-	if c.pre != nil {
-		_ = c.pre.Close()
-	}
-	_ = c.cur.Close()
-	c.wg.Wait()
-	close(c.readCh)
+	c.closeOnce.Do(func() {
+		// A hop may be waiting for the dial context while holding mu.
+		c.cancel()
+		c.mu.Lock()
+		pre, cur := c.pre, c.cur
+		c.mu.Unlock()
+		if pre != nil {
+			_ = pre.Close()
+		}
+		_ = cur.Close()
+		c.wg.Wait()
+		close(c.readCh)
+	})
 	return nil
 }
 

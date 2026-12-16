@@ -162,7 +162,7 @@ type luaDNSClient struct {
 	lookup func(string, featureDNS.IPOption) ([]net.IP, uint32, error)
 }
 
-func (c *luaDNSClient) LookupIP(domain string, option featureDNS.IPOption) ([]net.IP, uint32, error) {
+func (c *luaDNSClient) LookupIP(_ context.Context, domain string, option featureDNS.IPOption) ([]net.IP, uint32, error) {
 	return c.lookup(domain, option)
 }
 
@@ -236,8 +236,8 @@ func TestLuaDNSQueryEmptyIPs(t *testing.T) {
 			client := &luaDNSClient{lookup: func(string, featureDNS.IPOption) ([]net.IP, uint32, error) {
 				return tc.ips, 0, featureDNS.ErrEmptyResponse
 			}}
-			registerLua(L, []luaDNSServer{{query: func(_ context.Context, domain string, option featureDNS.IPOption) ([]net.IP, uint32, error) {
-				return client.LookupIP(domain, option)
+			registerLua(L, []luaDNSServer{{query: func(ctx context.Context, domain string, option featureDNS.IPOption) ([]net.IP, uint32, error) {
+				return client.LookupIP(ctx, domain, option)
 			}}}, client)
 			if err := L.DoString(`
 local dns = require("xray.dns")

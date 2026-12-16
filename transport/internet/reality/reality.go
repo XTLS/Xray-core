@@ -62,8 +62,8 @@ func (c *Conn) HandshakeAddress() net.Address {
 	return net.ParseAddress(state.ServerName)
 }
 
-func Server(c net.Conn, config *reality.Config) (net.Conn, error) {
-	realityConn, err := reality.Server(context.Background(), c, config)
+func Server(ctx context.Context, c net.Conn, config *reality.Config) (net.Conn, error) {
+	realityConn, err := reality.Server(ctx, c, config)
 	return &Conn{Conn: realityConn}, err
 }
 

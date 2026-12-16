@@ -36,6 +36,12 @@ type DoHNameServer struct {
 	clientIP        net.IP
 }
 
+// Close implements common.Closable.
+func (s *DoHNameServer) Close() error {
+	s.httpClient.CloseIdleConnections()
+	return s.cacheController.Close()
+}
+
 // NewDoHNameServer creates DOH/DOHL client object for remote/local resolving.
 func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) *DoHNameServer {
 	url.Scheme = "https"
