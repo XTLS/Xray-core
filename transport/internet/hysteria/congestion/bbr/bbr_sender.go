@@ -453,11 +453,16 @@ func (b *bbrSender) OnPacketSent(
 	b.lastSentPacket = packetNumber
 	b.bytesInFlight = bytesInFlight
 
-	if bytesInFlight == 0 {
-		b.exitingQuiescence = true
+	// quic-go already includes this packet in bytesInFlight.
+	priorInFlight := bytesInFlight
+	if isRetransmittable {
+		priorInFlight -= bytes
+		if priorInFlight == 0 {
+			b.exitingQuiescence = true
+		}
 	}
 
-	b.sampler.OnPacketSent(sentTime, packetNumber, bytes, bytesInFlight, isRetransmittable)
+	b.sampler.OnPacketSent(sentTime, packetNumber, bytes, priorInFlight, isRetransmittable)
 }
 
 // CanSend implements the SendAlgorithm interface.
