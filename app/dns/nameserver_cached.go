@@ -99,15 +99,23 @@ func doFetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IP
 	sub4, sub6 := s.getCacheController().registerSubscribers(fqdn, option)
 	defer closeSubscribers(sub4, sub6)
 
-	noResponseErrCh := make(chan error, 2)
-	onEvent := func(sub *pubsub.Subscriber) (*IPRecord, error) {
+	// Each transport reports failures without a query type. Keep them paired
+	// with the correct subscriber, and start both requests before waiting.
+	send := func(ipv4 bool) <-chan error {
+		q := option
+		q.IPv4Enable, q.IPv6Enable = ipv4, !ipv4
+		failures := make(chan error, 1)
+		s.sendQuery(ctx, failures, fqdn, q)
+		return failures
+	}
+	onEvent := func(sub *pubsub.Subscriber, failures <-chan error) (*IPRecord, error) {
 		if sub == nil {
 			return nil, nil
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case err := <-noResponseErrCh:
+		case err := <-failures:
 			return nil, err
 		case msg := <-sub.Wait():
 			sub.Close()
@@ -116,10 +124,25 @@ func doFetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IP
 	}
 
 	start := time.Now()
-	s.sendQuery(ctx, noResponseErrCh, fqdn, option)
+	var failures4, failures6 <-chan error
+	if sub4 != nil {
+		failures4 = send(true)
+	}
+	if sub6 != nil {
+		failures6 = send(false)
+	}
 
-	rec4, err4 := onEvent(sub4)
-	rec6, err6 := onEvent(sub6)
+	rec4, err4 := onEvent(sub4, failures4)
+	rec6, err6 := onEvent(sub6, failures6)
+
+	// Only narrow a completed lookup. A missing cache entry must still
+	// trigger a fetch for the requested families.
+	if err4 != nil && rec6 != nil && len(rec6.IP) > 0 {
+		option.IPv4Enable = false
+	}
+	if err6 != nil && rec4 != nil && len(rec4.IP) > 0 {
+		option.IPv6Enable = false
+	}
 
 	var errs []error
 	if err4 != nil {
