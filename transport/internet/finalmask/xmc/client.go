@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xtls/xray-core/transport/internet"
+	xctx "github.com/xtls/xray-core/common/ctx"
 )
 
 type clientConn struct {
@@ -68,7 +68,7 @@ func newClientConn(ctx context.Context, ownerCtx context.Context, c net.Conn, pr
 		return nil, fmt.Errorf("password is longer than %d bytes", MaxLegacyPasswordLength)
 	}
 	// Handshake runs lazily on the first Read/Write, after dial-only contexts (e.g. gRPC) may already be canceled.
-	connCtx, cancel := internet.WithOwnerCancel(ownerCtx, ctx)
+	connCtx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), ownerCtx)
 	return &clientConn{
 		reader:          bufio.NewReader(c),
 		writer:          c,

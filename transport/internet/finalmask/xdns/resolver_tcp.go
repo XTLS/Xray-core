@@ -5,6 +5,7 @@ import (
 	"io"
 	"sync"
 
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
@@ -28,7 +29,7 @@ func NewTCPResolver(ctx context.Context, config *ResolverProto, dialer *internet
 	if err != nil {
 		return nil, err
 	}
-	connCtx, cancel := internet.WithOwnerCancel(dialer.Owner(), ctx)
+	connCtx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), dialer.Owner())
 	r := &TCPResolver{
 		ctx:    connCtx,
 		cancel: cancel,

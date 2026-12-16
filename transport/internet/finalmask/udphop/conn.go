@@ -13,6 +13,7 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/crypto"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
@@ -77,7 +78,7 @@ func NewUDPHopConn(ctx context.Context, c *Config, dest *net.Destination, dialer
 		return nil, err
 	}
 	addr := remoteAddr.(*net.UDPAddr)
-	connCtx, cancel := internet.WithOwnerCancel(dialer.Owner(), ctx)
+	connCtx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), dialer.Owner())
 	client := &udpHopConn{
 		ctx:    connCtx,
 		cancel: cancel,

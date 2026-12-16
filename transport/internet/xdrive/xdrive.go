@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
@@ -134,7 +135,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		r := lazyRing(session, depth, ids)
 		errors.LogInfo(ctx, "opened session ", session, " in ", depth, " slots")
 		first := make(chan []byte, 1) // Slot zero can arrive after the announcement deadline.
-		connCtx, cancelConn := internet.WithOwnerCancel(streamSettings.FinalMask.OwnerCtx, ctx)
+		connCtx, cancelConn := xctx.ContextWithParents(context.WithoutCancel(ctx), streamSettings.FinalMask.OwnerCtx)
 		conn := newSlotConn(connCtx, slots, r.Up, r.Down, p, nil, first, func() {
 			cancelConn()
 			release()
@@ -169,7 +170,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		return nil, errors.New("failed to announce session ", session).Base(err)
 	}
 	errors.LogInfo(ctx, "opened session ", session)
-	connCtx, cancelConn := internet.WithOwnerCancel(streamSettings.FinalMask.OwnerCtx, ctx)
+	connCtx, cancelConn := xctx.ContextWithParents(context.WithoutCancel(ctx), streamSettings.FinalMask.OwnerCtx)
 	return newConn(connCtx, wal, uplinkPrefix(session), downlinkPrefix(session), p, false, func() {
 		cancelConn()
 		release()

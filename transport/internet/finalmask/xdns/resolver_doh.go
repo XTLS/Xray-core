@@ -14,6 +14,7 @@ import (
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
 	"github.com/xtls/xray-core/common"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
@@ -45,7 +46,7 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *internet
 		return nil, errors.New("empty tls config")
 	}
 	// Detach the long-lived resolver lifecycle from the initial dial ctx; Close() cancels it.
-	ctx, cancel := internet.WithOwnerCancel(dialer.Owner(), ctx)
+	ctx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), dialer.Owner())
 	var tr http.RoundTripper
 	var setaddr func(addr net.Addr)
 	switch {

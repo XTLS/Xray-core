@@ -31,20 +31,6 @@ func (d *MaskDialer) Owner() context.Context {
 	return d.OwnerCtx
 }
 
-// WithOwnerCancel derives a connection context that preserves values from dialCtx,
-// detaches from dialCtx cancellation, and cancels when ownerCtx is done or cancel is called.
-func WithOwnerCancel(ownerCtx, dialCtx context.Context) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(context.WithoutCancel(dialCtx))
-	if ownerCtx == nil {
-		return ctx, cancel
-	}
-	stop := context.AfterFunc(ownerCtx, cancel)
-	return ctx, func() {
-		stop()
-		cancel()
-	}
-}
-
 type TCPMask interface {
 	WrapConnClient(context.Context, net.Conn, *net.Destination, *MaskDialer) (net.Conn, error)
 	WrapConnServer(context.Context, net.Conn) (net.Conn, error)

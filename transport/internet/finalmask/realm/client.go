@@ -12,8 +12,8 @@ import (
 
 	"github.com/pion/stun/v3"
 	"github.com/xtls/xray-core/common"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/transport/internet"
 )
 
 type realmConnClient struct {
@@ -126,7 +126,7 @@ func (c *realmConnClient) getpeer(ctx context.Context) (net.PacketConn, error) {
 
 	if c.mapper != nil {
 		// Renewal belongs to the connection and its owner, not the initial dial.
-		renewCtx, cancel := internet.WithOwnerCancel(c.ownerCtx, ctx)
+		renewCtx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), c.ownerCtx)
 		c.cancel = cancel
 		c.wg.Add(1)
 		go portMapLoop(renewCtx, c.mapper, c.wg.Done)

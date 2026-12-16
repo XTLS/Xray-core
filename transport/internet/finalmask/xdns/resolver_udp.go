@@ -5,6 +5,7 @@ import (
 	"io"
 	"sync"
 
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
 )
@@ -29,7 +30,7 @@ func NewUDPResolver(ctx context.Context, config *ResolverProto, dialer *internet
 	if err != nil {
 		return nil, err
 	}
-	connCtx, cancel := internet.WithOwnerCancel(dialer.Owner(), ctx)
+	connCtx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), dialer.Owner())
 	r := &UDPResolver{
 		ctx:    connCtx,
 		cancel: cancel,
