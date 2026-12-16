@@ -29,7 +29,8 @@ import (
 )
 
 type Handler struct {
-	p *policy.Instance
+	ctx context.Context
+	p   *policy.Instance
 
 	canup *atomic.Bool
 	tnet  *Net
@@ -159,7 +160,8 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 	}
 
 	return &Handler{
-		p: instance.Policy,
+		ctx: ctx,
+		p:   instance.Policy,
 
 		canup: blockup.canup,
 		tnet:  tnet,
@@ -259,7 +261,12 @@ func (h *Handler) up(ctx context.Context) error {
 	if h.dev == nil {
 		return errors.New("closed")
 	}
-	h.bind.SetCtx(ctx)
+	// Keep dial metadata from the triggering request without binding the shared device to its cancellation.
+	upCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	defer context.AfterFunc(h.ctx, cancel)()
+	h.bind.SetCtx(upCtx)
+	defer h.bind.SetCtx(h.ctx)
 	if !h.canup.Load() {
 		h.canup.Store(true)
 	}

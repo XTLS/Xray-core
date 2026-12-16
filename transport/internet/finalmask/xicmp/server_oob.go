@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/transport/internet/finalmask"
 	"golang.org/x/net/icmp"
@@ -39,16 +38,17 @@ type record struct {
 }
 
 type xicmpConnServer struct {
-	icmp4   *icmp.PacketConn
-	icmp6   *icmp.PacketConn
-	ipv4PC  *ipv4.PacketConn
-	ipv6PC  *ipv6.PacketConn
-	ips     map[netip.Addr]struct{}
-	rec     map[string]record
-	readCh  chan packet
-	closeCh chan struct{}
-	wg      sync.WaitGroup
-	mu      sync.Mutex
+	icmp4     *icmp.PacketConn
+	icmp6     *icmp.PacketConn
+	ipv4PC    *ipv4.PacketConn
+	ipv6PC    *ipv6.PacketConn
+	ips       map[netip.Addr]struct{}
+	rec       map[string]record
+	readCh    chan packet
+	closeCh   chan struct{}
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+	mu        sync.Mutex
 }
 
 func NewConnServer(c *Config) (net.PacketConn, error) {
@@ -58,6 +58,7 @@ func NewConnServer(c *Config) (net.PacketConn, error) {
 	}
 	icmp6, err := icmp.ListenPacket("ip6:ipv6-icmp", "::")
 	if err != nil {
+		_ = icmp4.Close()
 		return nil, err
 	}
 
@@ -77,11 +78,19 @@ func NewConnServer(c *Config) (net.PacketConn, error) {
 		closeCh: make(chan struct{}),
 	}
 
-	common.Must(conn.ipv4PC.SetControlMessage(ipv4.FlagDst, true))
-	common.Must(conn.ipv6PC.SetControlMessage(ipv6.FlagDst, true))
+	if err := conn.ipv4PC.SetControlMessage(ipv4.FlagDst, true); err != nil {
+		_ = icmp4.Close()
+		_ = icmp6.Close()
+		return nil, err
+	}
+	if err := conn.ipv6PC.SetControlMessage(ipv6.FlagDst, true); err != nil {
+		_ = icmp4.Close()
+		_ = icmp6.Close()
+		return nil, err
+	}
 
+	conn.wg.Add(3)
 	go conn.clean()
-	conn.wg.Add(2)
 	go conn.recv4()
 	go conn.recv6()
 
@@ -98,6 +107,7 @@ func (c *xicmpConnServer) closed() bool {
 }
 
 func (c *xicmpConnServer) clean() {
+	defer c.wg.Done()
 	ticker := time.NewTicker(time.Minute / 2)
 	defer ticker.Stop()
 	for {
@@ -331,16 +341,13 @@ func (c *xicmpConnServer) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 }
 
 func (c *xicmpConnServer) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed() {
-		return nil
-	}
-	close(c.closeCh)
-	_ = c.icmp4.Close()
-	_ = c.icmp6.Close()
-	c.wg.Wait()
-	close(c.readCh)
+	c.closeOnce.Do(func() {
+		close(c.closeCh)
+		_ = c.icmp4.Close()
+		_ = c.icmp6.Close()
+		c.wg.Wait()
+		close(c.readCh)
+	})
 	return nil
 }
 

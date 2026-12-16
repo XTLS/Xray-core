@@ -68,7 +68,8 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 				if dispatcher != nil {
 					dnsCtx := toDnsContext(ctx, s.dohURL)
 					if h2c {
-						dnsCtx = session.ContextWithMITM(dnsCtx, session.MITM{ServerName: url.Hostname()})
+						dnsCtx = session.ContextWithMitmAlpn11(dnsCtx, false) // for insurance
+						dnsCtx = session.ContextWithMitmServerName(dnsCtx, url.Hostname())
 					}
 					link, err := dispatcher.Dispatch(dnsCtx, dest)
 					select {

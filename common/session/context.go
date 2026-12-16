@@ -15,7 +15,8 @@ const (
 	trackedConnectionErrorKey ctx.SessionKey = 6  // used by observer to get outbound error
 	timeoutOnlyKey            ctx.SessionKey = 8  // mux context's child contexts to only cancel when its own traffic times out
 	allowedNetworkKey         ctx.SessionKey = 9  // muxcool server control incoming request tcp/udp
-	mitmKey                   ctx.SessionKey = 11 // used by TLS dialer
+	mitmAlpn11Key             ctx.SessionKey = 11 // used by TLS dialer
+	mitmServerNameKey         ctx.SessionKey = 12 // used by TLS dialer
 )
 
 func ContextWithInbound(ctx context.Context, inbound *Inbound) context.Context {
@@ -133,16 +134,24 @@ func AllowedNetworkFromContext(ctx context.Context) net.Network {
 	return net.Network_Unknown
 }
 
-type MITM struct {
-	ServerName string
-	ALPN11     bool
+func ContextWithMitmAlpn11(ctx context.Context, alpn11 bool) context.Context {
+	return context.WithValue(ctx, mitmAlpn11Key, alpn11)
 }
 
-func ContextWithMITM(ctx context.Context, settings MITM) context.Context {
-	return context.WithValue(ctx, mitmKey, settings)
+func MitmAlpn11FromContext(ctx context.Context) bool {
+	if val, ok := ctx.Value(mitmAlpn11Key).(bool); ok {
+		return val
+	}
+	return false
 }
 
-func MITMFromContext(ctx context.Context) MITM {
-	settings, _ := ctx.Value(mitmKey).(MITM)
-	return settings
+func ContextWithMitmServerName(ctx context.Context, serverName string) context.Context {
+	return context.WithValue(ctx, mitmServerNameKey, serverName)
+}
+
+func MitmServerNameFromContext(ctx context.Context) string {
+	if val, ok := ctx.Value(mitmServerNameKey).(string); ok {
+		return val
+	}
+	return ""
 }

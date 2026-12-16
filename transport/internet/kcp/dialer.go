@@ -16,7 +16,7 @@ import (
 
 var globalConv = uint32(dice.RollUint16())
 
-func fetchInput(_ context.Context, input io.Reader, reader PacketReader, conn *Connection) {
+func fetchInput(input io.Reader, reader PacketReader, conn *Connection) {
 	cache := make(chan *buf.Buffer, 1024)
 	go func() {
 		for {
@@ -64,7 +64,7 @@ func DialKCP(ctx context.Context, dest net.Destination, streamSettings *internet
 		Conversation: conv,
 	}, conn, conn, kcpSettings)
 
-	go fetchInput(ctx, conn, reader, session)
+	go fetchInput(conn, reader, session)
 
 	var iConn stat.Connection = session
 
