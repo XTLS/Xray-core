@@ -33,7 +33,8 @@ func newDirectPingClient(destination string, timeout time.Duration) *pingClient 
 
 func newHTTPClient(dispatcher routing.Dispatcher, handler string, timeout time.Duration) *http.Client {
 	tr := &http.Transport{
-		DisableKeepAlives: true,
+		DisableKeepAlives:   true,
+		TLSHandshakeTimeout: timeout,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			dest, err := net.ParseDestination(network + ":" + addr)
 			if err != nil {
@@ -56,6 +57,12 @@ func newHTTPClient(dispatcher routing.Dispatcher, handler string, timeout time.D
 func (s *pingClient) MeasureDelay(ctx context.Context, httpMethod string) (time.Duration, error) {
 	if s.httpClient == nil {
 		panic("pingClient not initialized")
+	}
+
+	if s.httpClient.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, s.httpClient.Timeout)
+		defer cancel()
 	}
 
 	req, err := http.NewRequestWithContext(ctx, httpMethod, s.destination, nil)
