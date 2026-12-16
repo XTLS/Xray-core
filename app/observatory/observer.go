@@ -15,8 +15,6 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	v2net "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/common/signal/done"
-	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/transport/internet/tagged"
 	"google.golang.org/protobuf/proto"
@@ -25,11 +23,10 @@ import (
 type Observer struct {
 	config *Config
 	ctx    context.Context
+	cancel context.CancelFunc
 
 	statusLock sync.Mutex
 	status     []*OutboundStatus
-
-	finished *done.Instance
 
 	ohm        outbound.Manager
 	dispatcher routing.Dispatcher
@@ -41,21 +38,29 @@ func (o *Observer) GetObservation(ctx context.Context) (proto.Message, error) {
 
 func (o *Observer) Start() error {
 	if o.config != nil && len(o.config.SubjectSelector) != 0 {
-		o.finished = done.New()
 		go o.background()
 	}
 	return nil
 }
 
 func (o *Observer) Close() error {
-	if o.finished != nil {
-		return o.finished.Close()
-	}
+	o.cancel()
 	return nil
 }
 
+func (o *Observer) sleep(d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-o.ctx.Done():
+		return false
+	}
+}
+
 func (o *Observer) background() {
-	for !o.finished.Done() {
+	for o.ctx.Err() == nil {
 		outbounds := o.ohm.Select(o.config.SubjectSelector)
 
 		o.clearRemovedOutbounds(outbounds)
@@ -67,7 +72,9 @@ func (o *Observer) background() {
 
 		if len(outbounds) == 0 {
 			errors.LogWarning(o.ctx, "no outbound matches subjectSelector ", o.config.SubjectSelector)
-			time.Sleep(sleepTime)
+			if !o.sleep(sleepTime) {
+				return
+			}
 			continue
 		}
 
@@ -76,10 +83,9 @@ func (o *Observer) background() {
 			for _, v := range outbounds {
 				result := o.probe(v)
 				o.updateStatusForResult(v, &result)
-				if o.finished.Done() {
+				if !o.sleep(sleepTime) {
 					return
 				}
-				time.Sleep(sleepTime)
 			}
 			continue
 		}
@@ -97,11 +103,13 @@ func (o *Observer) background() {
 		for range outbounds {
 			select {
 			case <-ch:
-			case <-o.finished.Wait():
+			case <-o.ctx.Done():
 				return
 			}
 		}
-		time.Sleep(sleepTime)
+		if !o.sleep(sleepTime) {
+			return
+		}
 	}
 }
 
@@ -122,31 +130,24 @@ func (o *Observer) clearRemovedOutbounds(outbounds []string) {
 
 func (o *Observer) probe(outbound string) ProbeResult {
 	errorCollectorForRequest := newErrorCollector()
+	probeCtx, cancel := context.WithTimeout(o.ctx, time.Second*5)
+	defer cancel()
 
 	httpTransport := http.Transport{
+		DisableKeepAlives: true,
 		Proxy: func(*http.Request) (*url.URL, error) {
 			return nil, nil
 		},
 		DialContext: func(ctx context.Context, network string, addr string) (net.Conn, error) {
-			var connection net.Conn
-			taskErr := task.Run(ctx, func() error {
-				// MUST use Xray's built in context system
-				dest, err := v2net.ParseDestination(network + ":" + addr)
-				if err != nil {
-					return errors.New("cannot understand address").Base(err)
-				}
-				trackedCtx := session.TrackedConnectionError(o.ctx, errorCollectorForRequest)
-				conn, err := tagged.Dialer(trackedCtx, o.dispatcher, dest, outbound)
-				if err != nil {
-					return errors.New("cannot dial remote address ", dest).Base(err)
-				}
-				connection = conn
-				return nil
-			})
-			if taskErr != nil {
-				return nil, errors.New("cannot finish connection").Base(taskErr)
+			dest, err := v2net.ParseDestination(network + ":" + addr)
+			if err != nil {
+				return nil, errors.New("cannot understand address").Base(err)
 			}
-			return connection, nil
+			conn, err := tagged.Dialer(ctx, o.dispatcher, dest, outbound)
+			if err != nil {
+				return nil, errors.New("cannot dial remote address ", dest).Base(err)
+			}
+			return conn, nil
 		},
 		TLSHandshakeTimeout: time.Second * 5,
 	}
@@ -158,26 +159,24 @@ func (o *Observer) probe(outbound string) ProbeResult {
 		Jar:     nil,
 		Timeout: time.Second * 5,
 	}
-	var GETTime time.Duration
-	err := task.Run(o.ctx, func() error {
-		startTime := time.Now()
-		probeURL := "https://www.google.com/generate_204"
-		if o.config.ProbeUrl != "" {
-			probeURL = o.config.ProbeUrl
-		}
-		req, _ := http.NewRequest(http.MethodGet, probeURL, nil)
+	probeURL := "https://www.google.com/generate_204"
+	if o.config.ProbeUrl != "" {
+		probeURL = o.config.ProbeUrl
+	}
+	trackedCtx := session.TrackedConnectionError(probeCtx, errorCollectorForRequest)
+	startTime := time.Now()
+	req, err := http.NewRequestWithContext(trackedCtx, http.MethodGet, probeURL, nil)
+	if err == nil {
 		utils.TryDefaultHeadersWith(req.Header, "nav")
-		response, err := httpClient.Do(req)
+		var response *http.Response
+		response, err = httpClient.Do(req)
 		if err != nil {
-			return errors.New("outbound failed to relay connection").Base(err)
-		}
-		if response.Body != nil {
+			err = errors.New("outbound failed to relay connection").Base(err)
+		} else if response.Body != nil {
 			response.Body.Close()
 		}
-		endTime := time.Now()
-		GETTime = endTime.Sub(startTime)
-		return nil
-	})
+	}
+	GETTime := time.Since(startTime)
 	if err != nil {
 		errorMessage := "the outbound " + outbound + " is dead: GET request failed:" + err.Error() + "with outbound handler report underlying connection failed"
 		errors.LogInfoInner(o.ctx, errorCollectorForRequest.UnderlyingError(), errorMessage)
@@ -221,9 +220,11 @@ func (o *Observer) findStatusLocationLockHolderOnly(outbound string) int {
 }
 
 func New(ctx context.Context, config *Config, outboundManager outbound.Manager, dispatcher routing.Dispatcher) *Observer {
+	ctx, cancel := context.WithCancel(ctx)
 	return &Observer{
 		config:     config,
 		ctx:        ctx,
+		cancel:     cancel,
 		ohm:        outboundManager,
 		dispatcher: dispatcher,
 	}
