@@ -20,6 +20,9 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// FailedProbeDelay is the delay in milliseconds reported for a failed probe.
+const FailedProbeDelay = 99999999
+
 type Observer struct {
 	config *Config
 	ctx    context.Context
@@ -206,7 +209,7 @@ func (o *Observer) updateStatusForResult(outbound string, result *ProbeResult) {
 		status.LastErrorReason = ""
 	} else {
 		status.LastErrorReason = result.LastErrorReason
-		status.Delay = 99999999
+		status.Delay = FailedProbeDelay
 	}
 }
 
