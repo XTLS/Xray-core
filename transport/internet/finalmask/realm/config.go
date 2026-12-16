@@ -8,7 +8,7 @@ import (
 )
 
 func (c *Config) WrapPacketConnClient(ctx context.Context, conn net.PacketConn, dest *net.Destination, dialer *finalmask.Dialer) (net.PacketConn, error) {
-	return NewConnClient(ctx, c, conn)
+	return NewConnClient(ctx, dialer.Owner(), c, conn)
 }
 
 func (c *Config) WrapPacketConnServer(ctx context.Context, conn net.PacketConn) (net.PacketConn, error) {

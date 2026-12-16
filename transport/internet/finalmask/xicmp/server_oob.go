@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/common/errors"
@@ -46,12 +47,16 @@ type xicmpConnServer struct {
 	rec       map[string]record
 	readCh    chan packet
 	closeCh   chan struct{}
+	stopOwner atomic.Pointer[func() bool]
 	closeOnce sync.Once
 	wg        sync.WaitGroup
 	mu        sync.Mutex
 }
 
-func NewConnServer(c *Config) (net.PacketConn, error) {
+func NewConnServer(ctx context.Context, c *Config) (net.PacketConn, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	icmp4, err := icmp.ListenPacket("ip4:icmp", "0.0.0.0")
 	if err != nil {
 		return nil, err
@@ -93,6 +98,15 @@ func NewConnServer(c *Config) (net.PacketConn, error) {
 	go conn.clean()
 	go conn.recv4()
 	go conn.recv6()
+	if ctx != nil {
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		conn.stopOwner.Store(&stop)
+		if conn.closed() {
+			if s := conn.stopOwner.Swap(nil); s != nil {
+				(*s)()
+			}
+		}
+	}
 
 	return conn, nil
 }
@@ -342,6 +356,9 @@ func (c *xicmpConnServer) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 
 func (c *xicmpConnServer) Close() error {
 	c.closeOnce.Do(func() {
+		if stop := c.stopOwner.Swap(nil); stop != nil {
+			(*stop)()
+		}
 		close(c.closeCh)
 		_ = c.icmp4.Close()
 		_ = c.icmp6.Close()

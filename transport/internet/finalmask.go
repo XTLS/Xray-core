@@ -42,6 +42,7 @@ func PacketConnFromConn(conn net.Conn) (net.PacketConn, net.Addr) {
 // A zero-value FinalMask dials and listens directly via system dialer/listener.
 type FinalMask struct {
 	SocketSettings *SocketConfig
+	OwnerCtx       context.Context
 
 	tcpMasks []finalmask.TCPMask
 	udpMasks []finalmask.UDPMask
@@ -74,6 +75,7 @@ func (fm FinalMask) dialBaseUDPPacket(ctx context.Context, dest net.Destination)
 
 func (fm FinalMask) maskDialer() *finalmask.Dialer {
 	return &finalmask.Dialer{
+		OwnerCtx: fm.OwnerCtx,
 		DialTCP: func(ctx context.Context, dest net.Destination) (net.Conn, error) {
 			return DialSystem(ctx, dest, fm.SocketSettings)
 		},

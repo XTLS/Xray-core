@@ -29,7 +29,7 @@ func NewUDPResolver(ctx context.Context, config *ResolverProto, dialer *finalmas
 	if err != nil {
 		return nil, err
 	}
-	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	connCtx, cancel := finalmask.WithOwnerCancel(dialer.Owner(), ctx)
 	r := &UDPResolver{
 		ctx:    connCtx,
 		cancel: cancel,

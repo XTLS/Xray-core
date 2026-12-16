@@ -16,9 +16,9 @@ func (c *Config) WrapPacketConnClient(_ context.Context, conn net.PacketConn, de
 	if dest.Address.Family().IsDomain() && len(c.IPs) == 0 {
 		return nil, errors.New("empty ip addresses")
 	}
-	return NewConnClient(c, dest)
+	return NewConnClient(dialer.Owner(), c, dest)
 }
 
-func (c *Config) WrapPacketConnServer(_ context.Context, conn net.PacketConn) (net.PacketConn, error) {
-	return NewConnServer(c)
+func (c *Config) WrapPacketConnServer(ctx context.Context, conn net.PacketConn) (net.PacketConn, error) {
+	return NewConnServer(ctx, c)
 }

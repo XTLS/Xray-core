@@ -357,6 +357,7 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 		d.mu.Lock()
 		if streamSettings.DownloadSettings == nil {
 			streamSettings.DownloadSettings = common.Must2(internet.ToMemoryStreamConfig(transportConfiguration.DownloadSettings))
+			streamSettings.DownloadSettings.FinalMask.OwnerCtx = d.ctx
 			if streamSettings.SocketSettings != nil && streamSettings.SocketSettings.Penetrate {
 				streamSettings.DownloadSettings.SocketSettings = streamSettings.SocketSettings
 			}

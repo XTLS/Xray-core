@@ -28,7 +28,7 @@ func NewTCPResolver(ctx context.Context, config *ResolverProto, dialer *finalmas
 	if err != nil {
 		return nil, err
 	}
-	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	connCtx, cancel := finalmask.WithOwnerCancel(dialer.Owner(), ctx)
 	r := &TCPResolver{
 		ctx:    connCtx,
 		cancel: cancel,

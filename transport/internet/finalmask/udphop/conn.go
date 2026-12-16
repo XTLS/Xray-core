@@ -77,7 +77,7 @@ func NewUDPHopConn(ctx context.Context, c *Config, dest *net.Destination, dialer
 		return nil, err
 	}
 	addr := remoteAddr.(*net.UDPAddr)
-	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	connCtx, cancel := finalmask.WithOwnerCancel(dialer.Owner(), ctx)
 	client := &udpHopConn{
 		ctx:    connCtx,
 		cancel: cancel,

@@ -13,11 +13,13 @@ import (
 	"github.com/pion/stun/v3"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/transport/internet/finalmask"
 )
 
 type realmConnClient struct {
-	wg     sync.WaitGroup
-	cancel context.CancelFunc
+	wg       sync.WaitGroup
+	ownerCtx context.Context
+	cancel   context.CancelFunc
 	net.PacketConn
 	peer *net.UDPAddr
 
@@ -31,7 +33,7 @@ type realmConnClient struct {
 	punchInterval time.Duration
 }
 
-func NewConnClient(ctx context.Context, config *Config, raw net.PacketConn) (net.PacketConn, error) {
+func NewConnClient(ctx context.Context, ownerCtx context.Context, config *Config, raw net.PacketConn) (net.PacketConn, error) {
 	family := Family_Dual
 	switch config.IPMode {
 	case "dual":
@@ -55,6 +57,7 @@ func NewConnClient(ctx context.Context, config *Config, raw net.PacketConn) (net
 	}
 
 	conn := &realmConnClient{
+		ownerCtx:   ownerCtx,
 		PacketConn: raw,
 
 		realmClient:   NewClient(config.Scheme, config.Host, config.Port, config.Token, config.TlsConfig),
@@ -122,8 +125,8 @@ func (c *realmConnClient) getpeer(ctx context.Context) (net.PacketConn, error) {
 	errors.LogDebug(context.Background(), "[realm] punch peer ", peer, " with ", time.Since(start))
 
 	if c.mapper != nil {
-		// Renewal belongs to the connection, not the initial dial.
-		renewCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		// Renewal belongs to the connection and its owner, not the initial dial.
+		renewCtx, cancel := finalmask.WithOwnerCancel(c.ownerCtx, ctx)
 		c.cancel = cancel
 		c.wg.Add(1)
 		go portMapLoop(renewCtx, c.mapper, c.wg.Done)

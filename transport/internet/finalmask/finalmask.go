@@ -11,9 +11,31 @@ const (
 )
 
 type Dialer struct {
-	Source  net.Addr
-	DialTCP func(context.Context, net.Destination) (net.Conn, error)
-	DialUDP func(context.Context, net.Destination) (net.PacketConn, net.Addr, error)
+	OwnerCtx context.Context
+	Source   net.Addr
+	DialTCP  func(context.Context, net.Destination) (net.Conn, error)
+	DialUDP  func(context.Context, net.Destination) (net.PacketConn, net.Addr, error)
+}
+
+func (d *Dialer) Owner() context.Context {
+	if d == nil {
+		return nil
+	}
+	return d.OwnerCtx
+}
+
+// WithOwnerCancel derives a connection context that preserves values from dialCtx,
+// detaches from dialCtx cancellation, and cancels when ownerCtx is done or cancel is called.
+func WithOwnerCancel(ownerCtx, dialCtx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(dialCtx))
+	if ownerCtx == nil {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(ownerCtx, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
 }
 
 type TCPMask interface {

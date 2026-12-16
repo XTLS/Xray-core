@@ -108,6 +108,7 @@ func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, pm 
 
 	handlerCtx, cancel := context.WithCancel(context.WithValue(ctx, handlerKey{}, h))
 	h.Ctx = handlerCtx
+	mss.FinalMask.OwnerCtx = h.Ctx
 	transportDialer, err := transport.NewDialer(h.Ctx, mss)
 	if err != nil {
 		cancel()

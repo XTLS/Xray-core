@@ -18,6 +18,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/finalmask"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -134,7 +135,11 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		r := lazyRing(session, depth, ids)
 		errors.LogInfo(ctx, "opened session ", session, " in ", depth, " slots")
 		first := make(chan []byte, 1) // Slot zero can arrive after the announcement deadline.
-		conn := newSlotConn(context.WithoutCancel(ctx), slots, r.Up, r.Down, p, nil, first, release)
+		connCtx, cancelConn := finalmask.WithOwnerCancel(streamSettings.FinalMask.OwnerCtx, ctx)
+		conn := newSlotConn(connCtx, slots, r.Up, r.Down, p, nil, first, func() {
+			cancelConn()
+			release()
+		})
 		conn.publishWG.Go(func() {
 			announce, _ := json.Marshal(r)
 			file := driveFile{}
@@ -165,7 +170,11 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		return nil, errors.New("failed to announce session ", session).Base(err)
 	}
 	errors.LogInfo(ctx, "opened session ", session)
-	return newConn(context.WithoutCancel(ctx), wal, uplinkPrefix(session), downlinkPrefix(session), p, false, release), nil
+	connCtx, cancelConn := finalmask.WithOwnerCancel(streamSettings.FinalMask.OwnerCtx, ctx)
+	return newConn(connCtx, wal, uplinkPrefix(session), downlinkPrefix(session), p, false, func() {
+		cancelConn()
+		release()
+	}), nil
 }
 
 type Listener struct {

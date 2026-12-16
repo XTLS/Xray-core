@@ -11,6 +11,7 @@ import (
 	mrand "math/rand"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 	_ "unsafe"
 
@@ -46,12 +47,16 @@ type xicmpConnClient struct {
 	seq       int
 	readCh    chan packet
 	closeCh   chan struct{}
+	stopOwner atomic.Pointer[func() bool]
 	closeOnce sync.Once
 	wg        sync.WaitGroup
 	mu        sync.Mutex
 }
 
-func NewConnClient(c *Config, dest *net.Destination) (net.PacketConn, error) {
+func NewConnClient(ownerCtx context.Context, c *Config, dest *net.Destination) (net.PacketConn, error) {
+	if ownerCtx != nil && ownerCtx.Err() != nil {
+		return nil, ownerCtx.Err()
+	}
 	var icmp4, icmp6 *icmp.PacketConn
 	var err4, err6 error
 	if c.DGRAM {
@@ -102,6 +107,15 @@ func NewConnClient(c *Config, dest *net.Destination) (net.PacketConn, error) {
 	conn.wg.Add(2)
 	go conn.recv4()
 	go conn.recv6()
+	if ownerCtx != nil {
+		stop := context.AfterFunc(ownerCtx, func() { _ = conn.Close() })
+		conn.stopOwner.Store(&stop)
+		if conn.closed() {
+			if s := conn.stopOwner.Swap(nil); s != nil {
+				(*s)()
+			}
+		}
+	}
 
 	return conn, nil
 }
@@ -309,6 +323,9 @@ func (c *xicmpConnClient) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 
 func (c *xicmpConnClient) Close() error {
 	c.closeOnce.Do(func() {
+		if stop := c.stopOwner.Swap(nil); stop != nil {
+			(*stop)()
+		}
 		close(c.closeCh)
 		_ = c.icmp4.Close()
 		_ = c.icmp6.Close()

@@ -112,7 +112,7 @@ func (c *Config) WrapConnClient(ctx context.Context, conn net.Conn, dest *net.De
 		rsaPublicKey = c.RsaPublicKey
 	}
 
-	cc, err := newClientConn(ctx, conn, protocol, profiles, c.Password, rsaPublicKey, c.Hostname, paddingSchedule, auth, dataChannel, paddingChannel)
+	cc, err := newClientConn(ctx, dialer.Owner(), conn, protocol, profiles, c.Password, rsaPublicKey, c.Hostname, paddingSchedule, auth, dataChannel, paddingChannel)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}

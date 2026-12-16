@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/xtls/xray-core/transport/internet/finalmask"
 )
 
 type clientConn struct {
@@ -55,7 +57,7 @@ var (
 	clientStateProxy     clientState = 2
 )
 
-func newClientConn(ctx context.Context, c net.Conn, protocol protocolVersion, profiles []loginProfile, password string, rsaPublicKey []byte, hostname string, paddingSchedule []paddingTurn, yggdrasil *yggdrasilAuth, dataChannel, paddingChannel string) (*clientConn, error) {
+func newClientConn(ctx context.Context, ownerCtx context.Context, c net.Conn, protocol protocolVersion, profiles []loginProfile, password string, rsaPublicKey []byte, hostname string, paddingSchedule []paddingTurn, yggdrasil *yggdrasilAuth, dataChannel, paddingChannel string) (*clientConn, error) {
 	if len(rsaPublicKey) == 0 && yggdrasil == nil {
 		return nil, fmt.Errorf("empty rsa public key")
 	}
@@ -66,7 +68,7 @@ func newClientConn(ctx context.Context, c net.Conn, protocol protocolVersion, pr
 		return nil, fmt.Errorf("password is longer than %d bytes", MaxLegacyPasswordLength)
 	}
 	// Handshake runs lazily on the first Read/Write, after dial-only contexts (e.g. gRPC) may already be canceled.
-	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	connCtx, cancel := finalmask.WithOwnerCancel(ownerCtx, ctx)
 	return &clientConn{
 		reader:          bufio.NewReader(c),
 		writer:          c,
