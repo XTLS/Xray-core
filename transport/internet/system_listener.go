@@ -6,18 +6,63 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/pires/go-proxyproto"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/transport/internet/stat"
 )
+
+// ConnHandler receives a connection and its context, derived from the listener context.
+type ConnHandler func(ctx context.Context, conn stat.Connection)
+
+type ListenFunc func(ctx context.Context, address net.Address, port net.Port, settings *MemoryStreamConfig, handler ConnHandler) (Listener, error)
+
+type Listener interface {
+	Close() error
+	Addr() net.Addr
+}
+
+type onceCloseListener struct {
+	net.Listener
+	close func() error
+}
+
+func (l *onceCloseListener) Close() error { return l.close() }
+
+// NewOnceCloseListener lets the transport and its server close the same
+// listener without running the underlying Close more than once.
+func NewOnceCloseListener(listener net.Listener) net.Listener {
+	return &onceCloseListener{Listener: listener, close: sync.OnceValue(listener.Close)}
+}
 
 var effectiveListener = DefaultListener{}
 
 type DefaultListener struct {
 	controllers []func(network, address string, c syscall.RawConn) error
+}
+
+// FileLocker is UDS access lock
+type FileLocker struct {
+	path string
+	file *os.File
+}
+
+// ListenSystemTCP listens on a local address for incoming TCP connections.
+//
+// xray:api:beta
+func ListenSystemTCP(ctx context.Context, addr net.Addr, sockopt *SocketConfig) (net.Listener, error) {
+	return effectiveListener.Listen(ctx, addr, sockopt)
+}
+
+// ListenSystemUDP listens on a local address for incoming UDP connections.
+//
+// xray:api:beta
+func ListenSystemUDP(ctx context.Context, addr net.Addr, sockopt *SocketConfig) (net.PacketConn, error) {
+	return effectiveListener.ListenPacket(ctx, addr, sockopt)
 }
 
 func getControlFunc(ctx context.Context, sockopt *SocketConfig, controllers []func(network, address string, c syscall.RawConn) error) func(network, address string, c syscall.RawConn) error {

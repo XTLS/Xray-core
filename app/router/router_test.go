@@ -167,7 +167,7 @@ func TestIPOnDemand(t *testing.T) {
 	defer mockCtl.Finish()
 
 	mockDNS := mocks.NewDNSClient(mockCtl)
-	mockDNS.EXPECT().LookupIP(gomock.Eq("example.com"), dns.IPOption{
+	mockDNS.EXPECT().LookupIP(gomock.Any(), gomock.Eq("example.com"), dns.IPOption{
 		IPv4Enable: true,
 		IPv6Enable: true,
 		FakeEnable: false,
@@ -211,7 +211,7 @@ func TestIPIfNonMatchDomain(t *testing.T) {
 	defer mockCtl.Finish()
 
 	mockDNS := mocks.NewDNSClient(mockCtl)
-	mockDNS.EXPECT().LookupIP(gomock.Eq("example.com"), dns.IPOption{
+	mockDNS.EXPECT().LookupIP(gomock.Any(), gomock.Eq("example.com"), dns.IPOption{
 		IPv4Enable: true,
 		IPv6Enable: true,
 		FakeEnable: false,
@@ -381,7 +381,7 @@ end`)
 		t.Fatal(err)
 	}
 	defer instance.Close()
-	r := instance.Router()
+	r := instance.Router
 	route, err := r.PickRoute(routing_session.AsRoutingContext(session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: net.TCPDestination(net.DomainAddress("example.com"), 80)}})))
 	if err != nil || route.GetOutboundTag() != "direct" || route.GetRuleTag() != "outer-route" {
 		t.Fatalf("nested DNS routing = %v, %v", route, err)

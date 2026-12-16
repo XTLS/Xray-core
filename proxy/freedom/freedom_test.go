@@ -33,7 +33,7 @@ func TestUnconditionalBlockFastPath(t *testing.T) {
 				Writer: &buf.BufferToBytesWriter{Writer: &output},
 			}
 			// An unconditional block must finish without touching the dialer or resolving the domain.
-			if err := h.Process(ctx, link, nil); err != nil {
+			if err := h.Process(ctx, link); err != nil {
 				t.Fatal(err)
 			}
 			if output.String() != reply {

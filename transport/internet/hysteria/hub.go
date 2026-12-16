@@ -17,6 +17,7 @@ import (
 	"github.com/apernet/quic-go/http3"
 	"github.com/apernet/quic-go/quicvarint"
 	"github.com/xtls/xray-core/common"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
@@ -30,6 +31,7 @@ import (
 type httpHandler struct {
 	sync.Mutex
 
+	ctx         context.Context
 	validator   *account.Validator
 	config      *Config
 	masqHandler http.Handler
@@ -93,12 +95,12 @@ func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
 
 			if h.validator != nil {
 				udpSM := &udpSessionManager{
+					ctx:  ContextWithUser(h.ctx, h.user),
 					conn: h.conn,
 					m:    make(map[uint32]*InterConn),
 
 					addConn:        h.addConn,
 					udpIdleTimeout: time.Duration(h.config.UdpIdleTimeout) * time.Second,
-					user:           h.user,
 				}
 				go udpSM.clean()
 				go udpSM.run()
@@ -122,7 +124,13 @@ func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *httpHandler) StreamDispatcher(ft http3.FrameType, stream *quic.Stream, err error) (bool, error) {
-	if err != nil || !h.auth {
+	if err != nil {
+		return false, nil
+	}
+	h.Lock()
+	auth, user := h.auth, h.user
+	h.Unlock()
+	if !auth {
 		return false, nil
 	}
 
@@ -132,12 +140,11 @@ func (h *httpHandler) StreamDispatcher(ft http3.FrameType, stream *quic.Stream, 
 			return false, err
 		}
 
-		h.addConn(&interConn{
+		h.addConn(ContextWithUser(h.ctx, user), &interConn{
 			stream: stream,
 			local:  h.conn.LocalAddr(),
 			remote: h.conn.RemoteAddr(),
 
-			user: h.user,
 			lock: make(chan struct{}, 1),
 		})
 		return true, nil
@@ -147,6 +154,7 @@ func (h *httpHandler) StreamDispatcher(ft http3.FrameType, stream *quic.Stream, 
 }
 
 type Listener struct {
+	ctx         context.Context
 	validator   *account.Validator
 	config      *Config
 	masqHandler http.Handler
@@ -159,7 +167,10 @@ type Listener struct {
 }
 
 func (l *Listener) handleClient(conn *quic.Conn) {
+	clientCtx, cancel := xctx.ContextWithParents(l.ctx, conn.Context())
+	defer cancel()
 	handler := &httpHandler{
+		ctx:         clientCtx,
 		validator:   l.validator,
 		config:      l.config,
 		masqHandler: l.masqHandler,
@@ -173,15 +184,15 @@ func (l *Listener) handleClient(conn *quic.Conn) {
 	}
 	err := h3s.ServeQUICConn(conn)
 	_ = conn.CloseWithError(closeErrCodeOK, "")
-	errors.LogDebug(context.Background(), conn.RemoteAddr(), " ServeQUICConn exited with ", err)
+	errors.LogDebug(clientCtx, conn.RemoteAddr(), " ServeQUICConn exited with ", err)
 }
 
 func (l *Listener) keepAccepting() {
 	for {
-		conn, err := l.listener.Accept(context.Background())
+		conn, err := l.listener.Accept(l.ctx)
 		if err != nil {
-			if err != quic.ErrServerClosed {
-				errors.LogErrorInner(context.Background(), err, "failed to serve hysteria")
+			if err != quic.ErrServerClosed && l.ctx.Err() == nil {
+				errors.LogErrorInner(l.ctx, err, "failed to serve hysteria")
 			}
 			break
 		}
@@ -262,7 +273,7 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 			Transport:  transport,
 			BufferPool: newMasqueradeProxyBufferPool(),
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				errors.LogErrorInner(context.Background(), err, "HTTP reverse proxy error")
+				errors.LogErrorInner(ctx, err, "HTTP reverse proxy error")
 				w.WriteHeader(http.StatusBadGateway)
 			},
 		}
@@ -321,13 +332,7 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 		quicConfig.MaxIncomingStreams = 1024
 	}
 
-	var pktConn net.PacketConn
-	var err error
-	if streamSettings.FinalMask != nil {
-		pktConn, err = streamSettings.FinalMask.ListenPacket(context.Background(), &net.UDPAddr{IP: address.IP(), Port: int(port)})
-	} else {
-		pktConn, err = internet.ListenSystemPacket(context.Background(), &net.UDPAddr{IP: address.IP(), Port: int(port)}, streamSettings.SocketSettings)
-	}
+	pktConn, err := streamSettings.FinalMask.ListenUDP(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)})
 	if err != nil {
 		return nil, err
 	}
@@ -348,6 +353,7 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 	}
 
 	l := &Listener{
+		ctx:         ctx,
 		validator:   validator,
 		config:      config,
 		masqHandler: masqHandler,

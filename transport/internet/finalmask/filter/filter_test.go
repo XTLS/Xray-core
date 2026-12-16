@@ -11,7 +11,7 @@ import (
 	"github.com/pires/go-proxyproto"
 	"github.com/xtls/xray-core/common/geodata"
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 func TestTCPFilterBeforeOtherMasks(t *testing.T) {
@@ -25,9 +25,8 @@ func TestTCPFilterBeforeOtherMasks(t *testing.T) {
 			allowed6 := sourceConn("2001:db8:1::1")
 			raw := &testListener{conns: []net.Conn{blocked4, blocked6, unknown, missing, allowed, allowed6}}
 			spy := new(recordMask)
-			fm := finalmask.NewFinalMask([]finalmask.TCPMask{spy, policy.config}, nil, nil,
-				func(context.Context, net.Addr) (net.Listener, error) { return raw, nil }, nil, nil)
-			l, err := fm.Listen(context.Background(), &net.TCPAddr{})
+			fm := internet.NewFinalMask([]internet.TCPMask{spy, policy.config}, nil, nil)
+			l, err := fm.WrapTCPListener(context.Background(), raw)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -125,9 +124,8 @@ func TestUDPFilter(t *testing.T) {
 				{data: []byte("allowed6"), addr: allowed6},
 				{data: []byte("blocked again"), addr: &net.UDPAddr{IP: net.ParseIP("192.0.2.2"), Port: 1234}},
 			}}
-			fm := finalmask.NewFinalMask(nil, []finalmask.UDPMask{policy.config}, nil, nil, nil,
-				func(context.Context, net.Addr) (net.PacketConn, error) { return raw, nil })
-			conn, err := fm.ListenPacket(context.Background(), &net.UDPAddr{})
+			fm := internet.NewFinalMask(nil, []internet.UDPMask{policy.config}, nil)
+			conn, err := fm.WrapUDPPacketConn(context.Background(), raw)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -169,7 +167,7 @@ func TestEmptyFilter(t *testing.T) {
 		if l, err := empty.Listen(rawListener); err != nil || l != rawListener {
 			t.Fatal("an empty TCP filter should preserve the listener")
 		}
-		if conn, err := empty.WrapPacketConnServer(rawPacket, nil, nil); err != nil || conn != rawPacket {
+		if conn, err := empty.WrapPacketConnServer(t.Context(), rawPacket); err != nil || conn != rawPacket {
 			t.Fatal("an empty UDP filter should preserve the socket")
 		}
 	}
@@ -191,7 +189,7 @@ func TestUDPFilterReadError(t *testing.T) {
 				t.Run(test.name, func(t *testing.T) {
 					source := test.source
 					raw := &testPacketConn{reads: []datagram{{data: []byte("partial"), addr: source, err: io.ErrShortBuffer}}}
-					conn, err := policy.config.WrapPacketConnServer(raw, nil, nil)
+					conn, err := policy.config.WrapPacketConnServer(t.Context(), raw)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -301,11 +299,11 @@ func (c *testPacketConn) Close() error { c.closed = true; return nil }
 
 type recordMask struct{ seen []net.Conn }
 
-func (m *recordMask) WrapConnClient(c net.Conn, _ *xnet.Destination, _ *finalmask.Dialer) (net.Conn, error) {
+func (m *recordMask) WrapConnClient(_ context.Context, c net.Conn, _ *xnet.Destination, _ *internet.MaskDialer) (net.Conn, error) {
 	return c, nil
 }
 
-func (m *recordMask) WrapConnServer(c net.Conn) (net.Conn, error) {
+func (m *recordMask) WrapConnServer(_ context.Context, c net.Conn) (net.Conn, error) {
 	m.seen = append(m.seen, c)
 	return c, nil
 }

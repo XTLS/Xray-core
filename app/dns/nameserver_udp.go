@@ -19,7 +19,6 @@ import (
 	udp_proto "github.com/xtls/xray-core/common/protocol/udp"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/udp"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -29,7 +28,7 @@ type ClassicNameServer struct {
 	cacheController *CacheController
 	address         *net.Destination
 	requests        map[uint16]*udpDnsRequest
-	udpServer       *udp.Dispatcher
+	udpServer       *routing.UDPDispatcher
 	requestsCleanup *task.Periodic
 	reqID           uint32
 	clientIP        net.IP
@@ -57,10 +56,15 @@ func NewClassicNameServer(address net.Destination, dispatcher routing.Dispatcher
 		Interval: time.Minute,
 		Execute:  s.RequestsCleanup,
 	}
-	s.udpServer = udp.NewDispatcher(dispatcher, s.HandleResponse)
+	s.udpServer = routing.NewUDPDispatcher(dispatcher, s.HandleResponse)
 
 	errors.LogInfo(context.Background(), "DNS: created UDP client initialized for ", address.NetAddr())
 	return s
+}
+
+// Close implements common.Closable.
+func (s *ClassicNameServer) Close() error {
+	return errors.Combine(s.udpServer.Close(), s.requestsCleanup.Close(), s.cacheController.Close())
 }
 
 // NewUDPNameServer creates a UDP DNS client from a URL.

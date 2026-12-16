@@ -8,8 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xtls/xray-core/app/dns/types"
+	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -19,17 +20,18 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/proxy"
-	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
 func New(ctx context.Context, config *Config) (*Handler, error) {
-	h := new(Handler)
-	deps := proxy.DependenciesFromContext(ctx)
-	h.fdns = deps.FakeDNS
-	if err := h.Init(config, deps.DNS, deps.Policy); err != nil {
+	instance := runtime.MustFromContext(ctx)
+	h := &Handler{
+		parent: proxyman.FromContext(ctx),
+		fdns:   instance.FakeDNS,
+	}
+	if err := h.Init(config, instance.DNS, instance.Policy); err != nil {
 		return nil, err
 	}
 	return h, nil
@@ -66,6 +68,7 @@ type ownLinkVerifier interface {
 }
 
 type Handler struct {
+	parent          *proxyman.Handler
 	client          dns.Client
 	fdns            dns.FakeDNSEngine
 	ownLinkVerifier ownLinkVerifier
@@ -146,7 +149,7 @@ func (h *Handler) applyRules(qType dnsmessage.Type, domain string) (RuleAction, 
 }
 
 // Process implements proxy.Outbound.
-func (h *Handler) Process(ctx context.Context, link *buf.Link, d internet.Dialer) error {
+func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -171,7 +174,17 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, d internet.Dialer
 
 	conn := &outboundConn{
 		dialer: func() (stat.Connection, error) {
-			return d.Dial(ctx, dest)
+			var rawConn stat.Connection
+			var err error
+			if dest.Network == net.Network_UDP {
+				rawConn, err = h.parent.StreamSettings.FinalMask.DialUDP(ctx, dest)
+			} else {
+				rawConn, err = h.parent.Transport.Dial(ctx, dest)
+			}
+			if err != nil {
+				return nil, err
+			}
+			return h.parent.WrapStatConn(rawConn), nil
 		},
 		connReady: make(chan struct{}, 1),
 	}
@@ -206,10 +219,6 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, d internet.Dialer
 		connWriter = &dns_proto.UDPWriter{
 			Writer: buf.NewWriter(conn),
 		}
-	}
-
-	if session.TimeoutOnlyFromContext(ctx) {
-		ctx = context.Background()
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -265,7 +274,7 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, d internet.Dialer
 						return err
 					}
 				} else {
-					go h.handleIPQuery(id, qType, domain, writer, timer)
+					go h.handleIPQuery(ctx, id, qType, domain, writer, timer)
 				}
 			case RuleAction_Direct:
 				if err := connWriter.WriteMessage(b); err != nil {
@@ -304,20 +313,20 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link, d internet.Dialer
 	return nil
 }
 
-func (h *Handler) handleIPQuery(id uint16, qType dnsmessage.Type, domain string, writer dns_proto.MessageWriter, timer *signal.ActivityTimer) {
+func (h *Handler) handleIPQuery(ctx context.Context, id uint16, qType dnsmessage.Type, domain string, writer dns_proto.MessageWriter, timer *signal.ActivityTimer) {
 	var ips []net.IP
 	var ttl uint32
 	var err error
 
 	switch qType {
 	case dnsmessage.TypeA:
-		ips, ttl, err = h.client.LookupIP(domain, dns.IPOption{
+		ips, ttl, err = h.client.LookupIP(ctx, domain, dns.IPOption{
 			IPv4Enable: true,
 			IPv6Enable: false,
 			FakeEnable: true,
 		})
 	case dnsmessage.TypeAAAA:
-		ips, ttl, err = h.client.LookupIP(domain, dns.IPOption{
+		ips, ttl, err = h.client.LookupIP(ctx, domain, dns.IPOption{
 			IPv4Enable: false,
 			IPv6Enable: true,
 			FakeEnable: true,
@@ -326,7 +335,7 @@ func (h *Handler) handleIPQuery(id uint16, qType dnsmessage.Type, domain string,
 
 	rCode := dns.RCodeFromError(err)
 	if rCode == 0 && len(ips) == 0 && !go_errors.Is(err, dns.ErrEmptyResponse) {
-		errors.LogInfoInner(context.Background(), err, "ip query")
+		errors.LogInfoInner(ctx, err, "ip query")
 		return
 	}
 

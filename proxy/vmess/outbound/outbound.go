@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -20,16 +21,16 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/common/xudp"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/proxy/vmess"
 	"github.com/xtls/xray-core/proxy/vmess/encoding"
-	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 // Handler is an outbound connection handler for VMess protocol.
 type Handler struct {
+	parent        *proxyman.Handler
 	server        *protocol.ServerSpec
 	policyManager *policy.Instance
 	multiplex     *multiplex.Client
@@ -38,6 +39,8 @@ type Handler struct {
 
 // New creates a new VMess outbound handler.
 func New(ctx context.Context, config *Config) (*Handler, error) {
+	parent := proxyman.FromContext(ctx)
+	instance := runtime.MustFromContext(ctx)
 	if config.Receiver == nil {
 		return nil, errors.New(`no vnext found`)
 	}
@@ -46,23 +49,16 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		return nil, errors.New("failed to get server spec").Base(err)
 	}
 
-	if err != nil {
-		return nil, err
-	}
-	deps := proxy.DependenciesFromContext(ctx)
 	handler := &Handler{
+		parent:        parent,
 		server:        server,
-		policyManager: deps.Policy,
+		policyManager: instance.Policy,
 	}
 	if config.Multiplex != nil {
-		dialer, ok := session.FullHandlerFromContext(ctx).(internet.Dialer)
-		if !ok {
-			return nil, errors.New("VMess multiplex requires an outbound dialer")
-		}
-		poolCtx, stop := context.WithCancel(context.Background())
+		poolCtx, stop := context.WithCancel(ctx)
 		handler.stopMultiplex = stop
 		handler.multiplex = multiplex.NewClient(poolCtx, config.Multiplex, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
-			return handler.process(ctx, nil, dialer, protocol.RequestCommandMux)
+			return handler.process(ctx, nil, protocol.RequestCommandMux)
 		})
 	}
 
@@ -77,18 +73,20 @@ func (h *Handler) Close() error {
 }
 
 // Process implements proxy.Outbound.Process().
-func (h *Handler) Process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
+func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	if handled, err := h.multiplex.Dispatch(ctx, link); handled {
 		return err
 	}
-	_, _, err := h.process(ctx, link, dialer, 0)
+	_, _, err := h.process(ctx, link, 0)
 	return err
 }
 
-func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.Dialer, command protocol.RequestCommand) (_ context.Context, _ *buf.Link, err error) {
+func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.RequestCommand) (_ context.Context, _ *buf.Link, err error) {
 	native := command == protocol.RequestCommandMux
 	if native {
-		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: h.server.Destination}})
+		ob := &session.Outbound{Target: h.server.Destination}
+		h.parent.SetOutboundGateway(ctx, ob)
+		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
 	}
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
@@ -102,11 +100,11 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 	var conn stat.Connection
 
 	err = retry.ExponentialBackoff(5, 200).On(func() error {
-		rawConn, err := dialer.Dial(ctx, rec.Destination)
+		rawConn, err := h.parent.Transport.Dial(ctx, rec.Destination)
 		if err != nil {
 			return err
 		}
-		conn = rawConn
+		conn = h.parent.WrapStatConn(rawConn)
 
 		return nil
 	})
@@ -115,6 +113,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 	}
 	if !native {
 		defer conn.Close()
+		defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	}
 
 	target := ob.Target
@@ -157,9 +156,6 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 
 	clientSession := encoding.NewClientSession(ctx, int64(behaviorSeed))
 	sessionPolicy := h.policyManager.ForLevel(request.User.Level)
-	if session.TimeoutOnlyFromContext(ctx) {
-		ctx = context.Background()
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 	if native {

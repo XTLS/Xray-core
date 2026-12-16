@@ -178,8 +178,7 @@ func (m *UDPSessionManager) cleanup(now int64) {
 		timeoutSec = 60
 	}
 	m.sessions.Range(func(k uint64, v *ServerUDPSession) bool {
-		if now-v.LastActive.Load() > timeoutSec {
-			m.sessions.Delete(k)
+		if now-v.LastActive.Load() > timeoutSec && m.sessions.CompareAndDelete(k, v) {
 			v.Close()
 		}
 		return true
@@ -191,9 +190,14 @@ func (m *UDPSessionManager) Delete(sessionID uint64) {
 }
 
 func (m *UDPSessionManager) EncodeServerPacket(method *CipherMethod, psk []byte, clientSessionID uint64, dest net.Destination, payload []byte) ([]byte, error) {
-	sessionItem := m.GetOrCreate(clientSessionID)
-	if err := sessionItem.EnsureServerState(method, psk); err != nil {
+	return m.GetOrCreate(clientSessionID).encodeReply(method, psk, dest, payload)
+}
+
+// Encode on the original session even if its ID is removed or reused during a reply.
+func (s *ServerUDPSession) encodeReply(method *CipherMethod, psk []byte, dest net.Destination, payload []byte) ([]byte, error) {
+	s.LastActive.Store(time.Now().Unix())
+	if err := s.EnsureServerState(method, psk); err != nil {
 		return nil, err
 	}
-	return sessionItem.EncodeServerPacket(method, clientSessionID, dest, payload)
+	return s.EncodeServerPacket(method, s.SessionID, dest, payload)
 }

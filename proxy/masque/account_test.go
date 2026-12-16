@@ -1,6 +1,7 @@
 package masque
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -10,14 +11,14 @@ import (
 func TestValidator(t *testing.T) {
 	v := newValidator()
 	user := &protocol.MemoryUser{Email: "U@example.com", Account: &MemoryAccount{Password: "p"}}
-	require.NoError(t, v.add(user))
+	require.NoError(t, v.add(context.Background(), user))
 	for _, u := range []*protocol.MemoryUser{
 		{Email: "u@example.com", Account: &MemoryAccount{Password: "other"}},
 		{Account: &MemoryAccount{Password: "p"}},
 		{Email: "a:b", Account: &MemoryAccount{Password: "p"}},
 		{Email: "b@example.com", Account: &MemoryAccount{}},
 	} {
-		require.Error(t, v.add(u), u.Email)
+		require.Error(t, v.add(context.Background(), u), u.Email)
 	}
 
 	require.Equal(t, user, v.get("u@example.com", "p"))

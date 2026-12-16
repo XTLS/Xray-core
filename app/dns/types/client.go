@@ -1,6 +1,8 @@
 package dns
 
 import (
+	"context"
+
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
@@ -18,7 +20,7 @@ type IPOption struct {
 // xray:api:stable
 type Client interface {
 	// LookupIP returns IP address for the given domain. IPs may contain IPv4 and/or IPv6 addresses.
-	LookupIP(domain string, option IPOption) ([]net.IP, uint32, error)
+	LookupIP(ctx context.Context, domain string, option IPOption) ([]net.IP, uint32, error)
 }
 
 // ErrEmptyResponse indicates that DNS query succeeded but no answer was returned.

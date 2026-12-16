@@ -1,4 +1,4 @@
-package udp_test
+package routing_test
 
 import (
 	"context"
@@ -6,31 +6,31 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol/udp"
-	. "github.com/xtls/xray-core/transport/internet/udp"
 )
 
-type TestDispatcher struct {
+type testUDPDispatcher struct {
 	OnDispatch func(ctx context.Context, dest net.Destination) (*buf.Link, error)
 }
 
-func (d *TestDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
+func (d *testUDPDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	return d.OnDispatch(ctx, dest)
 }
 
-func (d *TestDispatcher) DispatchLink(ctx context.Context, destination net.Destination, outbound *buf.Link) error {
+func (d *testUDPDispatcher) DispatchLink(ctx context.Context, destination net.Destination, outbound *buf.Link) error {
 	return nil
 }
 
-func (d *TestDispatcher) Start() error {
+func (d *testUDPDispatcher) Start() error {
 	return nil
 }
 
-func (d *TestDispatcher) Close() error {
+func (d *testUDPDispatcher) Close() error {
 	return nil
 }
 
@@ -51,7 +51,7 @@ func TestSameDestinationDispatching(t *testing.T) {
 	}()
 
 	var count uint32
-	td := &TestDispatcher{
+	td := &testUDPDispatcher{
 		OnDispatch: func(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 			atomic.AddUint32(&count, 1)
 			return &buf.Link{Reader: downlinkReader, Writer: uplinkWriter}, nil
@@ -59,17 +59,17 @@ func TestSameDestinationDispatching(t *testing.T) {
 	}
 	dest := net.UDPDestination(net.LocalHostIP, 53)
 
-	b := buf.New()
-	b.WriteString("abcd")
-
 	var msgCount uint32
-	dispatcher := NewDispatcher(td, func(ctx context.Context, packet *udp.Packet) {
+	dispatcher := routing.NewUDPDispatcher(td, func(ctx context.Context, packet *udp.Packet) {
+		packet.Payload.Release()
 		atomic.AddUint32(&msgCount, 1)
 	})
+	defer dispatcher.Close()
 
-	dispatcher.Dispatch(ctx, dest, b)
-	for i := 0; i < 5; i++ {
-		dispatcher.Dispatch(ctx, dest, b)
+	for i := 0; i < 6; i++ {
+		b := buf.New()
+		b.WriteString("abcd")
+		_ = dispatcher.Dispatch(ctx, dest, b)
 	}
 
 	time.Sleep(time.Second)

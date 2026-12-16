@@ -13,7 +13,7 @@ import (
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy/dns"
 )
 
@@ -38,7 +38,7 @@ var verifyDNSRouting = func(ctx context.Context, inboundTag, source, address str
 		return errors.New("invalid source address ", source).Base(err)
 	}
 
-	deps := proxy.DependenciesFromContext(ctx)
+	instance := runtime.FromContext(ctx)
 
 	// Any resolution path that could still reach the system resolver has to be
 	// refused, because pointing the system resolver at the TUN would close a
@@ -47,7 +47,7 @@ var verifyDNSRouting = func(ctx context.Context, inboundTag, source, address str
 	// to one; and a name server pointed at "localhost" is one even when
 	// independent upstreams are configured alongside it, because name servers
 	// are selected per domain.
-	switch dnsFeature := deps.DNS.(type) {
+	switch dnsFeature := instance.DNS.(type) {
 	case *localdns.Client:
 		return errors.New("DNS feature is the system resolver, takeover would loop")
 	case *appdns.DNS:
@@ -56,7 +56,7 @@ var verifyDNSRouting = func(ctx context.Context, inboundTag, source, address str
 		}
 	}
 
-	router := deps.Router
+	router := instance.Router
 	if router == nil {
 		return errors.New("router feature unavailable")
 	}
@@ -77,7 +77,7 @@ var verifyDNSRouting = func(ctx context.Context, inboundTag, source, address str
 		return errors.New("no route for ", address, ":53").Base(err)
 	}
 
-	manager := deps.Outbound
+	manager := instance.Outbound
 	if manager == nil {
 		return errors.New("outbound manager unavailable")
 	}

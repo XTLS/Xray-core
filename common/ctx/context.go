@@ -28,6 +28,13 @@ func IDFromContext(ctx context.Context) ID {
 // but also cancels when the mother is done.
 func ContextWithParents(father, mother context.Context) (context.Context, context.CancelFunc) {
 	child, cancel := context.WithCancel(father)
+	if mother == nil {
+		return child, cancel
+	}
+	if mother.Err() != nil {
+		cancel()
+		return child, cancel
+	}
 	stop := context.AfterFunc(mother, cancel)
 	newCancel := func() {
 		stop()

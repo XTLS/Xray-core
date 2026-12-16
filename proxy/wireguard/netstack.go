@@ -46,14 +46,14 @@ type netTun struct {
 // CreateNetTUN returns a device with a TCP/IP stack on it, and what opens connections through that from
 // localAddresses. With a handler the stack takes every connection that comes from the device, for any address.
 // Without one it takes none
-func CreateNetTUN(localAddresses, dnsServers []netip.Addr, mtu int, handler xtun.ConnectionHandler) (tun.Device, *Net, error) {
+func CreateNetTUN(ctx context.Context, localAddresses, dnsServers []netip.Addr, mtu int, handler xtun.ConnectionHandler) (tun.Device, *Net, error) {
 	dev := &netTun{
 		events:  make(chan tun.Event, 10),
 		packets: make(chan *buf.Buffer, netTunQueue),
 		closed:  make(chan struct{}),
 		mtu:     mtu,
 	}
-	stack, err := xtun.NewStack(context.Background(), xtun.StackOptions{Tun: dev, MTU: uint32(mtu), Addresses: localAddresses, Remote: true}, handler)
+	stack, err := xtun.NewStack(ctx, xtun.StackOptions{Tun: dev, MTU: uint32(mtu), Addresses: localAddresses, Remote: true}, handler)
 	if err != nil {
 		return nil, nil, err
 	}

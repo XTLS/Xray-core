@@ -15,6 +15,8 @@ import (
 )
 
 type Instance struct {
+	ctx        context.Context
+	cancel     context.CancelFunc
 	assets     []*Asset
 	downloader *downloader
 	tasker     *cron.Cron
@@ -46,15 +48,19 @@ func New(ctx context.Context, config *Config, dispatcher routing.Dispatcher) (*I
 		return nil, errors.New("geodata cron interval must be at least 1 minute")
 	}
 
+	gCtx, cancel := context.WithCancel(ctx)
 	g := &Instance{
+		ctx:    gCtx,
+		cancel: cancel,
 		assets: config.Assets,
 	}
 
 	if len(g.assets) > 0 {
 		if dispatcher == nil {
+			cancel()
 			return nil, errors.New("geodata download requires a dispatcher")
 		}
-		g.downloader = newDownloader(ctx, dispatcher, config.Outbound)
+		g.downloader = newDownloader(g.ctx, dispatcher, config.Outbound)
 	}
 
 	g.tasker = cron.New(
@@ -124,6 +130,13 @@ func (g *Instance) Start() error {
 func (g *Instance) Close() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+
+	if g.cancel != nil {
+		g.cancel()
+	}
+	if g.downloader != nil {
+		g.downloader.httpsClient.CloseIdleConnections()
+	}
 
 	if !g.running {
 		return nil

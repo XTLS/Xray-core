@@ -1,4 +1,4 @@
-package finalmask_test
+package internet_test
 
 import (
 	"bytes"
@@ -13,9 +13,10 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/proxy"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask/header/custom"
 	"github.com/xtls/xray-core/transport/internet/finalmask/mkcp/aes128gcm"
 	"github.com/xtls/xray-core/transport/internet/finalmask/mkcp/header"
@@ -57,7 +58,7 @@ func mustSendRecv(
 
 type layerMask struct {
 	name   string
-	mask   finalmask.UDPMask
+	mask   internet.UDPMask
 	layers int
 }
 
@@ -231,11 +232,11 @@ func newUDPClientServerPair(t *testing.T, cfg *custom.UDPStandaloneConfig) (net.
 	}
 	t.Cleanup(func() { _ = serverRaw.Close() })
 
-	client, err := cfg.WrapPacketConnClient(clientRaw, nil, nil)
+	client, err := cfg.WrapPacketConnClient(t.Context(), clientRaw, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := cfg.WrapPacketConnServer(serverRaw, nil, nil)
+	server, err := cfg.WrapPacketConnServer(t.Context(), serverRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,34 +353,21 @@ func TestPacketConnReadWrite(t *testing.T) {
 			if layers <= 0 {
 				layers = 1
 			}
-			masks := make([]finalmask.UDPMask, 0, layers)
+			masks := make([]internet.UDPMask, 0, layers)
 			for i := 0; i < layers; i++ {
 				masks = append(masks, mask)
 			}
 
-			dialUDP := func(ctx context.Context, dest net.Destination) (net.PacketConn, net.Addr, error) {
-				udpAddr, err := net.ResolveUDPAddr("udp", dest.NetAddr())
-				if err != nil {
-					return nil, nil, err
-				}
-				conn, err := gonet.ListenPacket("udp", "127.0.0.1:0")
-				if err != nil {
-					return nil, nil, err
-				}
-				return conn, udpAddr, nil
-			}
-			listenPacket := func(ctx context.Context, addr net.Addr) (net.PacketConn, error) {
-				return gonet.ListenPacket(addr.Network(), addr.String())
-			}
-			finalMask := finalmask.NewFinalMask(nil, masks, nil, nil, dialUDP, listenPacket)
+			finalMask := internet.NewFinalMask(nil, masks, nil)
 
-			server, err := finalMask.ListenPacket(context.Background(), &net.UDPAddr{IP: net.LocalHostIP.IP()})
+			server, err := finalMask.ListenUDP(context.Background(), &net.UDPAddr{IP: net.LocalHostIP.IP()})
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { server.Close() })
 
-			clientConn, err := finalMask.DialUDP(context.Background(), net.UDPDestination(net.IPAddress(server.LocalAddr().(*net.UDPAddr).IP), net.Port(server.LocalAddr().(*net.UDPAddr).Port)))
+			dialCtx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Gateway: net.LocalHostIP}})
+			clientConn, err := finalMask.DialUDP(dialCtx, net.UDPDestination(net.IPAddress(server.LocalAddr().(*net.UDPAddr).IP), net.Port(server.LocalAddr().(*net.UDPAddr).Port)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -422,7 +410,7 @@ func TestUDPcustomStaticHeaderWireShape(t *testing.T) {
 	}
 	defer serverRaw.Close()
 
-	client, err := cfg.WrapPacketConnClient(clientRaw, nil, nil)
+	client, err := cfg.WrapPacketConnClient(t.Context(), clientRaw, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -657,11 +645,11 @@ func TestSudokuBDD(t *testing.T) {
 		defer clientRaw.Close()
 		defer serverRaw.Close()
 
-		clientConn, err := cfg.WrapConnClient(clientRaw, nil, nil)
+		clientConn, err := cfg.WrapConnClient(t.Context(), clientRaw, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		serverConn, err := cfg.WrapConnServer(serverRaw)
+		serverConn, err := cfg.WrapConnServer(t.Context(), serverRaw)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -698,11 +686,11 @@ func TestSudokuBDD(t *testing.T) {
 		defer clientRaw.Close()
 		defer serverRaw.Close()
 
-		clientConn, err := cfg.WrapConnClient(clientRaw, nil, nil)
+		clientConn, err := cfg.WrapConnClient(t.Context(), clientRaw, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		serverConn, err := cfg.WrapConnServer(serverRaw)
+		serverConn, err := cfg.WrapConnServer(t.Context(), serverRaw)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -752,7 +740,7 @@ func TestSudokuBDD(t *testing.T) {
 			clientRaw, serverRaw := gonet.Pipe()
 			watchedServerRaw := &countingConn{Conn: serverRaw}
 
-			clientConn, err := cfg.WrapConnClient(clientRaw, nil, nil)
+			clientConn, err := cfg.WrapConnClient(t.Context(), clientRaw, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -786,7 +774,7 @@ func TestSudokuBDD(t *testing.T) {
 			PaddingMax: 0,
 		}
 		packedDownlinkBytes := countWireBytes(func(raw net.Conn, cfg *sudoku.Config) (net.Conn, error) {
-			return cfg.WrapConnServer(raw)
+			return cfg.WrapConnServer(t.Context(), raw)
 		}, pureUplinkPackedDownlink)
 		legacyPureBytes := countWireBytes(func(raw net.Conn, cfg *sudoku.Config) (net.Conn, error) {
 			return sudoku.NewTCPConn(raw, cfg)
@@ -808,11 +796,11 @@ func TestSudokuBDD(t *testing.T) {
 		defer clientRaw.Close()
 		defer serverRaw.Close()
 
-		clientConn, err := cfg.WrapConnClient(clientRaw, nil, nil)
+		clientConn, err := cfg.WrapConnClient(t.Context(), clientRaw, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		serverConn, err := cfg.WrapConnServer(serverRaw)
+		serverConn, err := cfg.WrapConnServer(t.Context(), serverRaw)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -850,11 +838,11 @@ func TestSudokuBDD(t *testing.T) {
 		defer clientRaw.Close()
 		defer serverRaw.Close()
 
-		clientConn, err := cfg.WrapConnClient(clientRaw, nil, nil)
+		clientConn, err := cfg.WrapConnClient(t.Context(), clientRaw, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		serverConn, err := cfg.WrapConnServer(serverRaw)
+		serverConn, err := cfg.WrapConnServer(t.Context(), serverRaw)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -900,11 +888,11 @@ func TestSudokuBDD(t *testing.T) {
 		}
 		defer serverRaw.Close()
 
-		client, err := cfg.WrapPacketConnClient(clientRaw, nil, nil)
+		client, err := cfg.WrapPacketConnClient(t.Context(), clientRaw, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		server, err := cfg.WrapPacketConnServer(serverRaw, nil, nil)
+		server, err := cfg.WrapPacketConnServer(t.Context(), serverRaw)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -958,11 +946,11 @@ func TestSudokuBDD(t *testing.T) {
 		}
 		defer serverRaw.Close()
 
-		clientConn, err := cfg.WrapConnClient(clientRaw, nil, nil)
+		clientConn, err := cfg.WrapConnClient(t.Context(), clientRaw, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		serverConn, err := cfg.WrapConnServer(serverRaw)
+		serverConn, err := cfg.WrapConnServer(t.Context(), serverRaw)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1009,7 +997,7 @@ func TestSudokuBDD(t *testing.T) {
 		defer clientRaw.Close()
 		defer serverRaw.Close()
 
-		clientConn, err := cfg.WrapConnClient(clientRaw, nil, nil)
+		clientConn, err := cfg.WrapConnClient(t.Context(), clientRaw, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1033,7 +1021,7 @@ func TestSudokuBDD(t *testing.T) {
 		defer clientRaw.Close()
 		defer serverRaw.Close()
 
-		clientConn, err := cfg.WrapConnClient(clientRaw, nil, nil)
+		clientConn, err := cfg.WrapConnClient(t.Context(), clientRaw, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1078,7 +1066,7 @@ end
 	}
 	t.Cleanup(func() { _ = serverRaw.Close() })
 
-	client, err := mask.(*noise.Config).WrapPacketConnClient(clientRaw, nil, nil)
+	client, err := mask.(*noise.Config).WrapPacketConnClient(t.Context(), clientRaw, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

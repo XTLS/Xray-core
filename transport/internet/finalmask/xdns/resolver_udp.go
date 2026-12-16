@@ -1,69 +1,69 @@
 package xdns
 
 import (
-	"errors"
+	"context"
 	"io"
 	"sync"
 
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 type UDPResolver struct {
+	ctx    context.Context
+	cancel context.CancelFunc
 	dest   net.Destination
-	dialer *finalmask.Dialer
+	dialer *internet.MaskDialer
 
 	conn    net.PacketConn
 	udpAddr *net.UDPAddr
 
-	readCh  chan []byte
-	closeCh chan struct{}
-	wg      sync.WaitGroup
-	mu      sync.Mutex
+	readCh    chan []byte
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+	mu        sync.Mutex
 }
 
-func NewUDPResolver(config *ResolverProto, dialer *finalmask.Dialer) (Resolver, error) {
+func NewUDPResolver(ctx context.Context, config *ResolverProto, dialer *internet.MaskDialer) (Resolver, error) {
 	dest, err := net.ParseDestination("udp:" + config.Addr)
 	if err != nil {
 		return nil, err
 	}
+	connCtx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), dialer.Owner())
 	r := &UDPResolver{
-		dest:    dest,
-		dialer:  dialer,
-		readCh:  make(chan []byte),
-		closeCh: make(chan struct{}),
+		ctx:    connCtx,
+		cancel: cancel,
+		dest:   dest,
+		dialer: dialer,
+		readCh: make(chan []byte),
 	}
-	if err := r.dial(); err != nil {
+	if err := r.dial(ctx); err != nil {
 		r.Close()
 		return nil, err
 	}
 	return r, nil
 }
 
-func (r *UDPResolver) closed() bool {
-	select {
-	case <-r.closeCh:
-		return true
-	default:
-		return false
-	}
-}
-
-func (r *UDPResolver) dial() error {
-	if r.closed() {
-		return errors.New("closed")
+func (r *UDPResolver) dial(ctx context.Context) error {
+	if err := r.ctx.Err(); err != nil {
+		return err
 	}
 	if r.conn != nil {
 		return nil
 	}
-	conn, err := r.dialer.DialUDP(r.dest)
+	conn, remoteAddr, err := r.dialer.DialUDP(ctx, r.dest)
 	if err != nil {
 		return err
 	}
-	r.conn = conn.(*net.PacketConnWrapper).PacketConn
-	r.udpAddr = conn.RemoteAddr().(*net.UDPAddr)
+	if err := r.ctx.Err(); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	r.conn = conn
+	r.udpAddr = remoteAddr.(*net.UDPAddr)
 	r.wg.Add(1)
-	go r.recv(conn.(*net.PacketConnWrapper).PacketConn)
+	go r.recv(conn)
 	return nil
 }
 
@@ -79,8 +79,9 @@ func (r *UDPResolver) recv(conn net.PacketConn) {
 		p := pool4K.Get().([]byte)
 		copy(p, buf[:n])
 		select {
-		case <-r.closeCh:
+		case <-r.ctx.Done():
 			pool4K.Put(p[:cap(p)])
+			return
 		case r.readCh <- p[:n]:
 		}
 	}
@@ -88,11 +89,15 @@ func (r *UDPResolver) recv(conn net.PacketConn) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	_ = conn.Close()
-	r.conn = nil
+	if r.conn != nil {
+		_ = conn.Close()
+		r.conn = nil
+	}
 }
 
 func (r *UDPResolver) Addr() *net.UDPAddr {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return r.udpAddr
 }
 
@@ -108,25 +113,26 @@ func (r *UDPResolver) Read(p []byte) (n int, err error) {
 
 func (r *UDPResolver) Send(p []byte) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err := r.dial(); err != nil {
-		return
-	}
-	_, _ = r.conn.WriteTo(p, r.udpAddr)
-}
-
-func (r *UDPResolver) Close() {
-	r.mu.Lock()
-	if r.closed() {
+	if err := r.dial(r.ctx); err != nil {
 		r.mu.Unlock()
 		return
 	}
-	close(r.closeCh)
-	conn := r.conn
+	conn, addr := r.conn, r.udpAddr
 	r.mu.Unlock()
-	if conn != nil {
-		_ = conn.Close()
-	}
-	r.wg.Wait()
-	close(r.readCh)
+	_, _ = conn.WriteTo(p, addr)
+}
+
+func (r *UDPResolver) Close() {
+	r.closeOnce.Do(func() {
+		r.cancel()
+		r.mu.Lock()
+		conn := r.conn
+		r.conn = nil
+		r.mu.Unlock()
+		if conn != nil {
+			_ = conn.Close()
+		}
+		r.wg.Wait()
+		close(r.readCh)
+	})
 }

@@ -36,6 +36,8 @@ type event struct {
 }
 
 type WebhookNotifier struct {
+	ctx           context.Context
+	cancel        context.CancelFunc
 	url           string
 	headers       map[string]string
 	deduplication uint32
@@ -47,13 +49,16 @@ type WebhookNotifier struct {
 	closeOnce     sync.Once
 }
 
-func NewWebhookNotifier(cfg *WebhookConfig) (*WebhookNotifier, error) {
+func NewWebhookNotifier(ctx context.Context, cfg *WebhookConfig) (*WebhookNotifier, error) {
 	if cfg == nil || cfg.Url == "" {
 		return nil, nil
 	}
 
 	httpURL, socketPath := utils.SplitHTTPUnixURL(cfg.Url)
+	wctx, cancel := context.WithCancel(ctx)
 	h := &WebhookNotifier{
+		ctx:           wctx,
+		cancel:        cancel,
 		url:           httpURL,
 		deduplication: cfg.Deduplication,
 		client: &http.Client{
@@ -163,13 +168,13 @@ func enrichFromSession(ev *event, sctx *routing_session.Context) {
 func (h *WebhookNotifier) post(ev *event) {
 	body, err := json.Marshal(ev)
 	if err != nil {
-		errors.LogWarning(context.Background(), "webhook: marshal failed: ", err)
+		errors.LogWarning(h.ctx, "webhook: marshal failed: ", err)
 		return
 	}
 
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, h.url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(h.ctx, http.MethodPost, h.url, bytes.NewReader(body))
 	if err != nil {
-		errors.LogWarning(context.Background(), "webhook: request build failed: ", err)
+		errors.LogWarning(h.ctx, "webhook: request build failed: ", err)
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -180,7 +185,7 @@ func (h *WebhookNotifier) post(ev *event) {
 
 	resp, err := h.client.Do(req)
 	if err != nil {
-		errors.LogInfo(context.Background(), "webhook: POST failed: ", err)
+		errors.LogInfo(h.ctx, "webhook: POST failed: ", err)
 		return
 	}
 	defer func() {
@@ -227,6 +232,7 @@ func (h *WebhookNotifier) maybeSweep(now time.Time, ttl time.Duration) {
 // Only need to call if the Notifier is really used, otherwise GC can clean it
 func (h *WebhookNotifier) Close() error {
 	h.closeOnce.Do(func() {
+		h.cancel()
 		close(h.done)
 	})
 	h.wg.Wait()

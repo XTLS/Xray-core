@@ -8,7 +8,7 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 // maxPaddingDelayMilliseconds keeps the millisecond value convertible to a
@@ -55,7 +55,7 @@ func (c *Config) gameVersion() (protocolVersion, error) {
 // while rather than on every dial. A peer that does not answer status (or is
 // behind another transport) falls back to the newest row, which is what a
 // client of the newest release sends.
-func (c *Config) clientProtocol(dest *net.Destination, dialer *finalmask.Dialer) (protocolVersion, error) {
+func (c *Config) clientProtocol(ctx context.Context, dest *net.Destination, dialer *internet.MaskDialer) (protocolVersion, error) {
 	if err := ValidateProtocolVersion(c.ProtocolVersion); err != nil {
 		return protocolVersion{}, err
 	}
@@ -63,9 +63,12 @@ func (c *Config) clientProtocol(dest *net.Destination, dialer *finalmask.Dialer)
 		return c.gameVersion()
 	}
 
-	number, name, err := detectProtocolVersion(dest, c.Hostname, dialer)
+	number, name, err := detectProtocolVersion(ctx, dest, c.Hostname, dialer)
 	if err != nil {
-		errors.LogWarning(context.Background(), "XMC: cannot detect the peer's protocol version (", err, "), advertising ", latestProtocolVersion.name, " (", latestProtocolVersion.number, "); set protocolVersion to pin it")
+		if ctx.Err() != nil {
+			return protocolVersion{}, ctx.Err()
+		}
+		errors.LogWarning(ctx, "XMC: cannot detect the peer's protocol version (", err, "), advertising ", latestProtocolVersion.name, " (", latestProtocolVersion.number, "); set protocolVersion to pin it")
 		return latestProtocolVersion, nil
 	}
 	version, ok := protocolVersionByNumber(number)
@@ -75,7 +78,7 @@ func (c *Config) clientProtocol(dest *net.Destination, dialer *finalmask.Dialer)
 	return version, nil
 }
 
-func (c *Config) WrapConnClient(conn net.Conn, dest *net.Destination, dialer *finalmask.Dialer) (net.Conn, error) {
+func (c *Config) WrapConnClient(ctx context.Context, conn net.Conn, dest *net.Destination, dialer *internet.MaskDialer) (net.Conn, error) {
 	profiles, err := profilesFromConfig(c.Profiles)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
@@ -88,7 +91,7 @@ func (c *Config) WrapConnClient(conn net.Conn, dest *net.Destination, dialer *fi
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}
-	protocol, err := c.clientProtocol(dest, dialer)
+	protocol, err := c.clientProtocol(ctx, dest, dialer)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}
@@ -109,7 +112,7 @@ func (c *Config) WrapConnClient(conn net.Conn, dest *net.Destination, dialer *fi
 		rsaPublicKey = c.RsaPublicKey
 	}
 
-	cc, err := newClientConn(conn, protocol, profiles, c.Password, rsaPublicKey, c.Hostname, paddingSchedule, auth, dataChannel, paddingChannel)
+	cc, err := newClientConn(ctx, dialer.Owner(), conn, protocol, profiles, c.Password, rsaPublicKey, c.Hostname, paddingSchedule, auth, dataChannel, paddingChannel)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}
@@ -117,7 +120,7 @@ func (c *Config) WrapConnClient(conn net.Conn, dest *net.Destination, dialer *fi
 	return cc, nil
 }
 
-func (c *Config) WrapConnServer(conn net.Conn) (net.Conn, error) {
+func (c *Config) WrapConnServer(ctx context.Context, conn net.Conn) (net.Conn, error) {
 	profiles, err := profilesFromConfig(c.Profiles)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
@@ -157,7 +160,7 @@ func (c *Config) WrapConnServer(conn net.Conn) (net.Conn, error) {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}
 
-	cc, err := wrapConnServer(conn, protocol, profiles, c.Password, c.RsaPrivateKey, c.RsaPublicKey, paddingSchedule, verifier, yggdrasilAllow, dataChannel, paddingChannel)
+	cc, err := wrapConnServer(ctx, conn, protocol, profiles, c.Password, c.RsaPrivateKey, c.RsaPublicKey, paddingSchedule, verifier, yggdrasilAllow, dataChannel, paddingChannel)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}

@@ -31,7 +31,7 @@ func TestGetTunnelFallsBack(t *testing.T) {
 		return failedTunnel(refused)
 	})
 	for i := 0; i < 5; i++ {
-		if _, got, err := c.getTunnel(context.Background(), nil); err != nil || got != healthy {
+		if _, got, err := c.getTunnel(context.Background()); err != nil || got != healthy {
 			t.Fatalf("flow %d: got %p, %v instead of the healthy tunnel", i, got, err)
 		}
 	}
@@ -47,7 +47,7 @@ func TestGetTunnelFailsWithoutTunnels(t *testing.T) {
 		return failedTunnel(refused)
 	})
 	for i := 0; i < 2; i++ {
-		if _, _, err := c.getTunnel(context.Background(), nil); err != refused {
+		if _, _, err := c.getTunnel(context.Background()); err != refused {
 			t.Fatalf("flow %d: got %v instead of %v", i, err, refused)
 		}
 	}
