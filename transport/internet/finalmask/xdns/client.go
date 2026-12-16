@@ -12,7 +12,7 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -52,7 +52,7 @@ type xdnsClient struct {
 	closeOnce sync.Once
 }
 
-func NewClient(ctx context.Context, c *Config, dialer *finalmask.Dialer) (net.PacketConn, error) {
+func NewClient(ctx context.Context, c *Config, dialer *internet.MaskDialer) (net.PacketConn, error) {
 	if len(c.Domains) == 0 {
 		return nil, errors.New("empty domains")
 	}

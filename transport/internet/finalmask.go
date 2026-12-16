@@ -11,8 +11,67 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
 )
+
+const (
+	UDPSize = 4096
+)
+
+type MaskDialer struct {
+	OwnerCtx context.Context
+	Source   net.Addr
+	DialTCP  func(context.Context, net.Destination) (net.Conn, error)
+	DialUDP  func(context.Context, net.Destination) (net.PacketConn, net.Addr, error)
+}
+
+func (d *MaskDialer) Owner() context.Context {
+	if d == nil {
+		return nil
+	}
+	return d.OwnerCtx
+}
+
+// WithOwnerCancel derives a connection context that preserves values from dialCtx,
+// detaches from dialCtx cancellation, and cancels when ownerCtx is done or cancel is called.
+func WithOwnerCancel(ownerCtx, dialCtx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(dialCtx))
+	if ownerCtx == nil {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(ownerCtx, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+type TCPMask interface {
+	WrapConnClient(context.Context, net.Conn, *net.Destination, *MaskDialer) (net.Conn, error)
+	WrapConnServer(context.Context, net.Conn) (net.Conn, error)
+}
+
+type UDPMask interface {
+	WrapPacketConnClient(context.Context, net.PacketConn, *net.Destination, *MaskDialer) (net.PacketConn, error)
+	WrapPacketConnServer(context.Context, net.PacketConn) (net.PacketConn, error)
+}
+
+type TcpMaskConn interface {
+	RawConn() net.Conn
+	Splice() bool
+}
+
+func UnwrapTcpMask(conn net.Conn) net.Conn {
+	for {
+		if v, ok := conn.(TcpMaskConn); ok {
+			if !v.Splice() {
+				return conn
+			}
+			conn = v.RawConn()
+		} else {
+			return conn
+		}
+	}
+}
 
 func newZeroUDPAddr() *net.UDPAddr {
 	return &net.UDPAddr{IP: []byte{0, 0, 0, 0}}
@@ -44,11 +103,11 @@ type FinalMask struct {
 	SocketSettings *SocketConfig
 	OwnerCtx       context.Context
 
-	tcpMasks []finalmask.TCPMask
-	udpMasks []finalmask.UDPMask
+	tcpMasks []TCPMask
+	udpMasks []UDPMask
 }
 
-func NewFinalMask(tcpMasks []finalmask.TCPMask, udpMasks []finalmask.UDPMask, sockopt *SocketConfig) FinalMask {
+func NewFinalMask(tcpMasks []TCPMask, udpMasks []UDPMask, sockopt *SocketConfig) FinalMask {
 	tcpCopy := slices.Clone(tcpMasks)
 	udpCopy := slices.Clone(udpMasks)
 	slices.Reverse(tcpCopy)
@@ -73,8 +132,8 @@ func (fm FinalMask) dialBaseUDPPacket(ctx context.Context, dest net.Destination)
 	return pktConn, addr, nil
 }
 
-func (fm FinalMask) maskDialer() *finalmask.Dialer {
-	return &finalmask.Dialer{
+func (fm FinalMask) maskDialer() *MaskDialer {
+	return &MaskDialer{
 		OwnerCtx: fm.OwnerCtx,
 		DialTCP: func(ctx context.Context, dest net.Destination) (net.Conn, error) {
 			return DialSystem(ctx, dest, fm.SocketSettings)
@@ -162,7 +221,7 @@ func (fm FinalMask) DialUDP(ctx context.Context, dest net.Destination) (net.Conn
 		}
 	}
 	dialer := fm.maskDialer()
-	conn, err = wrapUDPMasks(ctx, conn, fm.udpMasks, func(mask finalmask.UDPMask, c net.PacketConn) (net.PacketConn, error) {
+	conn, err = wrapUDPMasks(ctx, conn, fm.udpMasks, func(mask UDPMask, c net.PacketConn) (net.PacketConn, error) {
 		if c == nil && isUDPHeaderMask(mask) {
 			return mask.WrapPacketConnClient(ctx, nil, nil, nil)
 		}
@@ -203,12 +262,12 @@ func (fm FinalMask) WrapUDPPacketConn(ctx context.Context, conn net.PacketConn) 
 	if len(fm.udpMasks) == 0 {
 		return conn, nil
 	}
-	return wrapUDPMasks(ctx, conn, fm.udpMasks, func(mask finalmask.UDPMask, c net.PacketConn) (net.PacketConn, error) {
+	return wrapUDPMasks(ctx, conn, fm.udpMasks, func(mask UDPMask, c net.PacketConn) (net.PacketConn, error) {
 		return mask.WrapPacketConnServer(ctx, c)
 	})
 }
 
-func isUDPHeaderMask(mask finalmask.UDPMask) bool {
+func isUDPHeaderMask(mask UDPMask) bool {
 	_, ok := mask.(interface{ HeaderConn() })
 	return ok
 }
@@ -216,8 +275,8 @@ func isUDPHeaderMask(mask finalmask.UDPMask) bool {
 func wrapUDPMasks(
 	ctx context.Context,
 	conn net.PacketConn,
-	masks []finalmask.UDPMask,
-	wrap func(finalmask.UDPMask, net.PacketConn) (net.PacketConn, error),
+	masks []UDPMask,
+	wrap func(UDPMask, net.PacketConn) (net.PacketConn, error),
 ) (net.PacketConn, error) {
 	var sizes []int
 	var conns []net.PacketConn
@@ -276,9 +335,9 @@ func newHeaderManagerConn(ctx context.Context, conn net.PacketConn, sizes []int,
 
 func (c *headerManagerConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 	b := p
-	if len(b) < finalmask.UDPSize {
+	if len(b) < UDPSize {
 		buf := buf.New()
-		buf.Resize(0, finalmask.UDPSize)
+		buf.Resize(0, UDPSize)
 		b = buf.Bytes()
 		defer buf.Release()
 	}
@@ -311,13 +370,13 @@ func (c *headerManagerConn) ReadFrom(p []byte) (n int, addr net.Addr, err error)
 
 func (c *headerManagerConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 	sum := c.headerSize
-	if sum+len(p) > finalmask.UDPSize {
+	if sum+len(p) > UDPSize {
 		errors.LogError(c.ctx, "[mask] drop packet to ", addr, " with size ", len(p))
 		return 0, nil
 	}
 
 	buf := buf.New()
-	buf.Resize(0, finalmask.UDPSize)
+	buf.Resize(0, UDPSize)
 	b := buf.Bytes()
 	defer buf.Release()
 
@@ -331,7 +390,7 @@ func (c *headerManagerConn) WriteTo(p []byte, addr net.Addr) (n int, err error) 
 		sum -= c.sizes[i]
 	}
 
-	if n > finalmask.UDPSize {
+	if n > UDPSize {
 		errors.LogError(c.ctx, "[mask] drop packet to ", addr, " with size ", len(p))
 		return 0, nil
 	}
@@ -344,7 +403,7 @@ func (c *headerManagerConn) WriteTo(p []byte, addr net.Addr) (n int, err error) 
 type finalMaskTCPListener struct {
 	net.Listener
 	ctx      context.Context
-	tcpMasks []finalmask.TCPMask
+	tcpMasks []TCPMask
 }
 
 func (l *finalMaskTCPListener) Accept() (net.Conn, error) {

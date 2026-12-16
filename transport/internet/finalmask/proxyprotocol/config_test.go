@@ -11,7 +11,6 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
 )
 
 func TestClientHeader(t *testing.T) {
@@ -24,7 +23,7 @@ func TestClientHeader(t *testing.T) {
 						Source: net.TCPDestination(net.ParseAddress(sourceIP), 12345),
 					})
 				}
-				fm := internet.NewFinalMask([]finalmask.TCPMask{&Config{Version: version}}, nil, nil)
+				fm := internet.NewFinalMask([]internet.TCPMask{&Config{Version: version}}, nil, nil)
 				maskedListener, err := fm.ListenTCP(context.Background(), &net.TCPAddr{IP: net.LocalHostIP.IP()})
 				if err != nil {
 					t.Fatal(err)

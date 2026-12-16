@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
@@ -144,7 +144,7 @@ func (c *xicmpConnServer) clean() {
 func (c *xicmpConnServer) recv4() {
 	defer c.wg.Done()
 
-	var b [finalmask.UDPSize]byte
+	var b [internet.UDPSize]byte
 	for {
 		n, cm, addr, err := c.ipv4PC.ReadFrom(b[:])
 		if err != nil {
@@ -225,7 +225,7 @@ func (c *xicmpConnServer) recv4() {
 func (c *xicmpConnServer) recv6() {
 	defer c.wg.Done()
 
-	var b [finalmask.UDPSize]byte
+	var b [internet.UDPSize]byte
 	for {
 		n, cm, addr, err := c.ipv6PC.ReadFrom(b[:])
 		if err != nil {
@@ -316,7 +316,7 @@ func (c *xicmpConnServer) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 }
 
 func (c *xicmpConnServer) WriteTo(p []byte, addr net.Addr) (n int, err error) {
-	if len(p)+8 > finalmask.UDPSize {
+	if len(p)+8 > internet.UDPSize {
 		errors.LogError(context.Background(), "drop packet to ", addr, " with size ", len(p))
 		return 0, nil
 	}
@@ -334,7 +334,7 @@ func (c *xicmpConnServer) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 
 	// errors.LogDebug(context.Background(), "id ", r.id, " seq ", r.seq, " addr ", r.addr)
 
-	b := pool.Get().([]byte)[:finalmask.UDPSize]
+	b := pool.Get().([]byte)[:internet.UDPSize]
 	defer pool.Put(b)
 
 	copy(b[8:], p)

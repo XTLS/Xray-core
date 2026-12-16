@@ -16,7 +16,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/signal/done"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 // interface to abstract between use of browser dialer, vs net/http
@@ -64,7 +64,7 @@ func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessio
 	if body != nil {
 		method = c.transportConfig.GetNormalizedUplinkHTTPMethod() // stream-up/one
 	}
-	reqCtx, cancelReq := finalmask.WithOwnerCancel(c.ctx, ctx)
+	reqCtx, cancelReq := internet.WithOwnerCancel(c.ctx, ctx)
 	req, err := http.NewRequestWithContext(reqCtx, method, url, body)
 	if err != nil {
 		cancelReq()
@@ -105,7 +105,7 @@ func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessio
 
 func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessionId string, seqStr string, payload buf.MultiBuffer) error {
 	method := c.transportConfig.GetNormalizedUplinkHTTPMethod()
-	reqCtx, cancelReq := finalmask.WithOwnerCancel(c.ctx, ctx)
+	reqCtx, cancelReq := internet.WithOwnerCancel(c.ctx, ctx)
 	defer cancelReq()
 	req, err := http.NewRequestWithContext(reqCtx, method, url, nil)
 	if err != nil {

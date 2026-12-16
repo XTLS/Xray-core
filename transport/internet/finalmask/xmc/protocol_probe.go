@@ -10,7 +10,7 @@ import (
 	"time"
 
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 const (
@@ -52,7 +52,7 @@ var protocolProbeCache = struct {
 // client does when it refreshes a server in its list, so the peer sees nothing
 // unusual. It only works when the destination speaks plain Minecraft: for a
 // destination behind another transport, set protocol_version instead.
-func probeProtocolVersion(ctx context.Context, dest *xnet.Destination, hostname string, dialer *finalmask.Dialer) (Varint, string, error) {
+func probeProtocolVersion(ctx context.Context, dest *xnet.Destination, hostname string, dialer *internet.MaskDialer) (Varint, string, error) {
 	if dest == nil {
 		return 0, "", fmt.Errorf("status probe: no destination")
 	}
@@ -113,7 +113,7 @@ func probeProtocolVersion(ctx context.Context, dest *xnet.Destination, hostname 
 
 // detectProtocolVersion returns the peer's protocol version, reusing a recent
 // probe for the same destination.
-func detectProtocolVersion(ctx context.Context, dest *xnet.Destination, hostname string, dialer *finalmask.Dialer) (Varint, string, error) {
+func detectProtocolVersion(ctx context.Context, dest *xnet.Destination, hostname string, dialer *internet.MaskDialer) (Varint, string, error) {
 	key := protocolProbeKey(dest)
 	now := time.Now()
 

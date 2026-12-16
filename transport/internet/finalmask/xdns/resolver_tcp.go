@@ -7,14 +7,14 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 type TCPResolver struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	dest   net.Destination
-	dialer *finalmask.Dialer
+	dialer *internet.MaskDialer
 
 	udpAddr *net.UDPAddr
 	readCh  chan []byte
@@ -23,12 +23,12 @@ type TCPResolver struct {
 	mu      sync.Mutex
 }
 
-func NewTCPResolver(ctx context.Context, config *ResolverProto, dialer *finalmask.Dialer) (Resolver, error) {
+func NewTCPResolver(ctx context.Context, config *ResolverProto, dialer *internet.MaskDialer) (Resolver, error) {
 	dest, err := net.ParseDestination("tcp:" + config.Addr)
 	if err != nil {
 		return nil, err
 	}
-	connCtx, cancel := finalmask.WithOwnerCancel(dialer.Owner(), ctx)
+	connCtx, cancel := internet.WithOwnerCancel(dialer.Owner(), ctx)
 	r := &TCPResolver{
 		ctx:    connCtx,
 		cancel: cancel,

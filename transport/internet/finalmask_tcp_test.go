@@ -1,4 +1,4 @@
-package finalmask_test
+package internet_test
 
 import (
 	"bytes"
@@ -11,7 +11,6 @@ import (
 
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
 	"github.com/xtls/xray-core/transport/internet/finalmask/header/custom"
 )
 
@@ -52,13 +51,13 @@ func mustSendRecvTcp(
 
 type layerMaskTcp struct {
 	name string
-	mask finalmask.TCPMask
+	mask internet.TCPMask
 }
 
 type failingWrapMask struct{}
 
 func (failingWrapMask) TCP() {}
-func (f failingWrapMask) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Destination, dialer *finalmask.Dialer) (net.Conn, error) {
+func (f failingWrapMask) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Destination, dialer *internet.MaskDialer) (net.Conn, error) {
 	return conn, nil
 }
 
@@ -103,7 +102,7 @@ func TestConnReadWrite(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			mask := c.mask
 
-			finalMask := internet.NewFinalMask([]finalmask.TCPMask{mask}, nil, nil)
+			finalMask := internet.NewFinalMask([]internet.TCPMask{mask}, nil, nil)
 
 			listener, err := finalMask.ListenTCP(context.Background(), &net.TCPAddr{IP: net.LocalHostIP.IP()})
 			if err != nil {
@@ -155,7 +154,7 @@ func TestTCPcustomStaticHandshakeRoundTrip(t *testing.T) {
 		},
 	}
 
-	finalMask := internet.NewFinalMask([]finalmask.TCPMask{cfg}, nil, nil)
+	finalMask := internet.NewFinalMask([]internet.TCPMask{cfg}, nil, nil)
 
 	listener, err := finalMask.ListenTCP(context.Background(), &net.TCPAddr{IP: net.LocalHostIP.IP()})
 	if err != nil {
@@ -253,7 +252,7 @@ func TestTCPcustomClientRejectsMismatchedServerSequence(t *testing.T) {
 }
 
 func TestTCPWrapListenerRejectsImmediateWrapErrors(t *testing.T) {
-	finalMask := internet.NewFinalMask([]finalmask.TCPMask{failingWrapMask{}}, nil, nil)
+	finalMask := internet.NewFinalMask([]internet.TCPMask{failingWrapMask{}}, nil, nil)
 
 	listener, err := finalMask.ListenTCP(context.Background(), &net.TCPAddr{IP: net.LocalHostIP.IP()})
 	if err != nil {

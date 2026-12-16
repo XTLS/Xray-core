@@ -13,7 +13,7 @@ import (
 	"github.com/pion/stun/v3"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 type realmConnClient struct {
@@ -126,7 +126,7 @@ func (c *realmConnClient) getpeer(ctx context.Context) (net.PacketConn, error) {
 
 	if c.mapper != nil {
 		// Renewal belongs to the connection and its owner, not the initial dial.
-		renewCtx, cancel := finalmask.WithOwnerCancel(c.ownerCtx, ctx)
+		renewCtx, cancel := internet.WithOwnerCancel(c.ownerCtx, ctx)
 		c.cancel = cancel
 		c.wg.Add(1)
 		go portMapLoop(renewCtx, c.mapper, c.wg.Done)

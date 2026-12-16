@@ -5,7 +5,6 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
 )
 
 type ConfigCreator func() interface{}
@@ -199,16 +198,16 @@ func ToMemoryStreamConfig(s *StreamConfig) (*MemoryStreamConfig, error) {
 		mss.SecuritySettings = ess
 	}
 
-	var tcpMasks []finalmask.TCPMask
-	var udpMasks []finalmask.UDPMask
+	var tcpMasks []TCPMask
+	var udpMasks []UDPMask
 	if s != nil {
 		for i := range s.Tcpmasks {
 			instance := common.Must2(s.Tcpmasks[i].GetInstance())
-			tcpMasks = append(tcpMasks, instance.(finalmask.TCPMask))
+			tcpMasks = append(tcpMasks, instance.(TCPMask))
 		}
 		for i := range s.Udpmasks {
 			instance := common.Must2(s.Udpmasks[i].GetInstance())
-			udpMasks = append(udpMasks, instance.(finalmask.UDPMask))
+			udpMasks = append(udpMasks, instance.(UDPMask))
 		}
 	}
 	mss.FinalMask = NewFinalMask(tcpMasks, udpMasks, mss.SocketSettings)

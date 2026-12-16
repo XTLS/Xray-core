@@ -15,12 +15,12 @@ import (
 	"github.com/xtls/xray-core/common/crypto"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 var pool = sync.Pool{
 	New: func() any {
-		return make([]byte, finalmask.UDPSize)
+		return make([]byte, internet.UDPSize)
 	},
 }
 
@@ -33,7 +33,7 @@ type packet struct {
 type udpHopConn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
-	dialer *finalmask.Dialer
+	dialer *internet.MaskDialer
 	local  bool
 	remote bool
 
@@ -55,7 +55,7 @@ type udpHopConn struct {
 	mu        sync.RWMutex
 }
 
-func NewUDPHopConn(ctx context.Context, c *Config, dest *net.Destination, dialer *finalmask.Dialer) (net.PacketConn, error) {
+func NewUDPHopConn(ctx context.Context, c *Config, dest *net.Destination, dialer *internet.MaskDialer) (net.PacketConn, error) {
 	if c.IntervalMin < 5 || c.IntervalMax < 5 {
 		return nil, errors.New("invalid interval")
 	}
@@ -77,7 +77,7 @@ func NewUDPHopConn(ctx context.Context, c *Config, dest *net.Destination, dialer
 		return nil, err
 	}
 	addr := remoteAddr.(*net.UDPAddr)
-	connCtx, cancel := finalmask.WithOwnerCancel(dialer.Owner(), ctx)
+	connCtx, cancel := internet.WithOwnerCancel(dialer.Owner(), ctx)
 	client := &udpHopConn{
 		ctx:    connCtx,
 		cancel: cancel,

@@ -17,7 +17,6 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion/bbr"
 	"github.com/xtls/xray-core/transport/internet/tls"
@@ -38,7 +37,7 @@ type DOHResolver struct {
 	mu        sync.Mutex
 }
 
-func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *finalmask.Dialer) (Resolver, error) {
+func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *internet.MaskDialer) (Resolver, error) {
 	if config.Worker < 1 {
 		return nil, errors.New("invalid worker")
 	}
@@ -46,7 +45,7 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *finalmas
 		return nil, errors.New("empty tls config")
 	}
 	// Detach the long-lived resolver lifecycle from the initial dial ctx; Close() cancels it.
-	ctx, cancel := finalmask.WithOwnerCancel(dialer.Owner(), ctx)
+	ctx, cancel := internet.WithOwnerCancel(dialer.Owner(), ctx)
 	var tr http.RoundTripper
 	var setaddr func(addr net.Addr)
 	switch {

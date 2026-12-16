@@ -8,7 +8,7 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 // maxPaddingDelayMilliseconds keeps the millisecond value convertible to a
@@ -55,7 +55,7 @@ func (c *Config) gameVersion() (protocolVersion, error) {
 // while rather than on every dial. A peer that does not answer status (or is
 // behind another transport) falls back to the newest row, which is what a
 // client of the newest release sends.
-func (c *Config) clientProtocol(ctx context.Context, dest *net.Destination, dialer *finalmask.Dialer) (protocolVersion, error) {
+func (c *Config) clientProtocol(ctx context.Context, dest *net.Destination, dialer *internet.MaskDialer) (protocolVersion, error) {
 	if err := ValidateProtocolVersion(c.ProtocolVersion); err != nil {
 		return protocolVersion{}, err
 	}
@@ -78,7 +78,7 @@ func (c *Config) clientProtocol(ctx context.Context, dest *net.Destination, dial
 	return version, nil
 }
 
-func (c *Config) WrapConnClient(ctx context.Context, conn net.Conn, dest *net.Destination, dialer *finalmask.Dialer) (net.Conn, error) {
+func (c *Config) WrapConnClient(ctx context.Context, conn net.Conn, dest *net.Destination, dialer *internet.MaskDialer) (net.Conn, error) {
 	profiles, err := profilesFromConfig(c.Profiles)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)

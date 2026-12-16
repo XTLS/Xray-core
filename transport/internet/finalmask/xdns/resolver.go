@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net"
 
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 type Resolver interface {
@@ -15,7 +15,7 @@ type Resolver interface {
 	Close()
 }
 
-func NewResolver(ctx context.Context, config *ResolverProto, dialer *finalmask.Dialer) (Resolver, error) {
+func NewResolver(ctx context.Context, config *ResolverProto, dialer *internet.MaskDialer) (Resolver, error) {
 	switch config.Type {
 	case "tcp":
 		return NewTCPResolver(ctx, config, dialer)

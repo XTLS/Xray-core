@@ -4,10 +4,10 @@ import (
 	"context"
 
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
-func (c *TCPConfig) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Destination, dialer *finalmask.Dialer) (net.Conn, error) {
+func (c *TCPConfig) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Destination, dialer *internet.MaskDialer) (net.Conn, error) {
 	return NewConnClientTCP(c, conn)
 }
 
@@ -15,7 +15,7 @@ func (c *TCPConfig) WrapConnServer(_ context.Context, conn net.Conn) (net.Conn, 
 	return NewConnServerTCP(c, conn)
 }
 
-func (c *UDPConfig) WrapPacketConnClient(_ context.Context, conn net.PacketConn, dest *net.Destination, dialer *finalmask.Dialer) (net.PacketConn, error) {
+func (c *UDPConfig) WrapPacketConnClient(_ context.Context, conn net.PacketConn, dest *net.Destination, dialer *internet.MaskDialer) (net.PacketConn, error) {
 	return NewConnClientUDP(c, conn)
 }
 
@@ -23,7 +23,7 @@ func (c *UDPConfig) WrapPacketConnServer(_ context.Context, conn net.PacketConn)
 	return NewConnServerUDP(c, conn)
 }
 
-func (c *UDPStandaloneConfig) WrapPacketConnClient(_ context.Context, conn net.PacketConn, dest *net.Destination, dialer *finalmask.Dialer) (net.PacketConn, error) {
+func (c *UDPStandaloneConfig) WrapPacketConnClient(_ context.Context, conn net.PacketConn, dest *net.Destination, dialer *internet.MaskDialer) (net.PacketConn, error) {
 	return NewConnClientUDPStandalone(c, conn)
 }
 
