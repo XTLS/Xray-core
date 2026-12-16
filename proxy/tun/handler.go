@@ -145,15 +145,7 @@ func (t *Handler) Start() error {
 		return err
 	}
 
-	err = tunStack.Start()
-	if err != nil {
-		_ = tunStack.Close()
-		_ = tunInterface.Close()
-		return err
-	}
-
-	err = tunInterface.Start()
-	if err != nil {
+	if err := startTun(tunInterface, tunStack); err != nil {
 		_ = tunStack.Close()
 		_ = tunInterface.Close()
 		return err
@@ -176,6 +168,16 @@ func (t *Handler) Start() error {
 
 	errors.LogInfo(t.ctx, tunName, " up")
 	return nil
+}
+
+func startTun(tunInterface, tunStack common.Runnable) error {
+	if err := tunInterface.Start(); err != nil {
+		return err
+	}
+	// Another inbound may have populated IsLocal's cache before the TUN got
+	// its addresses. Refresh it before the stack can route its first packet.
+	net.InvalidateLocalIPCache()
+	return tunStack.Start()
 }
 
 // HandleConnection pass the connection coming from the ip stack to the routing dispatcher

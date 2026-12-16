@@ -17,6 +17,51 @@ import (
 	"github.com/xtls/xray-core/core/runtime"
 )
 
+type startFunc func()
+
+func (f startFunc) Start() error {
+	f()
+	return nil
+}
+
+func (startFunc) Close() error { return nil }
+
+func TestStartTunRefreshesLocalIPsBeforeFirstPacket(t *testing.T) {
+	original := xnet.InterfaceAddrs
+	defer func() {
+		xnet.InterfaceAddrs = original
+		xnet.InvalidateLocalIPCache()
+	}()
+	loopback := net.IPv4(127, 0, 0, 1)
+	addrs := []net.Addr{&net.IPNet{IP: loopback}}
+	xnet.InterfaceAddrs = func() ([]net.Addr, error) { return addrs, nil }
+	xnet.InvalidateLocalIPCache()
+
+	v4, v6 := net.ParseIP("172.18.0.1"), net.ParseIP("fc00::172:18:0:1")
+	device := startFunc(func() {
+		// A request on another inbound runs a process rule during setup.
+		if local, err := xnet.IsLocal(loopback); err != nil || !local {
+			t.Fatalf("loopback lookup = %v, %v", local, err)
+		}
+		addrs = append(addrs, &net.IPNet{IP: v4}, &net.IPNet{IP: v6})
+	})
+	stackStarted := false
+	stack := startFunc(func() {
+		stackStarted = true
+		for _, ip := range []net.IP{v4, v6} {
+			if local, err := xnet.IsLocal(ip); err != nil || !local {
+				t.Errorf("first lookup of %s = %v, %v", ip, local, err)
+			}
+		}
+	})
+	if err := startTun(device, stack); err != nil {
+		t.Fatal(err)
+	}
+	if !stackStarted {
+		t.Fatal("TUN stack did not start")
+	}
+}
+
 type testCounter struct {
 	value int64
 }

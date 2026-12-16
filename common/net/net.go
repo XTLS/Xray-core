@@ -28,22 +28,27 @@ type localIPCacheEntry struct {
 
 var localIPCache = atomic.Pointer[localIPCacheEntry]{}
 
+// InvalidateLocalIPCache makes the next IsLocal lookup read the interface addresses again.
+func InvalidateLocalIPCache() {
+	// Use a distinct expired entry even if the first lookup is still in progress.
+	localIPCache.Store(&localIPCacheEntry{})
+}
+
 func IsLocal(ip net.IP) (bool, error) {
-	var addrs []net.Addr
-	if entry := localIPCache.Load(); entry == nil || time.Since(entry.lastUpdate) > time.Minute {
-		var err error
-		addrs, err = net.InterfaceAddrs()
+	entry := localIPCache.Load()
+	for entry == nil || time.Since(entry.lastUpdate) > time.Minute {
+		addrs, err := InterfaceAddrs()
 		if err != nil {
 			return false, err
 		}
-		localIPCache.Store(&localIPCacheEntry{
+		// A concurrent invalidation or refresh supersedes this snapshot.
+		localIPCache.CompareAndSwap(entry, &localIPCacheEntry{
 			addrs:      addrs,
 			lastUpdate: time.Now(),
 		})
-	} else {
-		addrs = entry.addrs
+		entry = localIPCache.Load()
 	}
-	for _, addr := range addrs {
+	for _, addr := range entry.addrs {
 		if ipnet, ok := addr.(*net.IPNet); ok {
 			if ipnet.IP.Equal(ip) {
 				return true, nil
