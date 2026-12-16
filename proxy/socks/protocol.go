@@ -216,7 +216,7 @@ func (s *ServerSession) handshake5(ctx context.Context, nMethod byte, reader io.
 			expectedRemote.IP = request.Address.IP()
 			expectedRemote.Port = int(request.Port) // 0 is allowed
 		}
-		tempUDPConn = NewTempUDPConn(udpHub, writer, expectedRemote)
+		tempUDPConn = NewTempUDPConn(ctx, udpHub, writer, expectedRemote)
 	}
 	if err := writeSocks5Response(writer, statusSuccess, responseAddress, responsePort); err != nil {
 		common.CloseIfExists(tempUDPConn)

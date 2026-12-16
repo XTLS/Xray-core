@@ -16,6 +16,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/signal/done"
+	"github.com/xtls/xray-core/transport/internet/finalmask"
 )
 
 // interface to abstract between use of browser dialer, vs net/http
@@ -31,6 +32,8 @@ type DialerClient interface {
 
 // implements splithttp.DialerClient in terms of direct network connections
 type DefaultDialerClient struct {
+	ctx             context.Context
+	cancel          context.CancelFunc
 	transportConfig *Config
 	client          *http.Client
 	closed          atomic.Bool
@@ -61,14 +64,16 @@ func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessio
 	if body != nil {
 		method = c.transportConfig.GetNormalizedUplinkHTTPMethod() // stream-up/one
 	}
-	req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), method, url, body)
+	reqCtx, cancelReq := finalmask.WithOwnerCancel(c.ctx, ctx)
+	req, err := http.NewRequestWithContext(reqCtx, method, url, body)
 	if err != nil {
+		cancelReq()
 		errors.LogInfoInner(ctx, err, "failed to create HTTP request for "+url)
 		return nil, nil, nil, err
 	}
 	c.transportConfig.FillStreamRequest(req, sessionId, "")
 
-	wrc = &WaitReadCloser{wait: done.New()}
+	wrc = &WaitReadCloser{wait: done.New(), cancel: cancelReq}
 	go func() {
 		resp, err := c.client.Do(req)
 		if err != nil {
@@ -100,7 +105,9 @@ func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessio
 
 func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessionId string, seqStr string, payload buf.MultiBuffer) error {
 	method := c.transportConfig.GetNormalizedUplinkHTTPMethod()
-	req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), method, url, nil)
+	reqCtx, cancelReq := finalmask.WithOwnerCancel(c.ctx, ctx)
+	defer cancelReq()
+	req, err := http.NewRequestWithContext(reqCtx, method, url, nil)
 	if err != nil {
 		return err
 	}
@@ -135,7 +142,7 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 			uploadConn = c.uploadRawPool.Get()
 			newConnection := uploadConn == nil
 			if newConnection {
-				newConn, err := c.dialUploadConn(context.WithoutCancel(ctx))
+				newConn, err := c.dialUploadConn(reqCtx)
 				if err != nil {
 					return err
 				}
@@ -179,6 +186,9 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 }
 
 func (c *DefaultDialerClient) Close() error {
+	if c.cancel != nil {
+		c.cancel()
+	}
 	c.client.CloseIdleConnections()
 	transport := c.client.Transport
 	if h3Transport, ok := transport.(*http3.Transport); ok {
@@ -189,6 +199,7 @@ func (c *DefaultDialerClient) Close() error {
 
 type WaitReadCloser struct {
 	wait   *done.Instance
+	cancel context.CancelFunc
 	reader atomic.Pointer[io.ReadCloser]
 }
 
@@ -215,6 +226,9 @@ func (w *WaitReadCloser) Read(b []byte) (int, error) {
 
 func (w *WaitReadCloser) Close() error {
 	w.wait.Close()
+	if w.cancel != nil {
+		w.cancel()
+	}
 	if p := w.reader.Swap(nil); p != nil {
 		return (*p).Close()
 	}

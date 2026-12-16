@@ -9,12 +9,12 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 )
 
-func NewTempUDPConn(udpConn net.PacketConn, tcpConn net.Conn, expectedRemote *net.UDPAddr) *TempUDPConn {
+func NewTempUDPConn(ctx context.Context, udpConn net.PacketConn, tcpConn net.Conn, expectedRemote *net.UDPAddr) *TempUDPConn {
 	t := &TempUDPConn{
 		PacketConn:        udpConn,
 		AssociatedTCPConn: tcpConn,
 	}
-	t.Timer = signal.CancelAfterInactivity(context.Background(), func() {
+	t.Timer = signal.CancelAfterInactivity(ctx, func() {
 		t.Close()
 	}, net.ConnIdleTimeout)
 	t.ExpectedRemote.Store(expectedRemote)
