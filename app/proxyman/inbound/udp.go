@@ -19,7 +19,7 @@ const (
 	udpHubCapacity           = 256
 	udpSessionCleanupPeriod  = time.Minute
 	udpSessionIdleTimeout    = 2 * time.Minute
-	udpSessionPipeBufferSize = 16 * 1024
+	udpSessionPipeBufferSize = 64 * 1024
 )
 
 func (w *inboundWorker) listenUDP(ctx context.Context) (internet.Listener, error) {
