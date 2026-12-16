@@ -96,7 +96,7 @@ end
 			return ips, ttl, err
 		}},
 		{"script_query/lua", func() ([]net.IP, uint32, error) {
-			return engine.query("example.com", option)
+			return engine.query(context.Background(), "example.com", option)
 		}},
 	} {
 		b.Run(bench.name, func(b *testing.B) {

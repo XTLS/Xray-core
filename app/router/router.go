@@ -214,7 +214,7 @@ func (r *Router) pickRouteInternal(ctx routing.Context) (*Rule, routing.Context,
 	skipDNSResolve := ctx.GetSkipDNSResolve()
 
 	if r.domainStrategy == Config_IpOnDemand && !skipDNSResolve {
-		ctx = ContextWithDNSClient(ctx, r.dns)
+		ctx = contextWithDNSClient(r.ctx, ctx, r.dns)
 	}
 
 	rules := *r.rules.Load()
@@ -229,7 +229,7 @@ func (r *Router) pickRouteInternal(ctx routing.Context) (*Rule, routing.Context,
 		return nil, ctx, common.ErrNoClue
 	}
 
-	ctx = ContextWithDNSClient(ctx, r.dns)
+	ctx = contextWithDNSClient(r.ctx, ctx, r.dns)
 
 	// Try applying rules again if we have IPs.
 	for _, rule := range rules {

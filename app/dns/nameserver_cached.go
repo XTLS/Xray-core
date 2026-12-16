@@ -70,12 +70,23 @@ func fetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOp
 		key = key + "6"
 	}
 
-	v, _, _ := s.getCacheController().requestGroup.Do(key, func() (any, error) {
-		return doFetch(ctx, s, fqdn, option), nil
+	// Shared singleflight lookup runs within the DNS server lifecycle and its own timeout
+	// so canceling one caller does not abort the query for other concurrent waiters.
+	ch := s.getCacheController().requestGroup.DoChan(key, func() (any, error) {
+		sharedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+		defer cancel()
+		if server, ok := ctx.Value(dnsKey{}).(*DNS); ok {
+			defer context.AfterFunc(server.ctx, cancel)()
+		}
+		return doFetch(sharedCtx, s, fqdn, option), nil
 	})
-	ret := v.(result)
-
-	return ret.ips, ret.ttl, ret.error
+	select {
+	case <-ctx.Done():
+		return nil, 0, ctx.Err()
+	case res := <-ch:
+		ret := res.Val.(result)
+		return ret.ips, ret.ttl, ret.error
+	}
 }
 
 type result struct {
