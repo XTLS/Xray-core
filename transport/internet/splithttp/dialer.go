@@ -466,7 +466,7 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 		panic("`scMaxEachPostBytes` should be bigger than 0")
 	}
 
-	maxUploadSize := scMaxEachPostBytes.rand()
+	maxUploadSize := scMaxEachPostBytes.To
 	// WithSizeLimit(0) will still allow single bytes to pass, and a lot of
 	// code relies on this behavior. Subtract 1 so that together with
 	// uploadWriter wrapper, exact size limits can be enforced
@@ -496,7 +496,8 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 			doSplit := atomic.Bool{}
 			for doSplit.Store(true); doSplit.Load(); {
 				var chunk buf.MultiBuffer
-				remainder, chunk = buf.SplitSize(remainder, maxUploadSize)
+				postSize := scMaxEachPostBytes.rand()
+				remainder, chunk = buf.SplitSize(remainder, postSize)
 				if chunk.IsEmpty() {
 					break
 				}
