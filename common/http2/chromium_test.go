@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -98,5 +99,60 @@ func TestChromiumStalledStreams(t *testing.T) {
 	defer resp.Body.Close()
 	if n, err := io.Copy(io.Discard, resp.Body); n != size || err != nil {
 		t.Error("read ", n, " of ", size, ", ", err)
+	}
+}
+
+// The priority takes 5 bytes of the first HEADERS, so a big header block must still fit the frame size.
+func TestChromiumBigHeaders(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	tr := &Transport{Chromium: true, DialTLSContext: func(context.Context, string, string, *tls.Config) (net.Conn, error) { return client, nil }}
+	pad := strings.Repeat("X", 40000)
+	go func() {
+		req, _ := http.NewRequest("GET", "https://example.com/", nil)
+		req.Header.Set("X-Padding", pad)
+		tr.RoundTrip(req)
+	}()
+
+	server.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.ReadFull(server, make([]byte, len(clientPreface))); err != nil {
+		t.Fatal(err)
+	}
+	fr := NewFramer(server, server)
+	fr.SetMaxReadFrameSize(minMaxFrameSize)
+	fr.ReadMetaHeaders = hpack.NewDecoder(chromiumHeaderTableSize, nil)
+	for range 2 { // settings and window update
+		if _, err := fr.ReadFrame(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := fr.ReadFrame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := f.(*MetaHeadersFrame).PseudoValue("method"); v != "GET" {
+		t.Error("method ", v)
+	}
+	if !slices.ContainsFunc(f.(*MetaHeadersFrame).Fields, func(h hpack.HeaderField) bool { return h.Value == pad }) {
+		t.Error("x-padding lost")
+	}
+}
+
+// An empty Accept-Encoding in the request must not go out twice instead of gzip.
+func TestChromiumAcceptEncoding(t *testing.T) {
+	for _, vv := range [][]string{nil, {""}} {
+		req, _ := http.NewRequest("GET", "https://example.com/", nil)
+		if vv != nil {
+			req.Header["Accept-Encoding"] = vv
+		}
+		var got []string
+		encodeRequestHeaders(req, true, true, 1<<20, func(name, value string) {
+			if name == "accept-encoding" {
+				got = append(got, value)
+			}
+		})
+		if want := append(slices.Clone(vv), "gzip"); !slices.Equal(got, want) {
+			t.Errorf("accept-encoding %q, want %q", got, want)
+		}
 	}
 }

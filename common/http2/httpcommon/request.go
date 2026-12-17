@@ -65,7 +65,7 @@ var chromiumOrder = []string{
 func headerKeys(param *EncodeHeadersParam) []string {
 	keys := slices.Collect(maps.Keys(param.Request.Header))
 	if param.Chromium {
-		if param.AddGzipHeader {
+		if _, ok := param.Request.Header["Accept-Encoding"]; param.AddGzipHeader && !ok {
 			keys = append(keys, "Accept-Encoding")
 		}
 		rank := func(k string) int {
@@ -200,8 +200,8 @@ func EncodeHeaders(ctx context.Context, param EncodeHeadersParam, headerf func(n
 		var didUA bool
 		for _, k := range keys {
 			vv := req.Header[k]
-			if vv == nil && k == "Accept-Encoding" {
-				vv = []string{"gzip"}
+			if param.Chromium && param.AddGzipHeader && k == "Accept-Encoding" {
+				vv = append(slices.Clip(vv), "gzip")
 			}
 			if asciiEqualFold(k, "host") || asciiEqualFold(k, "content-length") {
 				// Host is :authority, already sent.

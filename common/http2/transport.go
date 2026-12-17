@@ -1448,9 +1448,13 @@ func (cc *ClientConn) awaitOpenSlotForStreamLocked(cs *clientStream) error {
 func (cc *ClientConn) writeHeaders(streamID uint32, endStream bool, maxFrameSize int, hdrs []byte) error {
 	first := true // first frame written (HEADERS is first, then CONTINUATION)
 	for len(hdrs) > 0 && cc.werr == nil {
+		n := maxFrameSize
+		if first && cc.t.Chromium {
+			n -= 5 // the priority goes into the same frame
+		}
 		chunk := hdrs
-		if len(chunk) > maxFrameSize {
-			chunk = chunk[:maxFrameSize]
+		if len(chunk) > n {
+			chunk = chunk[:n]
 		}
 		hdrs = hdrs[len(chunk):]
 		endHeaders := len(hdrs) == 0
@@ -2406,8 +2410,9 @@ func (rl *clientConnReadLoop) processData(f *DataFrame) error {
 
 		connRefund := refund
 		if cc.t.Chromium {
-			// The window of the connection is small, and Chromium reads what comes at once. Give it back here, so that
-			// streams nobody reads from do not stop the others. What they hold is limited by their own windows.
+			// Chromium gives the window of the connection back when the data is read. A proxy has streams that nobody
+			// reads for a while, and with 15 MiB a few of them would stop the rest, so it goes back on arrival here.
+			// What the streams hold is limited by their own windows.
 			connRefund = int(f.Length)
 		}
 		sendConn := cc.inflow.add(connRefund)
