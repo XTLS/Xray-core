@@ -2,8 +2,10 @@ package bbr
 
 import (
 	"testing"
+	"time"
 
 	"github.com/apernet/quic-go/congestion"
+	"github.com/apernet/quic-go/monotime"
 	"github.com/stretchr/testify/require"
 )
 
@@ -127,4 +129,39 @@ func TestParseProfile(t *testing.T) {
 
 	_, err = ParseProfile("turbo")
 	require.EqualError(t, err, `unsupported BBR profile "turbo"`)
+}
+
+type fixedRTT struct{ rtt time.Duration }
+
+func (f fixedRTT) MinRTT() time.Duration                       { return f.rtt }
+func (f fixedRTT) LatestRTT() time.Duration                    { return f.rtt }
+func (f fixedRTT) SmoothedRTT() time.Duration                  { return f.rtt }
+func (f fixedRTT) MeanDeviation() time.Duration                { return 0 }
+func (f fixedRTT) MaxAckDelay() time.Duration                  { return 0 }
+func (f fixedRTT) PTO(bool) time.Duration                      { return 3 * f.rtt }
+func (f fixedRTT) UpdateRTT(sendDelta, ackDelay time.Duration) {}
+func (f fixedRTT) SetMaxAckDelay(time.Duration)                {}
+func (f fixedRTT) SetInitialRTT(time.Duration)                 {}
+
+// While the peer sends, this side only sends a steady trickle (ACK and flow-control frames). That must not end
+// STARTUP: otherwise a later transfer in this direction starts from the trickle's rate.
+func TestStartupSurvivesSteadyTrickle(t *testing.T) {
+	const rtt = 100 * time.Millisecond
+	const pkt = congestion.ByteCount(1200)
+	b := NewBbrSender(DefaultClock{}, pkt, ProfileStandard)
+	b.SetRTTStatsProvider(fixedRTT{rtt})
+	now := monotime.Now()
+	pn := congestion.PacketNumber(0)
+	for round := 0; round < 20; round++ {
+		var acked []congestion.AckedPacketInfo
+		for i := 0; i < 4; i++ { // 4 packets per round trip: ~0.4 Mbit/s
+			b.OnPacketSent(now, congestion.ByteCount(i)*pkt, pn, pkt, true)
+			acked = append(acked, congestion.AckedPacketInfo{PacketNumber: pn, BytesAcked: pkt, ReceivedTime: now.Add(rtt)})
+			pn++
+		}
+		now = now.Add(rtt)
+		b.OnCongestionEventEx(4*pkt, now, acked, nil)
+	}
+	require.False(t, b.isAtFullBandwidth, "STARTUP ended on an app-limited trickle")
+	require.Equal(t, bbrMode(bbrModeStartup), b.mode)
 }
