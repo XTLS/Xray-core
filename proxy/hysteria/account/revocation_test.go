@@ -1,10 +1,11 @@
 package account
 
 import (
-	"github.com/xtls/xray-core/common/protocol"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/xtls/xray-core/common/protocol"
 )
 
 func testGrant(email, auth string) *protocol.MemoryUser {
