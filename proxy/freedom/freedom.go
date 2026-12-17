@@ -476,6 +476,10 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 		if err := buf.Copy(input, writer, buf.UpdateActivity(timer)); err != nil {
 			return errors.New("failed to process request").Base(err)
 		}
+		// An origin may wait for request EOF before sending its response.
+		if tcp, ok := stat.TryUnwrapStatsConn(conn).(*net.TCPConn); ok {
+			return tcp.CloseWrite()
+		}
 
 		return nil
 	}
