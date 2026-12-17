@@ -823,7 +823,15 @@ func (b *bbrSender) checkIfFullBandwidthReached(lastPacketSendState *sendTimeSta
 }
 
 func (b *bbrSender) maybeAppLimited(bytesInFlight congestion.ByteCount) {
-	if bytesInFlight < b.getTargetCongestionWindow(1) {
+	target := b.getTargetCongestionWindow(1)
+	if !b.isAtFullBandwidth {
+		// In STARTUP the BDP target comes from the sender's own estimate. While the peer is the one sending, this
+		// side only sends ACK/flow-control frames at a steady low rate; that trickle fills its own tiny BDP and
+		// looked "not app-limited", so STARTUP ended at the ACK rate and a later transfer began from ~0.4 Mbit/s.
+		// Leave STARTUP on bandwidth growth only when the congestion window is actually in use.
+		target = max(target, b.congestionWindow/2)
+	}
+	if bytesInFlight < target {
 		b.sampler.OnAppLimited()
 	}
 }
