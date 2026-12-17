@@ -37,7 +37,7 @@ type kernelTun struct {
 	rules     []*netlink.Rule
 }
 
-func createKernelTun(localAddresses, dnsServers []netip.Addr, mtu int) (tdev tun.Device, tnet *Net, err error) {
+func createKernelTun(localAddresses, dnsServers []netip.Addr, mtu int, name string) (tdev tun.Device, tnet *Net, err error) {
 	var v4, v6 *netip.Addr
 	for _, prefixes := range localAddresses {
 		if v4 == nil && prefixes.Is4() {
@@ -76,10 +76,13 @@ func createKernelTun(localAddresses, dnsServers []netip.Addr, mtu int) (tdev tun
 		}
 	}
 
-	n := CalculateInterfaceName("wg")
+	n := name
+	if n == "" {
+		n = CalculateInterfaceName("wg")
+	}
 	wgt, err := tun.CreateTUN(n, mtu)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errors.New("failed to create TUN ", n).Base(err)
 	}
 	defer func() {
 		if err != nil {
