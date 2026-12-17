@@ -4,12 +4,18 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"testing"
+	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
+	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 func TestUnconditionalBlockFastPath(t *testing.T) {
@@ -82,5 +88,63 @@ func TestFirewallReply(t *testing.T) {
 				t.Fatalf("reply has %d bytes, want %d", output.Len(), len(test.want))
 			}
 		})
+	}
+}
+
+func TestTCPRequestEOFAllowsResponse(t *testing.T) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IP{127, 0, 0, 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	if err := listener.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	const request, response = "request", "response"
+	done := make(chan error, 1)
+	go func() {
+		conn, err := listener.AcceptTCP()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(deadline); err != nil {
+			done <- err
+			return
+		}
+		// The origin cannot reply until it sees the end of the request.
+		b, err := io.ReadAll(conn)
+		if err == nil && string(b) == request {
+			_, err = io.WriteString(conn, response)
+		}
+		done <- err
+	}()
+
+	dialer, err := internet.DialerFromFunc(func(ctx context.Context, dest net.Destination, _ *internet.MemoryStreamConfig) (stat.Connection, error) {
+		return net.Dial("tcp", dest.NetAddr())
+	})(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{parent: &proxyman.Handler{Transport: dialer}}
+	if err := h.Init(&Config{}, new(policy.Instance)); err != nil {
+		t.Fatal(err)
+	}
+	ctx := session.ContextWithOutbounds(t.Context(), []*session.Outbound{{Target: net.DestinationFromAddr(listener.Addr())}})
+	var output bytes.Buffer
+	link := &buf.Link{
+		Reader: buf.NewReader(bytes.NewBufferString(request)),
+		Writer: &buf.BufferToBytesWriter{Writer: &output},
+	}
+	if err := h.Process(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if output.String() != response {
+		t.Fatalf("reply = %q, want %q", output.String(), response)
 	}
 }
