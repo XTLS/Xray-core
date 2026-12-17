@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	go_errors "errors"
 	"io"
+	gonet "net"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/policy"
 	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/app/stats"
@@ -31,6 +34,7 @@ import (
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 var (
@@ -302,6 +306,26 @@ func (h *Handler) blackhole(ctx context.Context, input buf.Reader, output buf.Wr
 	return nil
 }
 
+// stopIfNotFound ends the retries once the domain is known to have no address (NXDOMAIN, or NODATA from
+// the system resolver) and keeps that error in *notFound: resolvers cache such answers, so asking again
+// only delays the failure. Temporary errors such as SERVFAIL and timeouts are still retried. The built-in
+// DNS's empty response is not treated as such: it also comes from local filtering (queryStrategy,
+// expectIPs, missing routes).
+func stopIfNotFound(notFound *error, attempt func() error) func() error {
+	return func() error {
+		err := attempt()
+		if dnsErr, ok := go_errors.AsType[*gonet.DNSError](err); ok && dnsErr.IsNotFound {
+			*notFound = err
+			return nil
+		}
+		if go_errors.Is(err, dns.RCodeError(dnsmessage.RCodeNameError)) {
+			*notFound = err
+			return nil
+		}
+		return err
+	}
+}
+
 func isValidAddress(addr *net.IPOrDomain) bool {
 	if addr == nil {
 		return false
@@ -362,7 +386,8 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	var conn stat.Connection
 	var blockedDest *net.Destination
 	var blockedRule *Firewall
-	err := retry.ExponentialBackoff(5, 100).On(func() error {
+	var notFound error
+	err := retry.ExponentialBackoff(5, 100).On(stopIfNotFound(&notFound, func() error {
 		if destination.Address.Family().IsDomain() {
 			if defaultRule != nil || len(h.firewall) > 0 {
 				if strategy := h.resolveStrategy; strategy.HasStrategy() {
@@ -421,7 +446,10 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 
 		conn = h.parent.WrapStatConn(rawConn)
 		return nil
-	})
+	}))
+	if notFound != nil {
+		err = notFound
+	}
 	if err != nil {
 		return errors.New("failed to open connection to ", destination).Base(err)
 	}
