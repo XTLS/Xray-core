@@ -33,6 +33,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet/finalmask/realm"
 	"github.com/xtls/xray-core/transport/internet/finalmask/salamander"
 	"github.com/xtls/xray-core/transport/internet/finalmask/sudoku"
+	"github.com/xtls/xray-core/transport/internet/finalmask/turn"
 	"github.com/xtls/xray-core/transport/internet/finalmask/udphop"
 	"github.com/xtls/xray-core/transport/internet/finalmask/xdns"
 	"github.com/xtls/xray-core/transport/internet/finalmask/xicmp"
@@ -99,6 +100,7 @@ var (
 		"xicmp":         func() interface{} { return new(Xicmp) },
 		"realm":         func() interface{} { return new(Realm) },
 		"udphop":        func() interface{} { return new(UDPHop) },
+		"turn":          func() interface{} { return new(Turn) },
 	}, "type", "settings")
 )
 
@@ -1539,4 +1541,45 @@ type FinalMask struct {
 	Tcp        []Mask            `json:"tcp"`
 	Udp        []Mask            `json:"udp"`
 	QuicParams *QuicParamsConfig `json:"quicParams"`
+}
+
+type Turn struct {
+	Servers       []*TurnServer `json:"servers"`
+	Timeout       int64         `json:"timeout"`
+	Lifetime      int64         `json:"lifetime"`
+	Idle          int64         `json:"idle"`
+	NoChannelBind bool          `json:"noChannelBind"`
+}
+
+type TurnServer struct {
+	Server   string `json:"server"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+func (c *Turn) Build() (proto.Message, error) {
+	if len(c.Servers) == 0 {
+		return nil, errors.New(`"servers" cannot be empty`)
+	}
+	servers := make([]*turn.Server, 0, len(c.Servers))
+	for _, s := range c.Servers {
+		if s == nil {
+			return nil, errors.New(`empty entry in "servers"`)
+		}
+		v, err := turn.ParseServer(s.Server)
+		if err != nil {
+			return nil, errors.New(`invalid "servers" entry: `, s.Server).Base(err)
+		}
+		if s.Username == "" || s.Password == "" {
+			return nil, errors.New(`"username" and "password" are required for `, s.Server)
+		}
+		servers = append(servers, &turn.Server{Server: v, Username: s.Username, Password: s.Password})
+	}
+	return &turn.Config{
+		Servers:            servers,
+		Timeout:            c.Timeout,
+		Lifetime:           c.Lifetime,
+		Idle:               c.Idle,
+		DisableChannelBind: c.NoChannelBind,
+	}, nil
 }
