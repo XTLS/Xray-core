@@ -60,7 +60,13 @@ func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
 		var user *protocol.MemoryUser
 		var ok bool
 		if h.validator != nil && h.validator.NotEmpty() {
-			user = h.validator.Get(auth)
+			var release func()
+			user, release = h.validator.Attach(auth, func() {
+				_ = h.conn.CloseWithError(closeErrCodeOK, "")
+			})
+			if release != nil {
+				context.AfterFunc(h.conn.Context(), release)
+			}
 		} else if h.config.Auth != "" {
 			ok = auth == h.config.Auth
 		}
@@ -118,7 +124,10 @@ func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *httpHandler) StreamDispatcher(ft http3.FrameType, stream *quic.Stream, err error) (bool, error) {
-	if err != nil || !h.auth {
+	h.Lock()
+	authenticated, user := h.auth, h.user
+	h.Unlock()
+	if err != nil || !authenticated || (user != nil && !user.Account.(*account.MemoryAccount).IsCurrent()) {
 		return false, nil
 	}
 
@@ -133,7 +142,7 @@ func (h *httpHandler) StreamDispatcher(ft http3.FrameType, stream *quic.Stream, 
 			local:  h.conn.LocalAddr(),
 			remote: h.conn.RemoteAddr(),
 
-			user: h.user,
+			user: user,
 		})
 		return true, nil
 	default:
