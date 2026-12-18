@@ -9,11 +9,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	googleuuid "github.com/google/uuid"
 	"github.com/xtls/xray-core/common/errors"
@@ -1261,75 +1263,100 @@ func (c *Xicmp) Build() (proto.Message, error) {
 	return config, nil
 }
 
+type RealmDuration time.Duration
+
+func (d *RealmDuration) UnmarshalJSON(data []byte) error {
+	raw := strings.TrimSpace(string(data))
+	if raw == "" || raw == "null" {
+		*d = 0
+		return nil
+	}
+	if raw[0] == '"' {
+		var value string
+		if err := json.Unmarshal([]byte(raw), &value); err != nil {
+			return err
+		}
+		parsed, err := time.ParseDuration(value)
+		if err != nil {
+			return fmt.Errorf("invalid duration %q: %w", value, err)
+		}
+		*d = RealmDuration(parsed)
+		return nil
+	}
+	var seconds float64
+	if err := json.Unmarshal([]byte(raw), &seconds); err != nil {
+		return fmt.Errorf("invalid duration %s", raw)
+	}
+	ns := seconds * float64(time.Second)
+	if ns >= float64(math.MaxInt64) || ns <= -float64(math.MaxInt64) {
+		return fmt.Errorf("duration out of range: %s", raw)
+	}
+	*d = RealmDuration(int64(ns))
+	return nil
+}
+
+func (d RealmDuration) validate(field string) error {
+	if d < 0 {
+		return errors.New(field, " must not be negative")
+	}
+	return nil
+}
+
+type RealmPortMapping struct {
+	Enabled  bool          `json:"enabled"`
+	Timeout  RealmDuration `json:"timeout"`
+	Lifetime RealmDuration `json:"lifetime"`
+}
+
 type Realm struct {
-	Url         string             `json:"url"`
-	StunServers []string           `json:"stunServers"`
-	TlsConfig   *TLSConfig         `json:"tlsConfig"`
-	IPMode      string             `json:"ipMode"`
-	PortMapping *realm.PortMapping `json:"portMapping"`
+	Url               string            `json:"url"`
+	StunServers       []string          `json:"stunServers"`
+	TlsConfig         *TLSConfig        `json:"tlsConfig"`
+	IPMode            string            `json:"ipMode"`
+	PortMapping       *RealmPortMapping `json:"portMapping"`
+	Insecure          bool              `json:"insecure"`
+	StunTimeout       RealmDuration     `json:"stunTimeout"`
+	PunchTimeout      RealmDuration     `json:"punchTimeout"`
+	HeartbeatInterval RealmDuration     `json:"heartbeatInterval"`
 }
 
 func (c *Realm) Build() (proto.Message, error) {
-	var scheme, host, port, token, id string
-	var stunServers []string
-	var tlsConfig *tls.Config
-
-	u, err := url.Parse(c.Url)
-	if err != nil {
+	if _, err := realm.ParseAddr(c.Url); err != nil {
 		return nil, err
 	}
-
-	switch u.Scheme {
-	case "realm":
-		scheme = "https"
-	case "realm+http":
-		scheme = "http"
+	var ipMode string
+	switch mode := strings.ToLower(strings.TrimSpace(c.IPMode)); mode {
+	case "", "dual":
+		ipMode = "dual"
+	case "v4", "v6":
+		ipMode = mode
 	default:
-		return nil, errors.New("invalid scheme", u.Scheme)
+		return nil, fmt.Errorf("invalid ipMode %q (expected v4, v6, or dual)", c.IPMode)
 	}
-
-	host = u.Hostname()
-	if host == "" {
-		return nil, errors.New("invalid host", host)
-	}
-
-	port = u.Port()
-	if port == "" {
-		port = "443"
-		if scheme == "http" {
-			port = "80"
-		}
-	}
-
-	token, err = url.PathUnescape(u.User.String())
-	if err != nil {
+	if err := c.StunTimeout.validate("realm.stunTimeout"); err != nil {
 		return nil, err
 	}
-	if token == "" {
-		return nil, errors.New("invalid token", token)
-	}
-
-	id, err = url.PathUnescape(strings.TrimPrefix(u.EscapedPath(), "/"))
-	if err != nil {
+	if err := c.PunchTimeout.validate("realm.punchTimeout"); err != nil {
 		return nil, err
 	}
-	if id == "" {
-		return nil, errors.New("invalid id", id)
+	if err := c.HeartbeatInterval.validate("realm.heartbeatInterval"); err != nil {
+		return nil, err
 	}
-
-	if len(c.StunServers) == 0 {
-		return nil, errors.New("empty stunServers")
-	}
-
-	for _, s := range c.StunServers {
-		_, _, err = net.SplitHostPort(s)
-		if err != nil {
+	var portMapping *realm.PortMapping
+	if c.PortMapping != nil {
+		if err := c.PortMapping.Timeout.validate("realm.portMapping.timeout"); err != nil {
 			return nil, err
 		}
+		if err := c.PortMapping.Lifetime.validate("realm.portMapping.lifetime"); err != nil {
+			return nil, err
+		}
+		portMapping = &realm.PortMapping{
+			Enabled:  c.PortMapping.Enabled,
+			Timeout:  int64(c.PortMapping.Timeout),
+			Lifetime: int64(c.PortMapping.Lifetime),
+		}
 	}
-
-	stunServers = c.StunServers
-
+	var tlsConfig *tls.Config
 	if c.TlsConfig != nil {
 		tc, err := c.TlsConfig.Build()
 		if err != nil {
@@ -1337,17 +1364,16 @@ func (c *Realm) Build() (proto.Message, error) {
 		}
 		tlsConfig = tc.(*tls.Config)
 	}
-
 	return &realm.Config{
-		Scheme:      scheme,
-		Host:        host,
-		Port:        port,
-		Token:       token,
-		ID:          id,
-		StunServers: stunServers,
-		TlsConfig:   tlsConfig,
-		IPMode:      strings.ToLower(c.IPMode),
-		PortMapping: c.PortMapping,
+		Url:               c.Url,
+		StunServers:       append([]string(nil), c.StunServers...),
+		TlsConfig:         tlsConfig,
+		IpMode:            ipMode,
+		PortMapping:       portMapping,
+		Insecure:          c.Insecure,
+		StunTimeout:       int64(c.StunTimeout),
+		PunchTimeout:      int64(c.PunchTimeout),
+		HeartbeatInterval: int64(c.HeartbeatInterval),
 	}, nil
 }
 
