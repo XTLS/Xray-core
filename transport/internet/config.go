@@ -214,7 +214,10 @@ func ToMemoryStreamConfig(s *StreamConfig) (*MemoryStreamConfig, error) {
 				Network: net.Network_TCP,
 			}
 		}
-		mss.SocketSettings = s.SocketSettings
+		if s.SocketSettings != nil {
+			sockCopy := *s.SocketSettings
+			mss.SocketSettings = &sockCopy
+		}
 	}
 
 	if s != nil && s.HasSecuritySettings() {

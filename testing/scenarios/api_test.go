@@ -21,11 +21,10 @@ import (
 
 	"github.com/gorilla/websocket"
 	dnswire "github.com/miekg/dns"
+	_ "github.com/xtls/xray-core/app/api"
 	"github.com/xtls/xray-core/app/router"
 	xerrors "github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/testing/servers/tcp"
 )
 
@@ -485,7 +484,7 @@ func TestAPIStageOne(t *testing.T) {
   "protocol":"vless","settings":{"decryption":"none","clients":[]}}`, port), 201)
 	call("POST", "/inbounds/reverse-users/users", `{"id":"c804598a-c5d4-40d5-bcaa-a6466759e8bb","email":"reverse@example.test","reverse":{"tag":"management"}}`, 201)
 	call("DELETE", "/inbounds/reverse-users/users/reverse@example.test", "", 200)
-	manager := instance.GetFeature(outbound.ManagerType()).(outbound.Manager)
+	manager := instance.Outbound
 	if manager.GetHandler("management") == nil {
 		t.Fatal("removing a VLESS user removed the virtual API outbound")
 	}
@@ -547,7 +546,7 @@ func TestAPIStageOne(t *testing.T) {
 		t.Fatal("deleted policy was still present")
 	}
 
-	counters := instance.GetFeature(stats.ManagerType()).(stats.Manager)
+	counters := instance.Stats
 	counter, err := counters.RegisterCounter("user>>>alice@example.test>>>traffic>>>uplink")
 	if err != nil {
 		t.Fatal(err)

@@ -44,13 +44,11 @@ func (v *Validator) Add(u *protocol.MemoryUser) error {
 			return protocol.ErrUserExists
 		}
 	}
-	if account.Ctx == nil {
-		base := v.ctx
-		if base == nil {
-			base = context.Background()
-		}
-		account.Ctx, account.Cancel = context.WithCancel(base)
+	base := v.ctx
+	if base == nil {
+		base = context.Background()
 	}
+	account.Ctx, account.Cancel = context.WithCancel(base)
 	v.users = append(v.users, u)
 
 	if !v.behaviorFused {

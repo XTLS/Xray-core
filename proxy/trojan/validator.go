@@ -39,13 +39,11 @@ func (v *Validator) Add(u *protocol.MemoryUser) error {
 		v.email = make(map[string]*protocol.MemoryUser)
 	}
 	a := u.Account.(*MemoryAccount)
-	if a.Ctx == nil {
-		base := v.ctx
-		if base == nil {
-			base = context.Background()
-		}
-		a.Ctx, a.Cancel = context.WithCancel(base)
+	base := v.ctx
+	if base == nil {
+		base = context.Background()
 	}
+	a.Ctx, a.Cancel = context.WithCancel(base)
 	v.users[key] = u
 	if email != "" {
 		v.email[email] = u
@@ -87,13 +85,12 @@ func (v *Validator) Replace(email string, next *protocol.MemoryUser) (*protocol.
 		}
 		delete(v.users, oldKey)
 	}
-	if a := next.Account.(*MemoryAccount); a.Ctx == nil {
-		base := v.ctx
-		if base == nil {
-			base = context.Background()
-		}
-		a.Ctx, a.Cancel = context.WithCancel(base)
+	a := next.Account.(*MemoryAccount)
+	base := v.ctx
+	if base == nil {
+		base = context.Background()
 	}
+	a.Ctx, a.Cancel = context.WithCancel(base)
 	v.users[newKey] = next
 	v.email[email] = next
 	if a := previous.Account.(*MemoryAccount); a.Cancel != nil {

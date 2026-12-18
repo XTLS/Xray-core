@@ -73,13 +73,11 @@ func (v *Validator) conflicts(user *protocol.MemoryUser, previous *protocol.Memo
 
 func (v *Validator) store(user *protocol.MemoryUser) {
 	a := user.Account.(*MemoryAccount)
-	if a.Ctx == nil {
-		base := v.ctx
-		if base == nil {
-			base = context.Background()
-		}
-		a.Ctx, a.Cancel = context.WithCancel(base)
+	base := v.ctx
+	if base == nil {
+		base = context.Background()
 	}
+	a.Ctx, a.Cancel = context.WithCancel(base)
 	auth := a.Auth
 	v.users.Store(auth, user)
 	if id, err := authID(auth); err == nil {
