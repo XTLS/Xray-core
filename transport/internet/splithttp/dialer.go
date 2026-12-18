@@ -151,16 +151,6 @@ func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSet
 		gotlsConfig = tlsConfig.GetTLSConfig(tls.WithDestination(dest))
 	}
 
-	// h2 has to look like what the fingerprint of TLS says
-	fingerprint := ""
-	if realityConfig != nil {
-		fingerprint = realityConfig.Fingerprint
-	} else if tlsConfig != nil {
-		fingerprint = tlsConfig.Fingerprint
-	}
-	id := tls.GetFingerprint(fingerprint)
-	chromium := id != nil && id.Client == "Chrome"
-
 	transportConfig := streamSettings.ProtocolSettings.(*Config)
 
 	dialContext := func(ctxInner context.Context) (net.Conn, error) {
@@ -210,7 +200,7 @@ func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSet
 		ReadIdleTimeout: max(keepAlivePeriod, 0),
 		// Keep-alives break chunked downloads with our custom dialer.
 		DisableHTTP1KeepAlives: true,
-		Chromium:               chromium,
+		Chromium:               true, // Until there is a Firefox one, whatever the fingerprint of TLS
 	}
 
 	if keepAlivePeriod == 0 {
