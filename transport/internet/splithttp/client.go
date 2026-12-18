@@ -15,6 +15,7 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/signal/done"
 )
@@ -37,10 +38,10 @@ type DefaultDialerClient struct {
 	transportConfig *Config
 	client          *http.Client
 	closed          atomic.Bool
-	httpVersion     string
-	// pool of net.Conn, created using dialUploadConn
+
+	// Raw HTTP/1.1 connections for packet-up.
 	uploadRawPool  *sync.Pool
-	dialUploadConn func(ctxInner context.Context) (net.Conn, error)
+	dialUploadConn http2.DialFunc
 }
 
 func (c *DefaultDialerClient) IsClosed() bool {
@@ -105,15 +106,26 @@ func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessio
 
 func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessionId string, seqStr string, payload buf.MultiBuffer) error {
 	method := c.transportConfig.GetNormalizedUplinkHTTPMethod()
-	if c.httpVersion != "1.1" {
-		reqCtx, cancelReq := xctx.ContextWithParents(context.WithoutCancel(ctx), c.ctx)
-		defer cancelReq()
-		req, err := http.NewRequestWithContext(reqCtx, method, url, nil)
+	reqCtx, cancelReq := xctx.ContextWithParents(context.WithoutCancel(ctx), c.ctx)
+	req, err := http.NewRequestWithContext(reqCtx, method, url, nil)
+	if err != nil {
+		cancelReq()
+		return err
+	}
+	c.transportConfig.FillPacketRequest(req, sessionId, seqStr, payload)
+
+	dialH1 := c.dialUploadConn
+	if t, ok := c.client.Transport.(*http2.ALPNTransport); ok {
+		dialH1, err = t.HTTP1Dialer(req.Context())
 		if err != nil {
+			c.closed.Store(true)
+			cancelReq()
 			return err
 		}
-		c.transportConfig.FillPacketRequest(req, sessionId, seqStr, payload)
+	}
 
+	if dialH1 == nil {
+		defer cancelReq()
 		resp, err := c.client.Do(req)
 		if err != nil {
 			c.closed.Store(true)
@@ -127,14 +139,7 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 			return errors.New("bad status code:", resp.Status)
 		}
 	} else {
-		// HTTP/1.1 upload connections are pooled across PostPacket calls (idle timeout TBD), so do not cancel connCtx on return.
-		connCtx, _ := xctx.ContextWithParents(context.WithoutCancel(ctx), c.ctx)
-		req, err := http.NewRequestWithContext(connCtx, method, url, nil)
-		if err != nil {
-			return err
-		}
-		c.transportConfig.FillPacketRequest(req, sessionId, seqStr, payload)
-
+		// HTTP/1.1 upload connections are pooled across PostPacket calls, so do not cancel reqCtx on return.
 		// stringify the entire HTTP/1.1 request so it can be
 		// safely retried. if instead req.Write is called multiple
 		// times, the body is already drained after the first
@@ -150,7 +155,7 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 			uploadConn = c.uploadRawPool.Get()
 			newConnection := uploadConn == nil
 			if newConnection {
-				newConn, err := c.dialUploadConn(connCtx)
+				newConn, err := dialH1(reqCtx)
 				if err != nil {
 					return err
 				}

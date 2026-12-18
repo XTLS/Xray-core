@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	gotls "crypto/tls"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -566,13 +565,10 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 
 		handler.localAddr = l.listener.Addr()
 
-		var http2Config *http.HTTP2Config
-		if len(l.config.H2Params) > 0 {
-			http2Config = new(http.HTTP2Config)
-			if err := json.Unmarshal(l.config.H2Params, http2Config); err != nil {
-				_ = l.listener.Close()
-				return nil, errors.New("failed to parse HTTP2Config").Base(err)
-			}
+		http2Config, err := l.config.parseH2Params()
+		if err != nil {
+			_ = l.listener.Close()
+			return nil, err
 		}
 
 		// server can handle both plaintext HTTP/1.1 and h2c
