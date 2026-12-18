@@ -8,12 +8,6 @@ option java_multiple_files = true;
 
 import "transport/internet/tls/config.proto";
 
-enum Family {
-  Dual = 0;
-  V4 = 1;
-  V6 = 2;
-}
-
 message PortMapping {
   bool enabled = 1;
   int64 timeout = 2;
@@ -21,13 +15,15 @@ message PortMapping {
 }
 
 message Config {
-  string scheme = 1;
-  string host = 2;
-  string port = 3;
-  string token = 4;
-  string ID = 5;
+  reserved 1, 2, 3, 4, 5;
+  reserved "scheme", "host", "port", "token", "ID";
   repeated string stun_servers = 6;
   xray.transport.internet.tls.Config tls_config = 7;
-  string IPMode = 8;
+  string ip_mode = 8;
   PortMapping port_mapping = 9;
+  string url = 10;
+  bool insecure = 11;
+  int64 stun_timeout = 12;
+  int64 punch_timeout = 13;
+  int64 heartbeat_interval = 14;
 }

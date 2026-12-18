@@ -258,6 +258,68 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
 	return effectiveSystemDialer.Dial(ctx, src, dest, sockopt)
 }
 
+// DialSystemUDPFrom creates an unconnected UDP socket with an explicit network
+// family and local port. It is used by UDP masks that manage their own socket
+// lifecycle (STUN discovery and NAT traversal).
+func DialSystemUDPFrom(ctx context.Context, dest net.Destination, sockopt *SocketConfig, network string, localPort uint16) (net.Conn, error) {
+	switch network {
+	case "udp", "udp4", "udp6":
+	default:
+		return nil, errors.New("invalid UDP network: ", network)
+	}
+	dest.Network = net.Network_UDP
+	var src net.Address
+	outbounds := session.OutboundsFromContext(ctx)
+	var outboundName string
+	var origTargetAddr net.Address
+	if len(outbounds) > 0 {
+		ob := outbounds[len(outbounds)-1]
+		if sockopt == nil || len(sockopt.DialerProxy) == 0 {
+			src = ob.Gateway
+		}
+		outboundName = ob.Name
+		origTargetAddr = ob.OriginalTarget.Address
+		if origTargetAddr == nil {
+			origTargetAddr = ob.Target.Address
+		}
+	}
+	if sockopt != nil {
+		if len(sockopt.DialerProxy) > 0 {
+			return nil, errors.New("dialerProxy does not support explicit UDP socket binding")
+		}
+		if newDest, err := checkAddressPortStrategy(ctx, dest, sockopt); err == nil && newDest != nil {
+			errors.LogInfo(ctx, "replace destination with "+newDest.String())
+			dest = *newDest
+		}
+		if sockopt.DomainStrategy.HasStrategy() && dest.Address.Family().IsDomain() {
+			finalStrategy := sockopt.DomainStrategy
+			if outboundName == "freedom" && origTargetAddr != nil && src == nil {
+				finalStrategy = finalStrategy.GetDynamicStrategy(origTargetAddr.Family())
+			}
+			ips, err := LookupForIP(ctx, dest.Address.Domain(), finalStrategy, src)
+			if err != nil {
+				if sockopt.DomainStrategy.ForceIP() {
+					errors.LogErrorInner(ctx, err, "failed to resolve ip for: ", dest.Address.Domain())
+					return nil, err
+				}
+				errors.LogInfoInner(ctx, err, "failed to resolve ip for: ", dest.Address.Domain(), ", but continue due to USEIP* strategy")
+			} else {
+				dest.Address = net.IPAddress(ips[dice.Roll(len(ips))])
+				errors.LogInfo(ctx, "replace destination with "+dest.String())
+			}
+		}
+	}
+	if d, ok := effectiveSystemDialer.(interface {
+		DialUDPFrom(context.Context, net.Address, net.Destination, *SocketConfig, string, uint16) (net.Conn, error)
+	}); ok {
+		return d.DialUDPFrom(ctx, src, dest, sockopt, network, localPort)
+	}
+	if network == "udp" && localPort == 0 {
+		return effectiveSystemDialer.Dial(ctx, src, dest, sockopt)
+	}
+	return nil, errors.New("system dialer does not support explicit UDP socket binding")
+}
+
 func InitSystemDialer(dc dns.Client, om outbound.Manager) {
 	dnsClient = dc
 	obm = om
