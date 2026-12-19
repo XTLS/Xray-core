@@ -21,6 +21,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
+	"github.com/xtls/xray-core/common/udpdiag"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
@@ -395,6 +396,12 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 		}
 	}, plcy.Timeouts.ConnectionIdle)
 
+	var trace *udpdiag.Trace
+	if destination.Network == net.Network_UDP {
+		trace = udpdiag.From(ctx)
+	}
+	activity := trace.Track(timer)
+	var requestFailure atomic.Pointer[errors.Error]
 	requestDone := func() error {
 		defer timer.SetTimeout(plcy.Timeouts.DownlinkOnly)
 
@@ -426,8 +433,12 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 			}
 		}
 
-		if err := buf.Copy(input, writer, buf.UpdateActivity(timer)); err != nil {
-			return errors.New("failed to process request").Base(err)
+		if err := buf.Copy(input, writer, buf.UpdateActivity(activity)); err != nil {
+			failure := errors.New("failed to process request").Base(err)
+			if trace != nil {
+				requestFailure.Store(failure)
+			}
+			return failure
 		}
 
 		if fragmentWriter != nil {
@@ -455,7 +466,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 		} else {
 			reader = NewPacketReader(conn, h, defaultRule, UDPOverride, destination)
 		}
-		if err := buf.Copy(reader, output, buf.UpdateActivity(timer)); err != nil {
+		if err := buf.Copy(reader, output, buf.UpdateActivity(activity)); err != nil {
 			return errors.New("failed to process response").Base(err)
 		}
 		return nil
@@ -467,6 +478,12 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 
 	relayErr := task.Run(ctx, requestDone, task.OnSuccess(responseDone, task.Close(output)))
 	if destination.Network == net.Network_UDP {
+		if trace != nil || destination.Port == 3478 {
+			detail := trace.End(relayErr, timer.Fired(), relayErr == requestFailure.Load())
+			if destination.Port == 3478 {
+				record3478(detail)
+			}
+		}
 		udpEnds[udpPortGroup(destination.Port)][udpResult(relayErr, timer.Fired())].Add(1)
 	}
 	if relayErr != nil {
