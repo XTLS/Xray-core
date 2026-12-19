@@ -23,6 +23,10 @@ type ActivityTimer struct {
 	once      sync.Once
 }
 
+// Fired reports whether the timeout callback has started or is about to run.
+// It also covers an explicit SetTimeout(0).
+func (t *ActivityTimer) Fired() bool { return t.consumed.Load() }
+
 func (t *ActivityTimer) Update() {
 	select {
 	case t.updated <- struct{}{}:

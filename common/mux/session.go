@@ -272,6 +272,7 @@ func init() {
 				if x.Status == Expiring && now.After(x.Expire) {
 					x.Interrupt()
 					delete(XUDPManager.Map, id)
+					xudpEvents.expired.Add(1)
 					errors.LogDebug(context.Background(), "XUDP del ", id)
 				}
 			}
