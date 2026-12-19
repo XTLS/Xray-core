@@ -1,6 +1,12 @@
 package mux
 
-import "sync/atomic"
+import (
+	"errors"
+	"io"
+	"maps"
+	"sync"
+	"sync/atomic"
+)
 
 var xudpEvents struct {
 	created, reused, writeFailed, conflict, expired, noID atomic.Uint64
@@ -17,4 +23,40 @@ func XUDPEvents() map[string]uint64 {
 		"no_id":        xudpEvents.noID.Load(),
 		"expired":      xudpEvents.expired.Load(),
 	}
+}
+
+// Handoff buckets are separate marginal counts, not a Cartesian product.
+// The initial group describes the old link and may differ from the new target.
+type Handoff struct {
+	Group, Result, Dimension, Value string
+}
+
+var handoffs = struct {
+	sync.Mutex
+	values map[Handoff]uint64
+}{values: make(map[Handoff]uint64)}
+
+func XUDPHandoffs() map[Handoff]uint64 {
+	handoffs.Lock()
+	defer handoffs.Unlock()
+	return maps.Clone(handoffs.values)
+}
+
+func (x *XUDP) observeHandoff(detach string, err error) {
+	result := "ok"
+	if errors.Is(err, io.ErrClosedPipe) {
+		result = "closed_pipe"
+	} else if err != nil {
+		result = "other_error"
+	}
+	group := "other"
+	if x.initial3478 {
+		group = "3478"
+	}
+	age, relay := x.trace.Age(), x.trace.Result()
+	handoffs.Lock()
+	defer handoffs.Unlock()
+	handoffs.values[Handoff{group, result, "detach", detach}]++
+	handoffs.values[Handoff{group, result, "relay", relay}]++
+	handoffs.values[Handoff{group, result, "activity", age}]++
 }

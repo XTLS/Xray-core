@@ -14,6 +14,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/signal/done"
+	"github.com/xtls/xray-core/common/udpdiag"
 	"github.com/xtls/xray-core/transport/pipe"
 )
 
@@ -174,7 +175,7 @@ func (m *SessionManager) Close() error {
 	m.closed = true
 
 	for _, s := range m.sessions {
-		s.Close(true)
+		s.closeWithReason(true, "mux_end")
 	}
 
 	m.sessions = nil
@@ -195,7 +196,9 @@ type Session struct {
 }
 
 // Close closes all resources associated with this session.
-func (s *Session) Close(locked bool) error {
+func (s *Session) Close(locked bool) error { return s.closeWithReason(locked, "local") }
+
+func (s *Session) closeWithReason(locked bool, reason string) error {
 	if !locked {
 		s.parent.Lock()
 		defer s.parent.Unlock()
@@ -222,6 +225,7 @@ func (s *Session) Close(locked bool) error {
 		if s.XUDP.Status == Active {
 			s.XUDP.Expire = time.Now().Add(time.Minute)
 			s.XUDP.Status = Expiring
+			s.XUDP.detach = reason
 			errors.LogDebug(context.Background(), "XUDP put ", s.XUDP.GlobalID)
 		}
 		XUDPManager.Unlock()
@@ -245,10 +249,13 @@ const (
 )
 
 type XUDP struct {
-	GlobalID [8]byte
-	Status   uint64
-	Expire   time.Time
-	Mux      *Session
+	trace       *udpdiag.Trace
+	initial3478 bool
+	detach      string
+	GlobalID    [8]byte
+	Status      uint64
+	Expire      time.Time
+	Mux         *Session
 }
 
 func (x *XUDP) Interrupt() {

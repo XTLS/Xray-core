@@ -2,8 +2,11 @@ package mux
 
 import (
 	"context"
+	"io"
 	"testing"
 	"time"
+
+	"github.com/xtls/xray-core/common/udpdiag"
 
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
@@ -43,5 +46,19 @@ func TestXUDPReusesDetachedLink(t *testing.T) {
 	after := XUDPEvents()
 	if after["reused"] != before["reused"]+1 || after["dispatched"] != before["dispatched"] {
 		t.Fatal(after)
+	}
+}
+
+func TestClosedHandoff(t *testing.T) {
+	x := &XUDP{initial3478: true, trace: new(udpdiag.Trace)}
+	x.trace.End(context.Canceled, true, false)
+	before := XUDPHandoffs()
+	x.observeHandoff("peer_end", io.ErrClosedPipe)
+	after := XUDPHandoffs()
+	for k, v := range map[string]string{"activity": "unseen", "relay": "timer", "detach": "peer_end"} {
+		key := Handoff{"3478", "closed_pipe", k, v}
+		if after[key] != before[key]+1 {
+			t.Fatal(key)
+		}
 	}
 }

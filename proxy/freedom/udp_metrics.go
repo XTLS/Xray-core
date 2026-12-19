@@ -2,6 +2,8 @@ package freedom
 
 import (
 	"context"
+	"maps"
+	"sync"
 	"sync/atomic"
 
 	"github.com/xtls/xray-core/common/net"
@@ -70,4 +72,22 @@ func UDPRelayEnds() map[string]map[string]uint64 {
 		}
 	}
 	return groups
+}
+
+var detail3478 = struct {
+	sync.Mutex
+	values map[string]uint64
+}{values: make(map[string]uint64)}
+
+func record3478(detail string) {
+	detail3478.Lock()
+	defer detail3478.Unlock()
+	detail3478.values[detail]++
+}
+
+// UDP3478Details splits the existing 3478 totals by the first relay task result.
+func UDP3478Details() map[string]uint64 {
+	detail3478.Lock()
+	defer detail3478.Unlock()
+	return maps.Clone(detail3478.values)
 }

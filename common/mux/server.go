@@ -13,6 +13,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal/done"
+	"github.com/xtls/xray-core/common/udpdiag"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/transport"
@@ -116,7 +117,7 @@ func handle(ctx context.Context, s *Session, output buf.Writer) {
 	}
 
 	writer.Close()
-	s.Close(false)
+	s.closeWithReason(false, "response_end")
 }
 
 func (w *ServerWorker) monitor() {
@@ -212,13 +213,22 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 				// Client will receive an End frame after sending a Keep frame.
 				return nil
 			}
+			detach := "active"
+			if x.Status == Expiring {
+				detach = x.detach
+				if detach == "" {
+					detach = "unknown"
+				}
+			}
 			x.Status = Initializing
 			XUDPManager.Unlock()
 			x.Mux.Close(false) // detach from previous Mux
 			b := buf.New()
 			b.Write(mb[0].Bytes())
 			b.UDP = mb[0].UDP
-			if err = x.Mux.output.WriteMultiBuffer(mb); err != nil {
+			err = x.Mux.output.WriteMultiBuffer(mb)
+			x.observeHandoff(detach, err)
+			if err != nil {
 				xudpEvents.writeFailed.Add(1)
 				x.Interrupt()
 				mb = buf.MultiBuffer{b}
@@ -230,6 +240,9 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 			errors.LogInfoInner(ctx, err, "XUDP hit ", meta.GlobalID)
 		}
 		if mb != nil {
+			x.trace = new(udpdiag.Trace)
+			x.initial3478 = meta.Target.Port == 3478
+			ctx = udpdiag.WithTrace(ctx, x.trace)
 			ctx = session.ContextWithTimeoutOnly(ctx, true)
 			// Actually, it won't return an error in Xray-core's implementations.
 			link, err := w.dispatcher.Dispatch(ctx, meta.Target)
@@ -296,7 +309,7 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 	err = buf.Copy(rr, s.output)
 
 	if err != nil && buf.IsWriteError(err) {
-		s.Close(false)
+		s.closeWithReason(false, "request_write")
 		return buf.Copy(rr, buf.Discard)
 	}
 	return err
@@ -321,7 +334,7 @@ func (w *ServerWorker) handleStatusKeep(meta *FrameMetadata, reader *buf.Buffere
 
 	if err != nil && buf.IsWriteError(err) {
 		errors.LogInfoInner(context.Background(), err, "failed to write to downstream writer. closing session ", s.ID)
-		s.Close(false)
+		s.closeWithReason(false, "request_write")
 		return buf.Copy(rr, buf.Discard)
 	}
 
@@ -330,7 +343,7 @@ func (w *ServerWorker) handleStatusKeep(meta *FrameMetadata, reader *buf.Buffere
 
 func (w *ServerWorker) handleStatusEnd(meta *FrameMetadata, reader *buf.BufferedReader) error {
 	if s, found := w.sessionManager.Get(meta.SessionID); found {
-		s.Close(false)
+		s.closeWithReason(false, "peer_end")
 	}
 	if meta.Option.Has(OptionData) {
 		return buf.Copy(NewStreamReader(reader), buf.Discard)
