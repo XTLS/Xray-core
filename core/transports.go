@@ -2,6 +2,7 @@ package core
 
 import (
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/finalmask/rawpacket"
 	"github.com/xtls/xray-core/transport/internet/grpc"
 	"github.com/xtls/xray-core/transport/internet/httpupgrade"
 	"github.com/xtls/xray-core/transport/internet/hysteria"
@@ -24,6 +25,7 @@ var Transports = map[string]internet.Transport{
 	kcp.ProtocolName: {NewConfig: kcp.NewConfig, NewDialer: internet.DialerFromFunc(kcp.DialKCP), Listen: kcp.ListenKCP},
 	"hysteria":       {NewConfig: hysteria.NewConfig, NewDialer: hysteria.NewDialer, Listen: hysteria.Listen},
 	"masque":         {NewConfig: masque.NewConfig, NewDialer: internet.DialerFromFunc(masque.Dial), Listen: masque.Listen},
+	"rawpacket":      {NewConfig: func() interface{} { return new(rawpacket.Config) }, NewDialer: internet.DialerFromFunc(rawpacket.Dial), Listen: rawpacket.Listen},
 	"xdrive":         {NewConfig: func() interface{} { return new(xdrive.Config) }, NewDialer: internet.DialerFromFunc(xdrive.Dial), Listen: xdrive.Serve},
 }
 
