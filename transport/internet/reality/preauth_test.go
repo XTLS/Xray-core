@@ -75,6 +75,11 @@ func TestServerBoundsSilentAndPartialClientHelloBeforeDial(t *testing.T) {
 	for name, prefix := range map[string][]byte{"silent": nil, "partial header": {22, 3}, "partial body": {22, 3, 1, 0, 8, 1}, "fragmented partial hello": record([]byte{1, 0, 0, 8, 3})} {
 		t.Run(name, func(t *testing.T) {
 			client, server := tcpPair(t)
+			stage := "reality_partial"
+			if len(prefix) == 0 {
+				stage = "reality_empty"
+			}
+			before := prefixCount(t, stage, "timeout")
 			var dials atomic.Int32
 			config := &goreality.Config{DialContext: func(context.Context, string, string) (net.Conn, error) {
 				dials.Add(1)
@@ -96,6 +101,9 @@ func TestServerBoundsSilentAndPartialClientHelloBeforeDial(t *testing.T) {
 				}
 			case <-time.After(2 * time.Second):
 				t.Fatal("pre-auth connection did not terminate")
+			}
+			if prefixCount(t, stage, "timeout") != before+1 {
+				t.Errorf("missing timeout for %s", stage)
 			}
 			if dials.Load() != 0 {
 				t.Fatalf("dialed camouflage %d times before complete ClientHello", dials.Load())

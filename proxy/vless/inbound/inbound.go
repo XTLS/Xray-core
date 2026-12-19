@@ -26,6 +26,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
+	"github.com/xtls/xray-core/common/transportmetrics"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features"
 	"github.com/xtls/xray-core/features/dns"
@@ -269,6 +270,7 @@ func (*Handler) Network() []net.Network {
 
 // Process implements proxy.Inbound.Process().
 func (h *Handler) Process(ctx context.Context, network net.Network, connection stat.Connection, dispatch routing.Dispatcher) error {
+	transportmetrics.VLESSStarted.Record(nil)
 	iConn := stat.TryUnwrapStatsConn(connection)
 
 	if h.decryption != nil {
@@ -286,6 +288,7 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	first := buf.FromBytes(make([]byte, buf.Size))
 	first.Clear()
 	firstLen, errR := first.ReadFrom(connection)
+	transportmetrics.VLESSFirstRead.Record(errR)
 	if errR != nil {
 		return errR
 	}
@@ -310,8 +313,10 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		userSentID, request, requestAddons, isfb, err = encoding.DecodeRequestHeader(isfb, first, reader, withAuthenticationObserver(ctx, h.validator, dispatch))
 	}
 
+	transportmetrics.VLESSHeader.Record(err)
 	if err != nil {
 		if isfb {
+			transportmetrics.VLESSFallback.Record(nil)
 			if err := connection.SetReadDeadline(time.Time{}); err != nil {
 				errors.LogWarningInner(ctx, err, "unable to set back read deadline")
 			}
@@ -630,6 +635,7 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		return r.NewMux(ctx, dispatcher.WrapLink(ctx, h.policyManager, h.stats, &transport.Link{Reader: clientReader, Writer: clientWriter}), h.observer)
 	}
 
+	transportmetrics.VLESSDispatch.Record(nil)
 	if err := dispatch.DispatchLink(
 		ctx, request.Destination(), &transport.Link{
 			Reader: clientReader,

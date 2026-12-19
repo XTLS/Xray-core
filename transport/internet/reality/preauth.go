@@ -9,6 +9,7 @@ import (
 	"time"
 
 	goreality "github.com/xtls/reality"
+	"github.com/xtls/xray-core/common/transportmetrics"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
 )
@@ -28,8 +29,10 @@ func ServerWithContext(ctx context.Context, c net.Conn, config *goreality.Config
 }
 
 func serverWithHandshakeBudget(ctx context.Context, c net.Conn, config *goreality.Config, timeout time.Duration) (net.Conn, error) {
+	transportmetrics.RealityStarted.Record(nil)
 	deadline := time.Now().Add(timeout)
 	if err := c.SetReadDeadline(deadline); err != nil {
+		transportmetrics.DeadlineError.Record(err)
 		c.Close()
 		return nil, err
 	}
@@ -41,11 +44,13 @@ func serverWithHandshakeBudget(ctx context.Context, c net.Conn, config *gorealit
 	// The budget belongs to admission, not to established VPN sessions or ordinary
 	// TLS camouflage forwarding, which can legitimately outlive this deadline.
 	if err := c.SetReadDeadline(time.Time{}); err != nil {
+		transportmetrics.DeadlineError.Record(err)
 		c.Close()
 		return nil, err
 	}
 	connectionConfig := configWithDialBudget(ctx, config, deadline)
 	realityConn, err := goreality.Server(ctx, &prefetchedConn{Conn: c, prefix: prefix}, connectionConfig)
+	transportmetrics.RealityReturned.Record(err)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +83,17 @@ const (
 // readClientHelloPrefix retains exact TLS wire bytes, including record boundaries.
 // Non-TLS or malformed prefixes are handed to the existing camouflage behavior;
 // incomplete TLS records/ClientHello messages must finish within the read budget.
-func readClientHelloPrefix(r io.Reader) ([]byte, error) {
+func readClientHelloPrefix(r io.Reader) (prefix []byte, readErr error) {
+	started := false
+	defer func() {
+		if readErr != nil {
+			if started {
+				transportmetrics.PrefixPartial.Record(readErr)
+			} else {
+				transportmetrics.PrefixEmpty.Record(readErr)
+			}
+		}
+	}()
 	var wire []byte
 	var helloHeader [4]byte
 	helloBytes, headerBytes, helloLength := 0, 0, -1
@@ -96,7 +111,12 @@ func readClientHelloPrefix(r io.Reader) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		if !started {
+			started = true
+			transportmetrics.FirstByte.Record(nil)
+		}
 		if first[0] != 22 { // Preserve non-handshake/plaintext camouflage traffic.
+			transportmetrics.OtherPrefix.Record(nil)
 			return wire, nil
 		}
 		header, err := read(4)
@@ -105,6 +125,7 @@ func readClientHelloPrefix(r io.Reader) ([]byte, error) {
 		}
 		length := int(binary.BigEndian.Uint16(header[2:]))
 		if header[0] != 3 || length == 0 || length > maxTLSRecordSize {
+			transportmetrics.OtherPrefix.Record(nil)
 			return wire, nil
 		}
 		payload, err := read(length)
@@ -118,10 +139,12 @@ func readClientHelloPrefix(r io.Reader) ([]byte, error) {
 		if headerBytes == len(helloHeader) && helloLength < 0 {
 			helloLength = int(helloHeader[1])<<16 | int(helloHeader[2])<<8 | int(helloHeader[3])
 			if helloHeader[0] != 1 || helloLength > maxClientHelloSize {
+				transportmetrics.OtherPrefix.Record(nil)
 				return wire, nil
 			}
 		}
 		if helloLength >= 0 && helloBytes >= helloLength+4 {
+			transportmetrics.HelloFramed.Record(nil)
 			return wire, nil
 		}
 	}
