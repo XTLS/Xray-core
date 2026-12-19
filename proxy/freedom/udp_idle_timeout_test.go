@@ -114,8 +114,10 @@ func TestUDPRelayResult(t *testing.T) {
 		fired bool
 		want  udpEnd
 	}{
-		{nil, false, udpCompleted}, {context.Canceled, true, udpTimer},
-		{context.Canceled, false, udpCanceled}, {context.DeadlineExceeded, true, udpDeadline},
+		{nil, false, udpCompleted},
+		{context.Canceled, true, udpTimer},
+		{context.Canceled, false, udpCanceled},
+		{context.DeadlineExceeded, true, udpDeadline},
 		{errors.New("transport failure"), true, udpFailed},
 	} {
 		if got := udpResult(tc.err, tc.fired); got != tc.want {
