@@ -21,8 +21,10 @@ const (
 )
 
 // Group the initial destination only. An XUDP relay may later carry other targets.
-var portGroups = [...]string{"other", "53", "443", "3478"}
-var udpEnds [len(portGroups)][udpEndCount]atomic.Uint64
+var (
+	portGroups = [...]string{"other", "53", "443", "3478"}
+	udpEnds    [len(portGroups)][udpEndCount]atomic.Uint64
+)
 
 func udpPortGroup(port net.Port) int {
 	switch port {

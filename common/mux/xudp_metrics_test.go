@@ -18,8 +18,10 @@ func TestXUDPReusesDetachedLink(t *testing.T) {
 	sink, output := pipe.New()
 	defer source.Close()
 	defer sink.Interrupt()
-	x := &XUDP{GlobalID: id, Status: Expiring, Expire: time.Now().Add(time.Minute),
-		Mux: &Session{input: input, output: output, parent: NewSessionManager(), closed: true}}
+	x := &XUDP{
+		GlobalID: id, Status: Expiring, Expire: time.Now().Add(time.Minute),
+		Mux: &Session{input: input, output: output, parent: NewSessionManager(), closed: true},
+	}
 	XUDPManager.Lock()
 	XUDPManager.Map[id] = x
 	XUDPManager.Unlock()
