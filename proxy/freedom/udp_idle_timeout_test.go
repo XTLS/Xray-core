@@ -70,6 +70,8 @@ func TestUDPIdleTimeoutClosesOnlyAfterTrafficStops(t *testing.T) {
 	})
 	ctx = session.ContextWithTimeoutOnly(ctx, true)
 	h := Handler{config: &Config{UdpIdleTimeout: 1}, policyManager: policy.DefaultManager{}}
+	group := portGroups[udpPortGroup(net.Port(peerAddr.Port))]
+	before := UDPRelayEnds()[group]["timer"]
 	done := make(chan error, 1)
 	go func() {
 		dialer := udpIdleTestDialer{&internet.PacketConnWrapper{PacketConn: conn, Dest: peerAddr}}
@@ -93,6 +95,9 @@ func TestUDPIdleTimeoutClosesOnlyAfterTrafficStops(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("idle UDP connection was not closed")
 	}
+	if got := UDPRelayEnds()[group]["timer"]; got != before+1 {
+		t.Fatalf("timer ends: got %d, want %d", got, before+1)
+	}
 	if _, err := conn.WriteToUDP([]byte{1}, peerAddr); !errors.Is(err, stdnet.ErrClosed) {
 		t.Fatalf("outbound socket was not closed: %v", err)
 	}
@@ -101,4 +106,28 @@ func TestUDPIdleTimeoutClosesOnlyAfterTrafficStops(t *testing.T) {
 		t.Fatalf("outbound port was not released: %v", err)
 	}
 	rebound.Close()
+}
+
+func TestUDPRelayResult(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		fired bool
+		want  udpEnd
+	}{
+		{nil, false, udpCompleted}, {context.Canceled, true, udpTimer},
+		{context.Canceled, false, udpCanceled}, {context.DeadlineExceeded, true, udpDeadline},
+		{errors.New("transport failure"), true, udpFailed},
+	} {
+		if got := udpResult(tc.err, tc.fired); got != tc.want {
+			t.Fatalf("result(%v,%v)=%d want %d", tc.err, tc.fired, got, tc.want)
+		}
+	}
+}
+
+func TestUDPInitialPortGroups(t *testing.T) {
+	for port, want := range map[net.Port]string{53: "53", 443: "443", 3478: "3478", 50020: "other", 0: "other"} {
+		if got := portGroups[udpPortGroup(port)]; got != want {
+			t.Fatalf("port %v grouped as %s", port, got)
+		}
+	}
 }

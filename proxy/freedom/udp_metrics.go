@@ -1,0 +1,71 @@
+package freedom
+
+import (
+	"context"
+	"sync/atomic"
+
+	"github.com/xtls/xray-core/common/net"
+)
+
+// Count only completed UDP relays, after dial and admission. A timer may
+// fire after the relay returns, so never increment a counter in its callback.
+type udpEnd uint8
+
+const (
+	udpCompleted udpEnd = iota
+	udpTimer
+	udpCanceled
+	udpDeadline
+	udpFailed
+	udpEndCount
+)
+
+// Group the initial destination only. An XUDP relay may later carry other targets.
+var portGroups = [...]string{"other", "53", "443", "3478"}
+var udpEnds [len(portGroups)][udpEndCount]atomic.Uint64
+
+func udpPortGroup(port net.Port) int {
+	switch port {
+	case 53:
+		return 1
+	case 443:
+		return 2
+	case 3478:
+		return 3
+	default:
+		return 0
+	}
+}
+
+func udpResult(err error, timerFired bool) udpEnd {
+	switch err {
+	case nil:
+		return udpCompleted
+	case context.Canceled:
+		if timerFired {
+			return udpTimer
+		}
+		return udpCanceled
+	case context.DeadlineExceeded:
+		return udpDeadline
+	default:
+		return udpFailed
+	}
+}
+
+// UDPRelayEnds snapshots process totals. Timer includes one-way timeouts.
+// A cancellation does not identify the peer that initiated the close.
+func UDPRelayEnds() map[string]map[string]uint64 {
+	groups := make(map[string]map[string]uint64, len(portGroups))
+	for i, group := range portGroups {
+		counts := &udpEnds[i]
+		groups[group] = map[string]uint64{
+			"completed": counts[udpCompleted].Load(),
+			"timer":     counts[udpTimer].Load(),
+			"canceled":  counts[udpCanceled].Load(),
+			"deadline":  counts[udpDeadline].Load(),
+			"error":     counts[udpFailed].Load(),
+		}
+	}
+	return groups
+}

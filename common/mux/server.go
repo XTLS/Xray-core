@@ -206,6 +206,7 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 		} else {
 			if x.Status == Initializing { // nearly impossible
 				XUDPManager.Unlock()
+				xudpEvents.conflict.Add(1)
 				errors.LogWarningInner(ctx, errors.New("conflict"), "XUDP hit ", meta.GlobalID)
 				// It's not a good idea to return an err here, so just let client wait.
 				// Client will receive an End frame after sending a Keep frame.
@@ -218,9 +219,11 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 			b.Write(mb[0].Bytes())
 			b.UDP = mb[0].UDP
 			if err = x.Mux.output.WriteMultiBuffer(mb); err != nil {
+				xudpEvents.writeFailed.Add(1)
 				x.Interrupt()
 				mb = buf.MultiBuffer{b}
 			} else {
+				xudpEvents.reused.Add(1)
 				b.Release()
 				mb = nil
 			}
@@ -237,6 +240,7 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 				err = errors.New("XUDP new ", meta.GlobalID).Base(errors.New("failed to dispatch request to ", meta.Target).Base(err))
 				return err // it will break the whole Mux connection
 			}
+			xudpEvents.created.Add(1)
 			link.Writer.WriteMultiBuffer(mb) // it's meaningless to test a new pipe
 			x.Mux = &Session{
 				input:  link.Reader,
@@ -276,6 +280,7 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 		transferType: protocol.TransferTypeStream,
 	}
 	if meta.Target.Network == net.Network_UDP {
+		xudpEvents.noID.Add(1)
 		s.transferType = protocol.TransferTypePacket
 	}
 	if !w.sessionManager.Add(s) {

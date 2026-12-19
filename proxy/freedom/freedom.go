@@ -465,8 +465,12 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 		ctx = newCtx
 	}
 
-	if err := task.Run(ctx, requestDone, task.OnSuccess(responseDone, task.Close(output))); err != nil {
-		return errors.New("connection ends").Base(err)
+	relayErr := task.Run(ctx, requestDone, task.OnSuccess(responseDone, task.Close(output)))
+	if destination.Network == net.Network_UDP {
+		udpEnds[udpPortGroup(destination.Port)][udpResult(relayErr, timer.Fired())].Add(1)
+	}
+	if relayErr != nil {
+		return errors.New("connection ends").Base(relayErr)
 	}
 
 	return nil
