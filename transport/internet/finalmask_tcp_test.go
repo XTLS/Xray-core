@@ -12,6 +12,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask/header/custom"
+	"github.com/xtls/xray-core/transport/internet/finalmask/merge"
 )
 
 func mustSendRecvTcp(
@@ -95,6 +96,10 @@ func TestConnReadWrite(t *testing.T) {
 					},
 				},
 			},
+		},
+		{
+			name: "merge",
+			mask: &merge.Config{Times: 1, DelayMs: 1, MaxBytes: 1024},
 		},
 	}
 

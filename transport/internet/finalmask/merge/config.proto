@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package xray.transport.internet.finalmask.merge;
+option csharp_namespace = "Xray.Transport.Internet.Finalmask.Merge";
+option go_package = "github.com/xtls/xray-core/transport/internet/finalmask/merge";
+option java_package = "com.xray.transport.internet.finalmask.merge";
+option java_multiple_files = true;
+
+message Config {
+  // Maximum number of coalesced flushes. Zero or negative means unlimited.
+  int32 times = 1;
+  // Idle delay in milliseconds before flushing buffered data. Defaults to 30.
+  int32 delay_ms = 2;
+  // Maximum buffered bytes before flushing. Defaults to 16384.
+  int32 max_bytes = 3;
+}
