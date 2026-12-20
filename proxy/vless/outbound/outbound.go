@@ -5,6 +5,7 @@ import (
 	"context"
 	gotls "crypto/tls"
 	"encoding/base64"
+	goerrors "errors"
 	"strings"
 	"sync"
 	"time"
@@ -113,7 +114,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		handler.closeReverse = reverse.StartIntranet(rvsCtx,
 			instance.Dispatcher.DispatchLink,
 			func(ctx context.Context) (context.Context, *buf.Link, error) {
-				return handler.process(ctx, nil, protocol.RequestCommandRvs)
+				return handler.process(ctx, nil, protocol.RequestCommandRvs, nil)
 			})
 	}
 
@@ -124,7 +125,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		}
 		handler.multiplex = multiplex.NewClient(handler.ctx, config.Multiplex, network,
 			func(ctx context.Context) (context.Context, *buf.Link, error) {
-				return handler.process(ctx, nil, protocol.RequestCommandMux)
+				return handler.process(ctx, nil, protocol.RequestCommandMux, nil)
 			})
 	}
 
@@ -145,11 +146,77 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	if handled, err := h.multiplex.Dispatch(ctx, link); handled {
 		return err
 	}
-	_, _, err := h.process(ctx, link, 0)
+	if h.encryption == nil || h.encryption.Seconds == 0 {
+		_, _, err := h.process(ctx, link, 0, nil)
+		return err
+	}
+	// With 0-RTT the server may no longer hold the ticket (it expired there, or the server
+	// restarted). Then nothing of the request was processed: send it again once, on a
+	// connection that makes a full handshake.
+	replay := &zeroRTTReplay{}
+	_, _, err := h.process(ctx, link, 0, replay)
+	if err != nil && replay.retry {
+		errors.LogInfoInner(ctx, err, "0-RTT ticket refused by the server, retrying with a full handshake")
+		_, _, err = h.process(ctx, &buf.Link{Reader: replay.reader(link.Reader), Writer: link.Writer}, 0, nil)
+	} else {
+		buf.ReleaseMulti(replay.first)
+	}
 	return err
 }
 
-func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.RequestCommand) (nativeCtx context.Context, nativeLink *buf.Link, err error) {
+// zeroRTTReplay keeps what a 0-RTT request sent before the server's answer, so the
+// request can be sent again when the server refuses the ticket.
+type zeroRTTReplay struct {
+	first     buf.MultiBuffer
+	retry     bool
+	responded chan struct{}
+	once      sync.Once
+}
+
+func (r *zeroRTTReplay) answered() {
+	r.once.Do(func() { close(r.responded) })
+}
+
+// reader yields the kept first payload, then the rest of `rest`.
+func (r *zeroRTTReplay) reader(rest buf.Reader) buf.Reader {
+	return &replayReader{first: r.first, Reader: rest}
+}
+
+type replayReader struct {
+	first buf.MultiBuffer
+	buf.Reader
+}
+
+func (r *replayReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
+	if mb := r.first; mb != nil {
+		r.first = nil
+		return mb, nil
+	}
+	return r.Reader.ReadMultiBuffer()
+}
+
+func (r *replayReader) ReadMultiBufferTimeout(timeout time.Duration) (buf.MultiBuffer, error) {
+	if mb := r.first; mb != nil {
+		r.first = nil
+		return mb, nil
+	}
+	if tr, ok := r.Reader.(buf.TimeoutReader); ok {
+		return tr.ReadMultiBufferTimeout(timeout)
+	}
+	return r.Reader.ReadMultiBuffer()
+}
+
+func copyMultiBuffer(mb buf.MultiBuffer) buf.MultiBuffer {
+	out := make(buf.MultiBuffer, 0, len(mb))
+	for _, b := range mb {
+		c := buf.NewWithSize(b.Len())
+		c.Write(b.Bytes())
+		out = append(out, c)
+	}
+	return out
+}
+
+func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.RequestCommand, replay *zeroRTTReplay) (nativeCtx context.Context, nativeLink *buf.Link, err error) {
 	native := command != 0
 	if native {
 		ob := &session.Outbound{Target: h.server.Destination}
@@ -279,6 +346,14 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		Flow: account.Flow,
 	}
 
+	// Only a TCP request whose connection used a 0-RTT ticket can be replayed.
+	if commonConn, ok := conn.(*encryption.CommonConn); !ok || commonConn.Client == nil || request.Command != protocol.RequestCommandTCP {
+		replay = nil
+	}
+	if replay != nil {
+		replay.responded = make(chan struct{})
+	}
+
 	var input *bytes.Reader
 	var rawInput **bytes.Buffer
 	switch requestAddons.Flow {
@@ -397,6 +472,9 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		if ok {
 			multiBuffer, err1 := timeoutReader.ReadMultiBufferTimeout(time.Millisecond * 500)
 			if err1 == nil {
+				if replay != nil {
+					replay.first = copyMultiBuffer(multiBuffer)
+				}
 				if err := serverWriter.WriteMultiBuffer(multiBuffer); err != nil {
 					return err // ...
 				}
@@ -417,6 +495,19 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 			return errors.New("failed to write A request payload").Base(err)
 		}
 
+		if replay != nil {
+			// Send nothing more until the server answers: should it refuse the ticket,
+			// all it was sent is the kept first payload, which the retry sends again.
+			select {
+			case <-replay.responded:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			if replay.retry {
+				return errors.New("0-RTT ticket refused")
+			}
+		}
+
 		err := buf.Copy(clientReader, serverWriter, buf.UpdateActivity(timer))
 		if err != nil {
 			return errors.New("failed to transfer request payload").Base(err)
@@ -429,6 +520,10 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 	getResponse := func() error {
 		defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
 		serverReader, err := openResponse()
+		if replay != nil {
+			replay.retry = err != nil && goerrors.Is(err, encryption.ErrNewHandshakeNeeded)
+			replay.answered()
+		}
 		if err != nil {
 			return err
 		}
