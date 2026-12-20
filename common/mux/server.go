@@ -226,6 +226,7 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 			b := buf.New()
 			b.Write(mb[0].Bytes())
 			b.UDP = mb[0].UDP
+			x.trace.Attempt(detach)
 			err = x.Mux.output.WriteMultiBuffer(mb)
 			x.observeHandoff(detach, err)
 			if err != nil {
@@ -233,6 +234,7 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 				x.Interrupt()
 				mb = buf.MultiBuffer{b}
 			} else {
+				x.trace.Attach(ctx)
 				xudpEvents.reused.Add(1)
 				b.Release()
 				mb = nil

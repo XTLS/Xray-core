@@ -49,6 +49,7 @@ func (x *XUDP) observeHandoff(detach string, err error) {
 	} else if err != nil {
 		result = "other_error"
 	}
+	x.trace.Accepted(result)
 	group := "other"
 	if x.initial3478 {
 		group = "3478"

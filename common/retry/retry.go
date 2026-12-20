@@ -19,8 +19,18 @@ type retryer struct {
 	nextDelay    func() uint32
 }
 
+// Keep Cause and error text stable. Diagnostics can inspect only the final attempt.
+type exhausted struct {
+	error
+	last error
+}
+
+func (e *exhausted) Unwrap() error      { return ErrRetryFailed }
+func (e *exhausted) LastAttempt() error { return e.last }
+
 // On implements Strategy.On.
 func (r *retryer) On(method func() error) error {
+	var last error
 	attempt := 0
 	accumulatedError := make([]error, 0, r.totalAttempt)
 	for attempt < r.totalAttempt {
@@ -28,6 +38,7 @@ func (r *retryer) On(method func() error) error {
 		if err == nil {
 			return nil
 		}
+		last = err
 		numErrors := len(accumulatedError)
 		if numErrors == 0 || err.Error() != accumulatedError[numErrors-1].Error() {
 			accumulatedError = append(accumulatedError, err)
@@ -36,7 +47,7 @@ func (r *retryer) On(method func() error) error {
 		time.Sleep(time.Duration(delay) * time.Millisecond)
 		attempt++
 	}
-	return errors.New(accumulatedError).Base(ErrRetryFailed)
+	return &exhausted{errors.New(accumulatedError).Base(ErrRetryFailed), last}
 }
 
 // Timed returns a retry strategy with fixed interval.

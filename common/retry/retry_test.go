@@ -94,3 +94,18 @@ func TestExponentialBackoff(t *testing.T) {
 		t.Error("duration: ", v)
 	}
 }
+
+func TestLastAttempt(t *testing.T) {
+	i := 0
+	last := errors.New("final")
+	err := Timed(2, 0).On(func() error {
+		i++
+		if i == 1 {
+			return errorTestOnly
+		}
+		return last
+	})
+	if errors.Cause(err) != ErrRetryFailed || err.(interface{ LastAttempt() error }).LastAttempt() != last {
+		t.Fatal(err)
+	}
+}
