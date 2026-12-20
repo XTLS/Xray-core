@@ -226,6 +226,7 @@ func (s *Session) closeWithReason(locked bool, reason string) error {
 			s.XUDP.Expire = time.Now().Add(time.Minute)
 			s.XUDP.Status = Expiring
 			s.XUDP.detach = reason
+			s.XUDP.trace.Note("detach", reason)
 			errors.LogDebug(context.Background(), "XUDP put ", s.XUDP.GlobalID)
 		}
 		XUDPManager.Unlock()

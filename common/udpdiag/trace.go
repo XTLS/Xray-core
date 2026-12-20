@@ -17,6 +17,7 @@ import (
 type (
 	key   struct{}
 	Trace struct {
+		obs    atomic.Pointer[observer]
 		last   atomic.Int64
 		result atomic.Pointer[string]
 	}

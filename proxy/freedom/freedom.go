@@ -433,7 +433,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 			}
 		}
 
-		if err := buf.Copy(input, writer, buf.UpdateActivity(activity)); err != nil {
+		if err := buf.Copy(input, writer, buf.UpdateActivity(trace.Direction(activity, false))); err != nil {
 			failure := errors.New("failed to process request").Base(err)
 			if trace != nil {
 				requestFailure.Store(failure)
@@ -466,7 +466,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 		} else {
 			reader = NewPacketReader(conn, h, defaultRule, UDPOverride, destination)
 		}
-		if err := buf.Copy(reader, output, buf.UpdateActivity(activity)); err != nil {
+		if err := buf.Copy(reader, output, buf.UpdateActivity(trace.Direction(activity, true))); err != nil {
 			return errors.New("failed to process response").Base(err)
 		}
 		return nil
