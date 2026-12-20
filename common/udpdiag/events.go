@@ -2,9 +2,10 @@ package udpdiag
 
 import (
 	"context"
-	"github.com/xtls/xray-core/common/signal"
 	"sync/atomic"
 	"time"
+
+	"github.com/xtls/xray-core/common/signal"
 )
 
 // Event timestamps describe relay reads, not delivery to the application.
@@ -34,9 +35,11 @@ func (t *Trace) Note(kind, result string) {
 		}
 	}
 }
+
 func (o *observer) send(kind, result string, n uint64) {
 	o.emit(Event{kind, result, time.Now().UnixMilli(), o.up.Load(), o.down.Load(), n})
 }
+
 func (t *Trace) Attempt(detach string) {
 	if t == nil {
 		return
@@ -47,6 +50,7 @@ func (t *Trace) Attempt(detach string) {
 		o.pending.Store(n)
 	}
 }
+
 func (t *Trace) Accepted(result string) {
 	if t == nil {
 		return
@@ -80,6 +84,7 @@ func (a direction) Update() {
 		a.o.send("first_down", "read", n)
 	}
 }
+
 func (t *Trace) Direction(a signal.ActivityUpdater, down bool) signal.ActivityUpdater {
 	if t != nil {
 		if o := t.obs.Load(); o != nil {
@@ -94,6 +99,7 @@ type attachKey struct{}
 func WithAttach(ctx context.Context, fn func(*Trace)) context.Context {
 	return context.WithValue(ctx, attachKey{}, fn)
 }
+
 func (t *Trace) Attach(ctx context.Context) {
 	if fn, _ := ctx.Value(attachKey{}).(func(*Trace)); fn != nil && t != nil && t.obs.Load() != nil {
 		fn(t)
