@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/subtle"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -530,10 +529,14 @@ func (c *serverConn) login() error {
 			reason = disconnectNotWhitelisted
 		}
 	} else {
-		// verify password
-		receivedPassword := decryptedVerifyToken[len(verifyToken):]
-
-		if subtle.ConstantTimeCompare(receivedPassword, []byte(c.password)) != 1 {
+		// The block carries the challenge followed by a fixed-size fingerprint
+		// derived from the pre-shared password. The password itself never
+		// travels on the wire.
+		fingerprintOK, fingerprintErr := verifyPasswordFingerprint(c.password, verifyToken, decryptedVerifyToken[len(verifyToken):])
+		if fingerprintErr != nil {
+			return fmt.Errorf("verify password fingerprint: %w", fingerprintErr)
+		}
+		if !fingerprintOK {
 			// Legacy mode has no vanilla equivalent, so the closest exit is
 			// vanilla's "this server could not verify you"
 			// (unverified_username). authservers_down would claim an outage that

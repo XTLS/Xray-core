@@ -66,8 +66,8 @@ func (c *serverConn) decryptSharedSecret(encryptedSharedSecret []byte) ([]byte, 
 // connection before the cipher is installed, a good one fails inside it.
 //
 // Unlike the shared secret this must return the whole message, because password
-// mode carries the password after the challenge in the same block, so
-// rsa.DecryptPKCS1v15 is the right call: its error is the public padding
+// mode carries a password-derived fingerprint after the challenge in the same
+// block. rsa.DecryptPKCS1v15 is the right call: its error is the public padding
 // verdict vanilla already draws, and its length is not secret.
 func decryptVerifyToken(key *rsa.PrivateKey, encryptedVerifyToken []byte) ([]byte, bool) {
 	plaintext, err := rsa.DecryptPKCS1v15(nil, key, encryptedVerifyToken)
@@ -78,8 +78,8 @@ func decryptVerifyToken(key *rsa.PrivateKey, encryptedVerifyToken []byte) ([]byt
 }
 
 // challengesEqual compares the challenge the server sent with the plaintext the
-// peer returned. In password mode the password follows the challenge in the same
-// block, so a longer plaintext that starts with the challenge is a match;
+// peer returned. In password mode the fingerprint follows the challenge in the
+// same block, so a longer plaintext that starts with the challenge is a match;
 // vanilla compares the whole plaintext, which works there because its client
 // sends the challenge alone. The comparison is constant time, and only the
 // length check is not, which is public data deciding a public question.

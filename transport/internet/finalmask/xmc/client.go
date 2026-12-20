@@ -64,9 +64,6 @@ func newClientConn(ctx context.Context, ownerCtx context.Context, c net.Conn, pr
 	if len(profiles) == 0 && yggdrasil == nil {
 		return nil, fmt.Errorf("empty profiles")
 	}
-	if len(password) > MaxLegacyPasswordLength {
-		return nil, fmt.Errorf("password is longer than %d bytes", MaxLegacyPasswordLength)
-	}
 	// Handshake runs lazily on the first Read/Write, after dial-only contexts (e.g. gRPC) may already be canceled.
 	connCtx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), ownerCtx)
 	return &clientConn{
@@ -336,7 +333,13 @@ func (c *clientConn) handleEncryptionRequest(pkt *mcPacket, profile loginProfile
 	}
 
 	if c.yggdrasil == nil {
-		verifyToken = append(verifyToken, []byte(c.password)...) // append pre-shared password
+		// Authenticate the challenge with a password-derived fingerprint instead
+		// of putting the password itself in the RSA block.
+		proof, proofErr := passwordFingerprint(c.password, verifyToken)
+		if proofErr != nil {
+			return profile, false, fmt.Errorf("derive password fingerprint: %w", proofErr)
+		}
+		verifyToken = append(append(Bytes(nil), verifyToken...), proof...)
 	}
 
 	encryptedVerifyToken, err := rsa.EncryptPKCS1v15(rand.Reader, rsaPublicKey, verifyToken)

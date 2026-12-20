@@ -241,10 +241,11 @@ func (x *Yggdrasil) GetAllow() []*YggdrasilAllow {
 
 type Config struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Legacy mode only: seeds the derived RSA key pair and is the pre-shared
-	// password checked during login. Ignored in Yggdrasil mode, where the RSA
-	// key pair is generated randomly and players are authenticated through the
-	// Yggdrasil API.
+	// Legacy mode only: seeds the derived RSA key pair and, through a fixed
+	// fingerprint derived from it, authenticates the peer during login. The
+	// password itself is never sent on the wire. Ignored in Yggdrasil mode,
+	// where the RSA key pair is generated randomly and players are
+	// authenticated through the Yggdrasil API.
 	Password      string     `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"`
 	RsaPrivateKey []byte     `protobuf:"bytes,8,opt,name=rsa_private_key,json=rsaPrivateKey,proto3" json:"rsa_private_key,omitempty"`
 	RsaPublicKey  []byte     `protobuf:"bytes,9,opt,name=rsa_public_key,json=rsaPublicKey,proto3" json:"rsa_public_key,omitempty"`

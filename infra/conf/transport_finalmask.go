@@ -1208,9 +1208,6 @@ func (c *XMC) Build() (proto.Message, error) {
 		if c.Password == "" {
 			return nil, fmt.Errorf("empty password")
 		}
-		if len(c.Password) > xmc.MaxLegacyPasswordLength {
-			return nil, fmt.Errorf("minecraft password is longer than %d bytes", xmc.MaxLegacyPasswordLength)
-		}
 		derived, err := xmc.DeriveRSAKey(c.Password)
 		if err != nil {
 			return nil, fmt.Errorf("derive minecraft rsa key: %w", err)

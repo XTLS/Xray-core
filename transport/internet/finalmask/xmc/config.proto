@@ -49,10 +49,11 @@ message Yggdrasil {
 }
 
 message Config {
-    // Legacy mode only: seeds the derived RSA key pair and is the pre-shared
-    // password checked during login. Ignored in Yggdrasil mode, where the RSA
-    // key pair is generated randomly and players are authenticated through the
-    // Yggdrasil API.
+    // Legacy mode only: seeds the derived RSA key pair and, through a fixed
+    // fingerprint derived from it, authenticates the peer during login. The
+    // password itself is never sent on the wire. Ignored in Yggdrasil mode,
+    // where the RSA key pair is generated randomly and players are
+    // authenticated through the Yggdrasil API.
     string password = 1;
     reserved 2;
     bytes rsa_private_key = 8;
