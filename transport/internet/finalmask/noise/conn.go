@@ -112,7 +112,7 @@ func (c *noiseConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 		c.sendNoise(addr)
 	}
 
-	c.m[addr.String()] = time.Now().Add(time.Duration(crypto.RandBetween(c.config.ResetMin, c.config.ResetMax)) * time.Second)
+	c.m[addr.String()] = time.Now().Round(0).Add(time.Duration(crypto.RandBetween(c.config.ResetMin, c.config.ResetMax)) * time.Second) // wall clock: middleboxes forget an idle flow in real time, also while the device sleeps
 
 	return c.PacketConn.WriteTo(p, addr)
 }

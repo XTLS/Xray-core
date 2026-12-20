@@ -192,7 +192,7 @@ func parseResponse(payload []byte) (*IPRecord, error) {
 		return nil, errors.New("failed to skip questions in DNS response").Base(err)
 	}
 
-	now := time.Now()
+	now := time.Now().Round(0) // wall clock: the TTL runs out in real time, also while the device sleeps
 	ipRecord := &IPRecord{
 		ReqID:     h.ID,
 		RCode:     h.RCode,

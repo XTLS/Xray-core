@@ -451,7 +451,7 @@ func (c *cache) Cache(host string, saddr []string, ttl uint32) {
 	defer c.mu.Unlock()
 	c.m[host] = entry{
 		saddr:    saddr,
-		deadline: time.Now().Add(time.Second * time.Duration(ttl)),
+		deadline: time.Now().Round(0).Add(time.Second * time.Duration(ttl)), // wall clock: the TTL runs out in real time, also while the device sleeps
 	}
 }
 

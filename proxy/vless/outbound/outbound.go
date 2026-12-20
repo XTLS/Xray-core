@@ -204,11 +204,12 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 							continue
 						}
 						conn = h.parent.WrapStatConn(conn)
+						// Wall clock: the far end and NATs drop an idle connection in real time, also while the device sleeps.
 						select {
 						case <-ctx.Done():
 							conn.Close()
 							return
-						case h.preConns <- &ConnExpire{Conn: conn, Expire: time.Now().Add(time.Minute * 2)}:
+						case h.preConns <- &ConnExpire{Conn: conn, Expire: time.Now().Round(0).Add(time.Minute * 2)}:
 						}
 						time.Sleep(time.Millisecond * 200) // TODO: customize & randomize
 					}

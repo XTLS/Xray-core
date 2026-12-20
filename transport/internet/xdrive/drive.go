@@ -232,7 +232,7 @@ func (s *driveStorage) refreshToken(ctx context.Context, token *driveToken) erro
 			return errors.New("the token endpoint returned an invalid access token or lifetime")
 		}
 		life := time.Duration(token.ExpiresIn) * time.Second
-		token.expires = time.Now().Add(life - min(time.Minute, life/5))
+		token.expires = time.Now().Round(0).Add(life - min(time.Minute, life/5)) // wall clock: the token expires in real time, also while the device sleeps
 		return nil
 	case status == 400 || status == 401 || status == 403:
 		if json.Unmarshal(body, token) == nil && slices.Contains([]authError{"invalid_grant", "invalid_client", "unauthorized_client"}, token.ErrorCode) {

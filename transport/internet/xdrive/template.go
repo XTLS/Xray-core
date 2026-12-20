@@ -282,7 +282,7 @@ func (s *templateStorage) accessToken(ctx context.Context) (string, error) {
 				s.tokenFlight = nil
 				if err == nil {
 					s.token = token
-					s.tokenExpiry = time.Now().Add(lifetime)
+					s.tokenExpiry = time.Now().Round(0).Add(lifetime) // wall clock: the token expires in real time, also while the device sleeps
 				}
 			}
 			close(f.done)

@@ -130,7 +130,7 @@ func (c *ECHConfigCache) Update(domain string, server string, isLockedUpdate boo
 	}
 	configRecord = &echConfigRecord{
 		config: echConfig,
-		expire: time.Now().Add(time.Duration(ttl) * time.Second),
+		expire: time.Now().Round(0).Add(time.Duration(ttl) * time.Second), // wall clock: the TTL runs out in real time, also while the device sleeps
 	}
 	c.configRecord.Store(configRecord)
 	return configRecord.config, nil

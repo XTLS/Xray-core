@@ -85,7 +85,7 @@ func (m *XmuxManager) newXmuxClient() *XmuxClient {
 		xmuxClient.LeftRequests.Store(x)
 	}
 	if x := m.xmuxConfig.GetNormalizedHMaxReusableSecs().rand(); x > 0 {
-		xmuxClient.UnreusableAt = time.Now().Add(time.Duration(x) * time.Second)
+		xmuxClient.UnreusableAt = time.Now().Round(0).Add(time.Duration(x) * time.Second) // wall clock: the connection ages in real time at the far end, also while the device sleeps
 	}
 	m.xmuxClients = append(m.xmuxClients, xmuxClient)
 	return xmuxClient
