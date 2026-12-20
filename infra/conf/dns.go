@@ -39,6 +39,19 @@ type NameServerConfig struct {
 func (c *NameServerConfig) UnmarshalJSON(data []byte) error {
 	var address Address
 	if err := json.Unmarshal(data, &address); err == nil {
+		if address.Family().IsDomain() {
+			host, port, err := net.SplitHostPort(address.Domain())
+			if err == nil {
+				if ip := net.ParseIP(host); ip != nil {
+					parsedPort, err := net.PortFromString(port)
+					if err != nil || parsedPort == 0 {
+						return errors.New("invalid DNS nameserver port: ", port)
+					}
+					address.Address = net.IPAddress(ip)
+					c.Port = parsedPort.Value()
+				}
+			}
+		}
 		c.Address = &address
 		return nil
 	}
