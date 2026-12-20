@@ -191,3 +191,13 @@ func TestFqdn(t *testing.T) {
 		})
 	}
 }
+
+func Test_parseResponseWallClockExpire(t *testing.T) {
+	ans := new(dns.Msg)
+	ans.Answer = append(ans.Answer, common.Must2(dns.NewRR("google.com. 300 IN A 8.8.8.8")))
+	rec, err := parseResponse(common.Must2(ans.Pack()))
+	common.Must(err)
+	if strings.Contains(rec.Expire.String(), "m=") {
+		t.Fatal("expire carries a monotonic reading: ", rec.Expire)
+	}
+}

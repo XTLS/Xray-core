@@ -135,3 +135,12 @@ func TestWriteToSendsNoiseThenPayload(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, raw.packets(), 4)
 }
+
+func TestWriteToResetOnWallClock(t *testing.T) {
+	c := newConn()
+	c.config.ResetMin, c.config.ResetMax = 30, 60
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 51820}
+	_, err := c.WriteTo([]byte("x"), addr)
+	require.NoError(t, err)
+	require.NotContains(t, c.m[addr.String()].String(), "m=")
+}

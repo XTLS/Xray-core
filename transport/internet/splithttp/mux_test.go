@@ -2,6 +2,7 @@ package splithttp_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	. "github.com/xtls/xray-core/transport/internet/splithttp"
@@ -108,5 +109,17 @@ func TestGetExistingXmuxClient(t *testing.T) {
 		if xmuxManager.GetExistingXmuxClient(context.Background()) != xmuxClient {
 			t.Error("did not reuse the existing client")
 		}
+	}
+}
+
+func TestHMaxReusableSecsWallClock(t *testing.T) {
+	xmuxManager := NewXmuxManager(XmuxConfig{
+		HMaxReusableSecs: &RangeConfig{From: 60, To: 60},
+	}, func() XmuxConn {
+		return &fakeRoundTripper{}
+	})
+	at := xmuxManager.GetXmuxClient(context.Background()).UnreusableAt
+	if at.IsZero() || strings.Contains(at.String(), "m=") {
+		t.Fatal("UnreusableAt is unset or carries a monotonic reading: ", at)
 	}
 }
