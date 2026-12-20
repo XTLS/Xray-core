@@ -313,23 +313,24 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 		} else if h.shouldResolveDomainBeforeFinalRules(dialDest, defaultRule) { // asis + domain + hasrules
 			domain := dialDest.Address.Domain()
 			var ips []net.IP
+			var lookupErr error
 			if firstResolve {
 				firstResolve = false
 				supportIPv4, supportIPv6 := utils.CheckRoutes()
 				if supportIPv4 {
-					ips, _ = net.DefaultResolver.LookupIP(ctx, "ip4", domain)
+					ips, lookupErr = net.DefaultResolver.LookupIP(ctx, "ip4", domain)
 				}
 				if len(ips) == 0 && supportIPv6 {
-					ips, _ = net.DefaultResolver.LookupIP(ctx, "ip6", domain)
+					ips, lookupErr = net.DefaultResolver.LookupIP(ctx, "ip6", domain)
 				}
 				if len(ips) == 0 {
-					return errors.New("failed to get IP address for domain ", domain)
+					return lookupFailure(domain, lookupErr)
 				}
 			} else {
-				ips, _ = net.DefaultResolver.LookupIP(ctx, "ip", domain)
+				ips, lookupErr = net.DefaultResolver.LookupIP(ctx, "ip", domain)
 			}
 			if len(ips) == 0 { // SRV/TXT, lookup failed
-				return errors.New("failed to get IP address for domain ", domain)
+				return lookupFailure(domain, lookupErr)
 			}
 			if addr := net.IPAddress(ips[dice.Roll(len(ips))]); addr != nil {
 				dialDest.Address = addr
@@ -434,7 +435,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 		}
 
 		if err := buf.Copy(input, writer, buf.UpdateActivity(trace.Direction(activity, false))); err != nil {
-			failure := errors.New("failed to process request").Base(err)
+			failure := errors.New("failed to process request").Base(transferFailure(err, true, destination.Network))
 			if trace != nil {
 				requestFailure.Store(failure)
 			}
@@ -467,7 +468,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 			reader = NewPacketReader(conn, h, defaultRule, UDPOverride, destination)
 		}
 		if err := buf.Copy(reader, output, buf.UpdateActivity(trace.Direction(activity, true))); err != nil {
-			return errors.New("failed to process response").Base(err)
+			return errors.New("failed to process response").Base(transferFailure(err, false, destination.Network))
 		}
 		return nil
 	}

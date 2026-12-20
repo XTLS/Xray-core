@@ -13,6 +13,7 @@ type Event struct {
 	Kind, Result         string
 	At, LastUp, LastDown int64
 	Attempt              uint64
+	TCP                  *TCPInfo
 }
 type observer struct {
 	emit     func(Event)
@@ -37,7 +38,7 @@ func (t *Trace) Note(kind, result string) {
 }
 
 func (o *observer) send(kind, result string, n uint64) {
-	o.emit(Event{kind, result, time.Now().UnixMilli(), o.up.Load(), o.down.Load(), n})
+	o.emit(Event{kind, result, time.Now().UnixMilli(), o.up.Load(), o.down.Load(), n, nil})
 }
 
 func (t *Trace) Attempt(detach string) {
@@ -103,5 +104,20 @@ func WithAttach(ctx context.Context, fn func(*Trace)) context.Context {
 func (t *Trace) Attach(ctx context.Context) {
 	if fn, _ := ctx.Value(attachKey{}).(func(*Trace)); fn != nil && t != nil && t.obs.Load() != nil {
 		fn(t)
+	}
+}
+
+// TCPInfo describes the inbound TCP socket only. Delays are kernel ages.
+type TCPInfo struct {
+	RTT, RTTVar, TotalRetrans, Lost, Unacked, LastRecvMS, LastSendMS uint32
+	StartRTT, StartRetrans                                           uint32
+	HasStart                                                         bool
+}
+
+func (t *Trace) ParentEnd(result string, info *TCPInfo) {
+	if t != nil {
+		if o := t.obs.Load(); o != nil {
+			o.emit(Event{"parent_end", result, time.Now().UnixMilli(), o.up.Load(), o.down.Load(), o.next.Load(), info})
+		}
 	}
 }

@@ -28,3 +28,13 @@ func TestHandoffSequence(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestParentEndSnapshot(t *testing.T) {
+	tr := new(Trace)
+	var e Event
+	tr.Observe(func(v Event) { e = v })
+	tr.ParentEnd("eof_close_wait", &TCPInfo{RTT: 51})
+	if e.Kind != "parent_end" || e.TCP.RTT != 51 {
+		t.Fatal(e)
+	}
+}
