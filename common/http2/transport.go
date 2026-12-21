@@ -37,8 +37,7 @@ import (
 )
 
 const (
-	// transportDefaultConnFlow is how many connection-level flow control
-	// tokens we give the server at start-up, past the default 64k.
+	// transportDefaultConnFlow is the default connection-level flow control window.
 	transportDefaultConnFlow = 1 << 30
 
 	// transportDefaultStreamFlow is how many stream-level flow
@@ -542,9 +541,11 @@ func (t *Transport) newClientConn(c net.Conn, singleUse bool, internalStateHook 
 
 	cc.bw.Write(clientPreface)
 	cc.fr.WriteSettings(initialSettings...)
-	cc.fr.WriteWindowUpdate(0, uint32(conf.MaxUploadBufferPerConnection))
-	cc.inflow.init(conf.MaxUploadBufferPerConnection + initialWindowSize)
-	if t.Chromium {
+	if diff := conf.MaxUploadBufferPerConnection - initialWindowSize; diff > 0 {
+		cc.fr.WriteWindowUpdate(0, uint32(diff))
+	}
+	cc.inflow.init(conf.MaxUploadBufferPerConnection)
+  if t.Chromium {
 		cc.inflow.hold = (conf.MaxUploadBufferPerConnection + initialWindowSize) / 2
 	}
 	cc.bw.Flush()

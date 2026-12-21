@@ -45,7 +45,8 @@ func (s *allocStrategy) Alloc() []*Buffer {
 
 type multiReader interface {
 	Init([]*Buffer)
-	Read(fd uintptr) int32
+	// Read returns (-1, nil) only when RawConn should wait for readability.
+	Read(fd uintptr) (int32, error)
 	Clear()
 }
 
@@ -76,17 +77,16 @@ func (r *ReadVReader) readMulti() (MultiBuffer, error) {
 
 	r.mr.Init(bs)
 	var nBytes int32
+	var readErr error
 	err := r.rawConn.Read(func(fd uintptr) bool {
-		n := r.mr.Read(fd)
-		if n < 0 {
-			return false
-		}
-
-		nBytes = n
-		return true
+		nBytes, readErr = r.mr.Read(fd)
+		return nBytes >= 0
 	})
 	r.mr.Clear()
 
+	if err == nil {
+		err = readErr
+	}
 	if err != nil {
 		ReleaseMulti(MultiBuffer(bs))
 		return nil, err

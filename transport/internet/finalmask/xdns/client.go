@@ -44,6 +44,8 @@ type xdnsClient struct {
 	resolverSends []atomic.Uint32
 	resolverIndex atomic.Uint32
 
+	deadline readDeadline
+
 	readCh    chan packet
 	poolCh    chan struct{}
 	closeCh   chan struct{}
@@ -353,11 +355,11 @@ func (c *xdnsClient) poll() {
 }
 
 func (c *xdnsClient) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
-	packet, ok := <-c.readCh
-	if ok {
-		return copy(p, packet.p), packet.addr, nil
+	pkt, err := c.deadline.read(c.readCh, c.closeCh)
+	if err != nil {
+		return 0, nil, err
 	}
-	return 0, nil, io.ErrClosedPipe
+	return copy(p, pkt.p), pkt.addr, nil
 }
 
 func (c *xdnsClient) WriteTo(p []byte, addr net.Addr) (n int, err error) {
@@ -380,6 +382,7 @@ func (c *xdnsClient) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 func (c *xdnsClient) Close() error {
 	c.closeOnce.Do(func() {
 		close(c.closeCh)
+		c.deadline.stop()
 		for _, resolver := range c.resolvers {
 			resolver.Close()
 		}
@@ -391,7 +394,9 @@ func (c *xdnsClient) LocalAddr() net.Addr { return &net.UDPAddr{IP: []byte{0, 0,
 
 func (c *xdnsClient) SetDeadline(t time.Time) error { return errors.New("not support") }
 
-func (c *xdnsClient) SetReadDeadline(t time.Time) error { return errors.New("not support") }
+func (c *xdnsClient) SetReadDeadline(t time.Time) error {
+	return c.deadline.set(t)
+}
 
 func (c *xdnsClient) SetWriteDeadline(t time.Time) error { return errors.New("not support") }
 
