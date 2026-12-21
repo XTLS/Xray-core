@@ -16,6 +16,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
+	"github.com/xtls/xray-core/common/retry"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
@@ -241,9 +242,33 @@ func (c *Client) establish(ctx context.Context) (*tunnel, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), establishTimeout)
 	defer cancel()
 	defer context.AfterFunc(c.ctx, cancel)()
-	conn, err := c.parent.Transport.Dial(ctx, c.server.Destination)
-	if err != nil {
+	var conn stat.Connection
+	var dialErr error
+	if err := retry.ExponentialBackoff(5, 100).On(func() error {
+		if err := ctx.Err(); err != nil {
+			dialErr = err
+			return nil
+		}
+		if err := c.ctx.Err(); err != nil {
+			dialErr = err
+			return nil
+		}
+		var err error
+		conn, err = c.parent.Transport.Dial(ctx, c.server.Destination)
+		if err != nil {
+			conn = nil
+			if ctx.Err() != nil || c.ctx.Err() != nil {
+				dialErr = err
+				return nil
+			}
+			return err
+		}
+		return nil
+	}); err != nil {
 		return nil, err
+	}
+	if dialErr != nil {
+		return nil, dialErr
 	}
 	conn = c.parent.WrapStatConn(conn)
 	mconn, ok := stat.TryUnwrapStatsConn(conn).(*masque.Conn)
