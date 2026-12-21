@@ -156,3 +156,19 @@ func TestChromiumAcceptEncoding(t *testing.T) {
 		}
 	}
 }
+
+func TestFrameScratchBufferLen(t *testing.T) {
+	for _, c := range []struct{ contentLength, maxFrameSize, want int }{
+		{-1, minMaxFrameSize, minMaxFrameSize - frameHeaderLen}, // A stream fills a TLS record with each DATA, like Chromium.
+		{-1, 1 << 20, minMaxFrameSize - frameHeaderLen},
+		{100, 1 << 20, 101},
+		{1 << 20, minMaxFrameSize, minMaxFrameSize - frameHeaderLen},
+		{1 << 20, 1 << 20, maxKnownLengthBuffer - frameHeaderLen},
+	} {
+		cs := &clientStream{reqBodyContentLength: int64(c.contentLength)}
+		n := cs.frameScratchBufferLen(c.maxFrameSize)
+		if n != c.want || bufPoolIndex(n) >= len(bufPools) {
+			t.Errorf("length %d, max frame %d: got %d, want %d", c.contentLength, c.maxFrameSize, n, c.want)
+		}
+	}
+}

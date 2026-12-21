@@ -1491,9 +1491,8 @@ var (
 )
 
 const (
-	// Match Xray's relay chunks
-	// https://github.com/XTLS/Xray-core/blob/5d8b20239ff6/common/buf/buffer.go#L11-L14
-	maxStreamBuffer      = 8 << 10
+	// Chromium sends no DATA over this, so each one fills a TLS record
+	maxStreamBuffer      = minMaxFrameSize - frameHeaderLen
 	maxKnownLengthBuffer = 128 << 10
 )
 
@@ -1513,7 +1512,7 @@ func (cs *clientStream) frameScratchBufferLen(maxFrameSize int) int {
 }
 
 // Keep streams from retaining larger buffers used by previous requests.
-// Pool upper bounds are 8, 16, 32, 64 and 128 KiB.
+// Pool upper bounds are 1, 2, 4, 8 and 16 times maxStreamBuffer.
 var bufPools [5]sync.Pool // of *[]byte
 
 func bufPoolIndex(size int) int {
