@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -264,5 +265,77 @@ func TestDialWaitHonorsContext(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("still waits for the dial of the other request")
+	}
+}
+
+// A window of the connection that is set in HTTP2 limits what is held for streams that nobody reads.
+func TestChromiumConnectionWindowIsALimit(t *testing.T) {
+	const limit = 1 << 20
+	var sent atomic.Int64
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for b := make([]byte, 16<<10); ; {
+			if _, err := w.Write(b); err != nil {
+				return
+			}
+			sent.Add(int64(len(b)))
+		}
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	tr := &Transport{Browser: Chromium, HTTP2: &http.HTTP2Config{MaxReceiveBufferPerConnection: limit}, TLSClientConfig: srv.Client().Transport.(*http.Transport).TLSClientConfig}
+	defer tr.CloseIdleConnections()
+	for range 4 {
+		req, _ := http.NewRequest("GET", srv.URL, nil)
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := sent.Load(); n > 2*limit {
+		t.Errorf("%d bytes are held, the window is %d", n, limit)
+	}
+}
+
+// With a set window a stream that nobody reads must not take what the others give back.
+func TestChromiumSetWindowKeepsMoving(t *testing.T) {
+	const window = 1 << 20
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		size := 600 << 10
+		if r.URL.Path == "/read" {
+			size = 8 << 20
+		}
+		w.Write(make([]byte, size))
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	tr := &Transport{Browser: Chromium, HTTP2: &http.HTTP2Config{MaxReceiveBufferPerConnection: window}, TLSClientConfig: srv.Client().Transport.(*http.Transport).TLSClientConfig}
+	defer tr.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, path := range []string{"/stalled", "/read"} {
+		req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+path, nil)
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if path == "/stalled" {
+			time.Sleep(100 * time.Millisecond)
+		} else if n, err := io.Copy(io.Discard, resp.Body); err != nil {
+			t.Fatal(n, err)
+		}
+	}
+}
+
+func TestChromiumConnectionWindow(t *testing.T) {
+	for set, want := range map[int]int32{0: chromiumConnWindow, -1: chromiumConnWindow, 32768: chromiumConnWindow, 1 << 20: 1 << 20, 1 << 30: 1 << 30} {
+		conf := configFromTransport(&Transport{Browser: Chromium, HTTP2: &http.HTTP2Config{MaxReceiveBufferPerConnection: set}})
+		if conf.MaxUploadBufferPerConnection != want || conf.refundOnArrival != (want == chromiumConnWindow) {
+			t.Errorf("%d: window %d, refund on arrival %v", set, conf.MaxUploadBufferPerConnection, conf.refundOnArrival)
+		}
 	}
 }

@@ -215,6 +215,7 @@ type ClientConn struct {
 	wantSettingsAck  bool                     // we sent a SETTINGS frame and haven't heard back
 	goAway           *GoAwayFrame             // if non-nil, the GoAwayFrame we received
 	goAwayDebug      string                   // goAway frame's debug data, retained as a string
+	refundOnArrival  bool                     // see http2Config
 	streams          map[uint32]*clientStream // client-initiated
 	streamsReserved  int                      // incr by ReserveNewRequest; decr on RoundTrip
 	nextStreamID     uint32
@@ -546,7 +547,7 @@ func (t *Transport) newClientConn(c net.Conn, singleUse bool, internalStateHook 
 		cc.fr.WriteWindowUpdate(0, uint32(diff))
 	}
 	cc.inflow.init(conf.MaxUploadBufferPerConnection)
-	if t.Browser == Chromium {
+	if cc.refundOnArrival = conf.refundOnArrival; cc.refundOnArrival {
 		cc.inflow.hold = chromiumHold(conf.MaxUploadBufferPerConnection)
 	}
 	cc.bw.Flush()
@@ -2267,7 +2268,7 @@ func (b transportResponseBody) Read(p []byte) (n int, err error) {
 
 	cc.mu.Lock()
 	var connAdd, streamAdd int32
-	if cc.t.Browser != Chromium {
+	if !cc.refundOnArrival {
 		connAdd = cc.inflow.add(n)
 	}
 	if err == nil { // No need to refresh if the stream is over or failed.
@@ -2299,7 +2300,7 @@ func (b transportResponseBody) Close() error {
 	cs.abortStream(errClosedResponseBody)
 
 	unread := cs.bufPipe.Len()
-	if unread > 0 && cc.t.Browser != Chromium {
+	if unread > 0 && !cc.refundOnArrival {
 		cc.mu.Lock()
 		// Return connection-level flow control.
 		connAdd := cc.inflow.add(unread)
@@ -2415,7 +2416,7 @@ func (rl *clientConnReadLoop) processData(f *DataFrame) error {
 		}
 
 		connRefund := refund
-		if cc.t.Browser == Chromium {
+		if cc.refundOnArrival {
 			// Chromium gives the window of the connection back when the data is read. A proxy has streams that nobody
 			// reads for a while, and with 15 MiB a few of them would stop the rest, so it goes back on arrival here.
 			// What the streams hold is limited by their own windows.

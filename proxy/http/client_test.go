@@ -64,6 +64,9 @@ func TestH2TunnelChromium(t *testing.T) {
 			if want := []string{":method=CONNECT", ":authority=example.com:443"}; !slices.Equal(names, want) {
 				t.Errorf("pseudo headers %v, want %v", names, want)
 			}
+			if slices.ContainsFunc(h.Fields, func(f hpack.HeaderField) bool { return f.Name == "accept-encoding" }) {
+				t.Error("a tunnel does not ask for compression")
+			}
 			return
 		}
 	}
