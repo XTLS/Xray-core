@@ -134,11 +134,12 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *internet
 			}
 			return tlsConn, nil
 		}
+		browser := tls.GetBrowser(config.TlsConfig.Fingerprint)
 		tr = &dohTransport{
 			h2: &http2.Transport{
-				Browser:         http2.Chromium,
+				Browser:         browser,
 				IdleConnTimeout: net.ConnIdleTimeout,
-				ReadIdleTimeout: net.ChromeH2KeepAlivePeriod,
+				ReadIdleTimeout: tls.BrowserKeepAlivePeriod(browser),
 				DialTLSContext: func(ctx context.Context, _, addr string, _ *gotls.Config) (net.Conn, error) {
 					conn, err := dial(ctx, addr)
 					if err == nil && conn.(interface{ ConnectionState() gotls.ConnectionState }).ConnectionState().NegotiatedProtocol != http2.NextProtoTLS {
@@ -179,7 +180,7 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *internet
 
 var errHTTP1 = errors.New("the DoH server does not speak h2")
 
-// dohTransport speaks h2 like Chromium. Once the server picks http/1.1 in ALPN it goes to net/http, which picks it for each connection.
+// dohTransport speaks h2 like a browser. Once the server picks http/1.1 in ALPN it goes to net/http, which picks it for each connection.
 type dohTransport struct {
 	h2    *http2.Transport
 	h1    *http.Transport

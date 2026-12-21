@@ -175,8 +175,7 @@ func applyMasqueradedHeaders(header http.Header, browser string, variant string)
 		header.Set("Accept-Language", "en-US,en;q=0.9")
 	case "firefox":
 		header.Set("User-Agent", FirefoxUA)
-		header["DNT"] = []string{"1"}
-		header.Set("Accept-Language", "en-US,en;q=0.5")
+		header.Set("Accept-Language", "en-US,en;q=0.9")
 	case "safari":
 		header.Set("User-Agent", SafariUA)
 		header.Set("Accept-Language", "en-US,en;q=0.9")
@@ -242,8 +241,6 @@ func applyMasqueradedHeaders(header http.Header, browser string, variant string)
 			switch browser {
 			case "chrome", "edge":
 				header.Set("Priority", "u=1, i")
-			case "firefox":
-				header.Set("Priority", "u=4")
 			case "safari":
 				header.Set("Priority", "u=3, i")
 			}

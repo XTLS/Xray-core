@@ -203,7 +203,7 @@ func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destinati
 		go func() {
 			client := &http.Client{
 				Transport: &http2.Transport{
-					Browser: http2.Chromium,
+					Browser: tls.GetBrowser(config.Fingerprint),
 					DialTLSContext: func(ctx context.Context, network, addr string, cfg *gotls.Config) (net.Conn, error) {
 						if config.Show {
 							fmt.Printf("REALITY localAddr: %v\tDialTLSContext\n", localAddr)
@@ -241,6 +241,9 @@ func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destinati
 				}
 				if req == nil {
 					return
+				}
+				if tls.GetBrowser(config.Fingerprint) == http2.Firefox {
+					req.Header.Set("User-Agent", "firefox")
 				}
 				utils.TryDefaultHeadersWith(req.Header, "nav")
 				if first && config.Show {
