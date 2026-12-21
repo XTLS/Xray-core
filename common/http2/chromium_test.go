@@ -181,3 +181,40 @@ func TestChromiumPriority(t *testing.T) {
 		}
 	}
 }
+
+// A stream that starts while another is open is its sibling, so it does not take over the older one on servers that use the priorities.
+func TestChromiumSiblings(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	tr := &Transport{Chromium: true, DialTLSContext: func(context.Context, string, string, *tls.Config) (net.Conn, error) { return client, nil }}
+	get := func() {
+		req, _ := http.NewRequest("GET", "https://example.com/", nil)
+		tr.RoundTrip(req)
+	}
+	go get()
+
+	server.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.ReadFull(server, make([]byte, len(clientPreface))); err != nil {
+		t.Fatal(err)
+	}
+	fr := NewFramer(server, server)
+	fr.ReadMetaHeaders = hpack.NewDecoder(chromiumHeaderTableSize, nil)
+	for want, started := (PriorityParam{Exclusive: true, Weight: 219}), false; ; {
+		f, err := fr.ReadFrame()
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, ok := f.(*MetaHeadersFrame)
+		if !ok {
+			continue
+		}
+		if h.Priority != want {
+			t.Fatalf("stream %d: priority %+v, want %+v", h.StreamID, h.Priority, want)
+		}
+		if started {
+			return
+		}
+		want, started = PriorityParam{Weight: 219}, true
+		go get()
+	}
+}

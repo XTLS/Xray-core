@@ -292,6 +292,7 @@ type clientStream struct {
 
 	trace         *httptrace.ClientTrace // or nil
 	ID            uint32
+	alone         bool // no other stream was open when it started
 	bufPipe       pipe // buffered pipe with the flow-controlled response payload
 	requestedGzip bool
 	isHead        bool
@@ -1288,6 +1289,8 @@ func (cs *clientStream) encodeAndWriteHeaders(req *http.Request) error {
 	var priority PriorityParam
 	if cc.t.Chromium {
 		priority = chromiumPriority(req.Header.Get("Priority"))
+		// Next to open streams it is an equal sibling, so it does not take over the older ones
+		priority.Exclusive = cs.alone
 	}
 	err = cc.writeHeaders(cs.ID, endStream, int(cc.maxFrameSize), hdrs, priority)
 	traceWroteHeaders(cs.trace)
@@ -1750,6 +1753,7 @@ func (cc *ClientConn) addStreamLocked(cs *clientStream) {
 	}
 	cs.ID = cc.nextStreamID
 	cc.nextStreamID += 2
+	cs.alone = len(cc.streams) == 0
 	cc.streams[cs.ID] = cs
 	if cs.ID == 0 {
 		panic("assigned stream ID 0")
