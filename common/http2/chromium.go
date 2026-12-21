@@ -15,7 +15,7 @@ func (conf *http2Config) setChromiumDefaults() {
 	setDefault(&conf.MaxDecoderHeaderTableSize, 1, conf.MaxDecoderHeaderTableSize, chromiumHeaderTableSize)
 	setDefault(&conf.MaxReadFrameSize, 1, conf.MaxReadFrameSize, minMaxFrameSize)
 	setDefault(&conf.MaxUploadBufferPerStream, 1, conf.MaxUploadBufferPerStream, chromiumStreamWindow)
-	setDefault(&conf.MaxUploadBufferPerConnection, 1, conf.MaxUploadBufferPerConnection, chromiumConnWindow-initialWindowSize)
+	setDefault(&conf.MaxUploadBufferPerConnection, 1, conf.MaxUploadBufferPerConnection, chromiumConnWindow)
 }
 
 // chromiumSettings returns the settings in the order of Chromium. MAX_FRAME_SIZE is only there if it is not the default.
