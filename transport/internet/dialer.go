@@ -258,10 +258,10 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
 	return effectiveSystemDialer.Dial(ctx, src, dest, sockopt)
 }
 
-// DialSystemUDPFrom creates an unconnected UDP socket with an explicit network
+// dialSystemUDPFrom creates an unconnected UDP socket with an explicit network
 // family and local port. It is used by UDP masks that manage their own socket
 // lifecycle (STUN discovery and NAT traversal).
-func DialSystemUDPFrom(ctx context.Context, dest net.Destination, sockopt *SocketConfig, network string, localPort uint16) (net.Conn, error) {
+func dialSystemUDPFrom(ctx context.Context, dest net.Destination, sockopt *SocketConfig, network string, localPort uint16) (net.Conn, error) {
 	switch network {
 	case "udp", "udp4", "udp6":
 	default:
@@ -310,9 +310,9 @@ func DialSystemUDPFrom(ctx context.Context, dest net.Destination, sockopt *Socke
 		}
 	}
 	if d, ok := effectiveSystemDialer.(interface {
-		DialUDPFrom(context.Context, net.Address, net.Destination, *SocketConfig, string, uint16) (net.Conn, error)
+		dialUDPFrom(context.Context, net.Address, net.Destination, *SocketConfig, string, uint16) (net.Conn, error)
 	}); ok {
-		return d.DialUDPFrom(ctx, src, dest, sockopt, network, localPort)
+		return d.dialUDPFrom(ctx, src, dest, sockopt, network, localPort)
 	}
 	if network == "udp" && localPort == 0 {
 		return effectiveSystemDialer.Dial(ctx, src, dest, sockopt)

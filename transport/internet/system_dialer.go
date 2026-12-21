@@ -114,7 +114,7 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
 	return dialer.DialContext(ctx, dest.Network.SystemString(), dest.NetAddr())
 }
 
-func (d *DefaultSystemDialer) DialUDPFrom(ctx context.Context, src net.Address, dest net.Destination, sockopt *SocketConfig, network string, localPort uint16) (net.Conn, error) {
+func (d *DefaultSystemDialer) dialUDPFrom(ctx context.Context, src net.Address, dest net.Destination, sockopt *SocketConfig, network string, localPort uint16) (net.Conn, error) {
 	errors.LogDebug(ctx, "dialing to "+dest.String())
 	return d.dialUDP(ctx, src, dest, sockopt, network, localPort, network == "udp")
 }

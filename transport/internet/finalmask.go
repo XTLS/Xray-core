@@ -120,7 +120,7 @@ func (fm FinalMask) dialBaseUDPPacket(ctx context.Context, dest net.Destination)
 }
 
 func (fm FinalMask) dialBaseUDPPacketFrom(ctx context.Context, dest net.Destination, network string, localPort uint16) (net.PacketConn, net.Addr, error) {
-	conn, err := DialSystemUDPFrom(ctx, dest, fm.SocketSettings, network, localPort)
+	conn, err := dialSystemUDPFrom(ctx, dest, fm.SocketSettings, network, localPort)
 	if err != nil {
 		return nil, nil, err
 	}
