@@ -61,6 +61,7 @@ type Browser uint8
 const (
 	Golang Browser = iota
 	Chromium
+	Firefox
 )
 
 // chromiumOrder is the order in which Chromium sends the headers of a fetch(). Others go after cache-control.
@@ -70,17 +71,30 @@ var chromiumOrder = []string{
 	"cookie", "priority",
 }
 
+// firefoxOrder is the same for Firefox, its content-length is among the headers and te comes with every request.
+var firefoxOrder = []string{
+	"user-agent", "accept", "accept-language", "accept-encoding", "referer", "", "content-type", "authorization", "content-length",
+	"origin", "cookie", "upgrade-insecure-requests", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user",
+	"priority", "pragma", "cache-control", "te",
+}
+
 func headerKeys(param *EncodeHeadersParam) []string {
 	keys := slices.Collect(maps.Keys(param.Request.Header))
-	if param.Browser == Chromium {
+	if param.Browser != Golang {
+		order := chromiumOrder
+		if param.Browser == Firefox {
+			order = firefoxOrder
+			keys = slices.DeleteFunc(keys, func(k string) bool { return asciiEqualFold(k, "content-length") || asciiEqualFold(k, "te") })
+			keys = append(keys, "Content-Length", "Te")
+		}
 		if _, ok := param.Request.Header["Accept-Encoding"]; param.AddGzipHeader && !ok {
 			keys = append(keys, "Accept-Encoding")
 		}
 		rank := func(k string) int {
-			if i := slices.Index(chromiumOrder, strings.ToLower(k)); i >= 0 {
+			if i := slices.Index(order, strings.ToLower(k)); i >= 0 {
 				return i
 			}
-			return slices.Index(chromiumOrder, "")
+			return slices.Index(order, "")
 		}
 		ranks := make(map[string]int, len(keys))
 		for _, k := range keys {
@@ -182,14 +196,24 @@ func EncodeHeaders(ctx context.Context, param EncodeHeadersParam, headerf func(n
 		if m == "" {
 			m = "GET"
 		}
-		if param.Browser == Chromium {
+		switch param.Browser {
+		case Firefox:
+			f(":method", m)
+			if !isNormalConnect {
+				f(":path", path)
+			}
+			f(":authority", host)
+			if !isNormalConnect {
+				f(":scheme", req.URL.Scheme)
+			}
+		case Chromium:
 			f(":method", m)
 			f(":authority", host)
 			if !isNormalConnect {
 				f(":scheme", req.URL.Scheme)
 				f(":path", path)
 			}
-		} else {
+		default:
 			f(":authority", host)
 			f(":method", m)
 			if !isNormalConnect {
@@ -212,7 +236,17 @@ func EncodeHeaders(ctx context.Context, param EncodeHeadersParam, headerf func(n
 		var didUA bool
 		for _, k := range keys {
 			vv := req.Header[k]
-			if param.Browser == Chromium && param.AddGzipHeader && k == "Accept-Encoding" {
+			if param.Browser == Firefox && (k == "Content-Length" || k == "Te") {
+				if k == "Te" {
+					if !isNormalConnect && protocol == "" {
+						f("te", "trailers")
+					}
+				} else if sendContentLength {
+					f("content-length", strconv.FormatInt(req.ActualContentLength, 10))
+				}
+				continue
+			}
+			if param.Browser != Golang && param.AddGzipHeader && k == "Accept-Encoding" {
 				vv = append(slices.Clip(vv), "gzip")
 			}
 			if asciiEqualFold(k, "host") || asciiEqualFold(k, "content-length") {
@@ -274,10 +308,10 @@ func EncodeHeaders(ctx context.Context, param EncodeHeadersParam, headerf func(n
 				f(k, v)
 			}
 		}
-		if sendContentLength && param.Browser != Chromium {
+		if sendContentLength && param.Browser == Golang {
 			f("content-length", strconv.FormatInt(req.ActualContentLength, 10))
 		}
-		if param.AddGzipHeader && param.Browser != Chromium {
+		if param.AddGzipHeader && param.Browser == Golang {
 			f("accept-encoding", "gzip")
 		}
 		if !didUA {
