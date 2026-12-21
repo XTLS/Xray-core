@@ -74,8 +74,12 @@ func headerKeys(param *EncodeHeadersParam) []string {
 			}
 			return slices.Index(chromiumOrder, "")
 		}
+		ranks := make(map[string]int, len(keys))
+		for _, k := range keys {
+			ranks[k] = rank(k)
+		}
 		slices.SortFunc(keys, func(a, b string) int {
-			return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a, b))
+			return cmp.Or(cmp.Compare(ranks[a], ranks[b]), cmp.Compare(a, b))
 		})
 	}
 	return keys
