@@ -25,6 +25,7 @@ func TestChromiumFirstFrames(t *testing.T) {
 		for _, k := range []string{"Priority", "Referer", "Sec-CH-UA", "Accept", "User-Agent", "Pragma", "X-Own", "Sec-CH-UA-Platform"} {
 			req.Header[k] = []string{"v"}
 		}
+		req.Header["Priority"] = []string{"u=0, i"} // A navigation, the HEADERS get the weight of it
 		tr.RoundTrip(req)
 	}()
 
@@ -50,7 +51,7 @@ func TestChromiumFirstFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := f.(*MetaHeadersFrame)
-	if want := (PriorityParam{Exclusive: true, Weight: 219}); h.Priority != want {
+	if want := (PriorityParam{Exclusive: true, Weight: 255}); h.Priority != want {
 		t.Error("priority ", h.Priority, ", want ", want)
 	}
 	var names []string
@@ -169,6 +170,14 @@ func TestFrameScratchBufferLen(t *testing.T) {
 		n := cs.frameScratchBufferLen(c.maxFrameSize)
 		if n != c.want || bufPoolIndex(n) >= len(bufPools) {
 			t.Errorf("length %d, max frame %d: got %d, want %d", c.contentLength, c.maxFrameSize, n, c.want)
+		}
+	}
+}
+
+func TestChromiumPriority(t *testing.T) {
+	for header, weight := range map[string]uint8{"": 219, "v": 219, "u=1, i": 219, "u=0, i": 255, "u=4": 109, "u=7": 0, "u=9": 219} {
+		if p := chromiumPriority(header); p != (PriorityParam{Exclusive: true, Weight: weight}) {
+			t.Errorf("%q: got %+v, want weight %d", header, p, weight)
 		}
 	}
 }

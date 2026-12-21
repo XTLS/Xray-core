@@ -1285,7 +1285,11 @@ func (cs *clientStream) encodeAndWriteHeaders(req *http.Request) error {
 	// Write the request.
 	endStream := !res.HasBody && !res.HasTrailers
 	cs.sentHeaders = true
-	err = cc.writeHeaders(cs.ID, endStream, int(cc.maxFrameSize), hdrs)
+	var priority PriorityParam
+	if cc.t.Chromium {
+		priority = chromiumPriority(req.Header.Get("Priority"))
+	}
+	err = cc.writeHeaders(cs.ID, endStream, int(cc.maxFrameSize), hdrs, priority)
 	traceWroteHeaders(cs.trace)
 	return err
 }
@@ -1446,11 +1450,11 @@ func (cc *ClientConn) awaitOpenSlotForStreamLocked(cs *clientStream) error {
 }
 
 // requires cc.wmu be held
-func (cc *ClientConn) writeHeaders(streamID uint32, endStream bool, maxFrameSize int, hdrs []byte) error {
+func (cc *ClientConn) writeHeaders(streamID uint32, endStream bool, maxFrameSize int, hdrs []byte, priority PriorityParam) error {
 	first := true // first frame written (HEADERS is first, then CONTINUATION)
 	for len(hdrs) > 0 && cc.werr == nil {
 		n := maxFrameSize
-		if first && cc.t.Chromium {
+		if first && !priority.IsZero() {
 			n -= 5 // the priority goes into the same frame
 		}
 		chunk := hdrs
@@ -1465,9 +1469,7 @@ func (cc *ClientConn) writeHeaders(streamID uint32, endStream bool, maxFrameSize
 				BlockFragment: chunk,
 				EndStream:     endStream,
 				EndHeaders:    endHeaders,
-			}
-			if cc.t.Chromium {
-				param.Priority = chromiumPriority
+				Priority:      priority,
 			}
 			cc.fr.WriteHeaders(param)
 			first = false
@@ -1641,7 +1643,7 @@ func (cs *clientStream) writeRequestBody(req *http.Request) (err error) {
 	// Two ways to send END_STREAM: either with trailers, or
 	// with an empty DATA frame.
 	if len(trls) > 0 {
-		err = cc.writeHeaders(cs.ID, true, maxFrameSize, trls)
+		err = cc.writeHeaders(cs.ID, true, maxFrameSize, trls, PriorityParam{})
 	} else {
 		err = cc.fr.WriteData(cs.ID, true, nil)
 	}

@@ -1,5 +1,7 @@
 package http2
 
+import "github.com/xtls/xray-core/common/http2/httpsfv"
+
 // What Chromium 159 sends on a new connection, see net/http/http_network_session.cc and net/spdy/spdy_session.cc.
 const (
 	chromiumHeaderTableSize   = 64 << 10
@@ -8,8 +10,16 @@ const (
 	chromiumMaxHeaderListSize = 256 << 10
 )
 
-// chromiumPriority is what Chromium puts on the HEADERS of a fetch(), "u=1" in the priority header.
-var chromiumPriority = PriorityParam{Exclusive: true, Weight: 220 - 1}
+// chromiumPriority is what Chromium puts on the HEADERS for the urgency in the priority header, the u=1 of a fetch() if there is none.
+func chromiumPriority(header string) PriorityParam {
+	u := int64(1)
+	httpsfv.ParseDictionary(header, func(key, val, _ string) {
+		if v, ok := httpsfv.ParseInteger(val); key == "u" && ok && v >= 0 && v <= 7 {
+			u = v
+		}
+	})
+	return PriorityParam{Exclusive: true, Weight: uint8(255.9 / 7 * float64(7-u))} // Spdy3PriorityToHttp2Weight, minus one on the wire
+}
 
 func (conf *http2Config) setChromiumDefaults() {
 	setDefault(&conf.MaxDecoderHeaderTableSize, 1, conf.MaxDecoderHeaderTableSize, chromiumHeaderTableSize)
