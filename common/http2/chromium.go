@@ -21,6 +21,13 @@ func chromiumPriority(header string) PriorityParam {
 	return PriorityParam{Exclusive: true, Weight: uint8(255.9 / 7 * float64(7-u))} // Spdy3PriorityToHttp2Weight, minus one on the wire
 }
 
+// chromiumHold is how much of a window is kept before it is given back. Chromium keeps half and gives back what is over it,
+// so the rest on the way is never enough for a second update and only half of the window is used per round trip.
+// A bit less than half gives two updates per round trip, as many per byte as in Chromium.
+func chromiumHold(window int32) int32 {
+	return window/2 - window/64
+}
+
 func (conf *http2Config) setChromiumDefaults() {
 	setDefault(&conf.MaxDecoderHeaderTableSize, 1, conf.MaxDecoderHeaderTableSize, chromiumHeaderTableSize)
 	setDefault(&conf.MaxReadFrameSize, 1, conf.MaxReadFrameSize, minMaxFrameSize)

@@ -547,7 +547,7 @@ func (t *Transport) newClientConn(c net.Conn, singleUse bool, internalStateHook 
 	}
 	cc.inflow.init(conf.MaxUploadBufferPerConnection)
 	if t.Chromium {
-		cc.inflow.hold = conf.MaxUploadBufferPerConnection / 2
+		cc.inflow.hold = chromiumHold(conf.MaxUploadBufferPerConnection)
 	}
 	cc.bw.Flush()
 	if cc.werr != nil {
@@ -1749,7 +1749,7 @@ func (cc *ClientConn) addStreamLocked(cs *clientStream) {
 	cs.flow.conn = &cc.flow
 	cs.inflow.init(cc.initialStreamRecvWindowSize)
 	if cc.t.Chromium {
-		cs.inflow.hold = cc.initialStreamRecvWindowSize / 2
+		cs.inflow.hold = chromiumHold(cc.initialStreamRecvWindowSize)
 	}
 	cs.ID = cc.nextStreamID
 	cc.nextStreamID += 2

@@ -19,7 +19,7 @@ const maxFlowWindow = (1 << 31) - 1
 type inflow struct {
 	avail  int32
 	unsent int32
-	hold   int32 // if set, unsent is sent only once it is more than this, as Chromium does with half of the window
+	hold   int32 // if set, unsent is sent only once it is more than this, see chromiumHold
 }
 
 // init sets the initial window.

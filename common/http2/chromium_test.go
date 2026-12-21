@@ -218,3 +218,21 @@ func TestChromiumSiblings(t *testing.T) {
 		go get()
 	}
 }
+
+// Data that is already on its way has to be enough for a second update, or only half of the window is used per round trip.
+func TestChromiumUpdatesPerWindow(t *testing.T) {
+	for _, window := range []int32{chromiumStreamWindow, chromiumConnWindow} {
+		f := inflow{hold: chromiumHold(window)}
+		f.init(window)
+		updates := 0
+		for got := int32(0); got+minMaxFrameSize <= window; got += minMaxFrameSize {
+			f.take(minMaxFrameSize)
+			if f.add(minMaxFrameSize) > 0 {
+				updates++
+			}
+		}
+		if updates != 2 {
+			t.Errorf("window %d: %d updates, want 2", window, updates)
+		}
+	}
+}
