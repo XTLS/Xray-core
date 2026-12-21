@@ -38,6 +38,7 @@ type Config struct {
 	Template          string                 `protobuf:"bytes,12,opt,name=template,proto3" json:"template,omitempty"`
 	Xmux              *splithttp.XmuxConfig  `protobuf:"bytes,13,opt,name=xmux,proto3" json:"xmux,omitempty"`
 	S3                *S3Config              `protobuf:"bytes,14,opt,name=s3,proto3" json:"s3,omitempty"`
+	Sql               *SQLConfig             `protobuf:"bytes,15,opt,name=sql,proto3" json:"sql,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -170,6 +171,137 @@ func (x *Config) GetS3() *S3Config {
 	return nil
 }
 
+func (x *Config) GetSql() *SQLConfig {
+	if x != nil {
+		return x.Sql
+	}
+	return nil
+}
+
+type SQLConfig struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Driver          string                 `protobuf:"bytes,1,opt,name=driver,proto3" json:"driver,omitempty"`
+	Endpoint        string                 `protobuf:"bytes,2,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
+	Name            string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	Tls             *bool                  `protobuf:"varint,4,opt,name=tls,proto3,oneof" json:"tls,omitempty"`
+	MaxOpenConns    uint32                 `protobuf:"varint,5,opt,name=max_open_conns,json=maxOpenConns,proto3" json:"max_open_conns,omitempty"`
+	MaxIdleConns    uint32                 `protobuf:"varint,6,opt,name=max_idle_conns,json=maxIdleConns,proto3" json:"max_idle_conns,omitempty"`
+	PrefetchCount   uint32                 `protobuf:"varint,7,opt,name=prefetch_count,json=prefetchCount,proto3" json:"prefetch_count,omitempty"`
+	PrefetchBytes   uint32                 `protobuf:"varint,8,opt,name=prefetch_bytes,json=prefetchBytes,proto3" json:"prefetch_bytes,omitempty"`
+	DisablePrefetch bool                   `protobuf:"varint,9,opt,name=disable_prefetch,json=disablePrefetch,proto3" json:"disable_prefetch,omitempty"`
+	DeleteBatchSize uint32                 `protobuf:"varint,10,opt,name=delete_batch_size,json=deleteBatchSize,proto3" json:"delete_batch_size,omitempty"`
+	AutoCreateTable *bool                  `protobuf:"varint,11,opt,name=auto_create_table,json=autoCreateTable,proto3,oneof" json:"auto_create_table,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *SQLConfig) Reset() {
+	*x = SQLConfig{}
+	mi := &file_transport_internet_xdrive_config_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SQLConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SQLConfig) ProtoMessage() {}
+
+func (x *SQLConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_transport_internet_xdrive_config_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SQLConfig.ProtoReflect.Descriptor instead.
+func (*SQLConfig) Descriptor() ([]byte, []int) {
+	return file_transport_internet_xdrive_config_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *SQLConfig) GetDriver() string {
+	if x != nil {
+		return x.Driver
+	}
+	return ""
+}
+
+func (x *SQLConfig) GetEndpoint() string {
+	if x != nil {
+		return x.Endpoint
+	}
+	return ""
+}
+
+func (x *SQLConfig) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *SQLConfig) GetTls() bool {
+	if x != nil && x.Tls != nil {
+		return *x.Tls
+	}
+	return false
+}
+
+func (x *SQLConfig) GetMaxOpenConns() uint32 {
+	if x != nil {
+		return x.MaxOpenConns
+	}
+	return 0
+}
+
+func (x *SQLConfig) GetMaxIdleConns() uint32 {
+	if x != nil {
+		return x.MaxIdleConns
+	}
+	return 0
+}
+
+func (x *SQLConfig) GetPrefetchCount() uint32 {
+	if x != nil {
+		return x.PrefetchCount
+	}
+	return 0
+}
+
+func (x *SQLConfig) GetPrefetchBytes() uint32 {
+	if x != nil {
+		return x.PrefetchBytes
+	}
+	return 0
+}
+
+func (x *SQLConfig) GetDisablePrefetch() bool {
+	if x != nil {
+		return x.DisablePrefetch
+	}
+	return false
+}
+
+func (x *SQLConfig) GetDeleteBatchSize() uint32 {
+	if x != nil {
+		return x.DeleteBatchSize
+	}
+	return 0
+}
+
+func (x *SQLConfig) GetAutoCreateTable() bool {
+	if x != nil && x.AutoCreateTable != nil {
+		return *x.AutoCreateTable
+	}
+	return false
+}
+
 type S3Config struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Endpoint      string                 `protobuf:"bytes,1,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
@@ -182,7 +314,7 @@ type S3Config struct {
 
 func (x *S3Config) Reset() {
 	*x = S3Config{}
-	mi := &file_transport_internet_xdrive_config_proto_msgTypes[1]
+	mi := &file_transport_internet_xdrive_config_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -194,7 +326,7 @@ func (x *S3Config) String() string {
 func (*S3Config) ProtoMessage() {}
 
 func (x *S3Config) ProtoReflect() protoreflect.Message {
-	mi := &file_transport_internet_xdrive_config_proto_msgTypes[1]
+	mi := &file_transport_internet_xdrive_config_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -207,7 +339,7 @@ func (x *S3Config) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use S3Config.ProtoReflect.Descriptor instead.
 func (*S3Config) Descriptor() ([]byte, []int) {
-	return file_transport_internet_xdrive_config_proto_rawDescGZIP(), []int{1}
+	return file_transport_internet_xdrive_config_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *S3Config) GetEndpoint() string {
@@ -242,7 +374,7 @@ var File_transport_internet_xdrive_config_proto protoreflect.FileDescriptor
 
 const file_transport_internet_xdrive_config_proto_rawDesc = "" +
 	"\n" +
-	"&transport/internet/xdrive/config.proto\x12\x1exray.transport.internet.xdrive\x1a)transport/internet/splithttp/config.proto\"\xc8\x04\n" +
+	"&transport/internet/xdrive/config.proto\x12\x1exray.transport.internet.xdrive\x1a)transport/internet/splithttp/config.proto\"\x85\x05\n" +
 	"\x06Config\x12#\n" +
 	"\rremote_folder\x18\x01 \x01(\tR\fremoteFolder\x12\x18\n" +
 	"\aservice\x18\x02 \x01(\tR\aservice\x12\x18\n" +
@@ -258,7 +390,23 @@ const file_transport_internet_xdrive_config_proto_rawDesc = "" +
 	"\x0fhole_timeout_ms\x18\v \x01(\rR\rholeTimeoutMs\x12\x1a\n" +
 	"\btemplate\x18\f \x01(\tR\btemplate\x12A\n" +
 	"\x04xmux\x18\r \x01(\v2-.xray.transport.internet.splithttp.XmuxConfigR\x04xmux\x128\n" +
-	"\x02s3\x18\x0e \x01(\v2(.xray.transport.internet.xdrive.S3ConfigR\x02s3\"u\n" +
+	"\x02s3\x18\x0e \x01(\v2(.xray.transport.internet.xdrive.S3ConfigR\x02s3\x12;\n" +
+	"\x03sql\x18\x0f \x01(\v2).xray.transport.internet.xdrive.SQLConfigR\x03sql\"\xaa\x03\n" +
+	"\tSQLConfig\x12\x16\n" +
+	"\x06driver\x18\x01 \x01(\tR\x06driver\x12\x1a\n" +
+	"\bendpoint\x18\x02 \x01(\tR\bendpoint\x12\x12\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12\x15\n" +
+	"\x03tls\x18\x04 \x01(\bH\x00R\x03tls\x88\x01\x01\x12$\n" +
+	"\x0emax_open_conns\x18\x05 \x01(\rR\fmaxOpenConns\x12$\n" +
+	"\x0emax_idle_conns\x18\x06 \x01(\rR\fmaxIdleConns\x12%\n" +
+	"\x0eprefetch_count\x18\a \x01(\rR\rprefetchCount\x12%\n" +
+	"\x0eprefetch_bytes\x18\b \x01(\rR\rprefetchBytes\x12)\n" +
+	"\x10disable_prefetch\x18\t \x01(\bR\x0fdisablePrefetch\x12*\n" +
+	"\x11delete_batch_size\x18\n" +
+	" \x01(\rR\x0fdeleteBatchSize\x12/\n" +
+	"\x11auto_create_table\x18\v \x01(\bH\x01R\x0fautoCreateTable\x88\x01\x01B\x06\n" +
+	"\x04_tlsB\x14\n" +
+	"\x12_auto_create_table\"u\n" +
 	"\bS3Config\x12\x1a\n" +
 	"\bendpoint\x18\x01 \x01(\tR\bendpoint\x12\x16\n" +
 	"\x06region\x18\x02 \x01(\tR\x06region\x12\x16\n" +
@@ -278,20 +426,22 @@ func file_transport_internet_xdrive_config_proto_rawDescGZIP() []byte {
 	return file_transport_internet_xdrive_config_proto_rawDescData
 }
 
-var file_transport_internet_xdrive_config_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_transport_internet_xdrive_config_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_transport_internet_xdrive_config_proto_goTypes = []any{
 	(*Config)(nil),               // 0: xray.transport.internet.xdrive.Config
-	(*S3Config)(nil),             // 1: xray.transport.internet.xdrive.S3Config
-	(*splithttp.XmuxConfig)(nil), // 2: xray.transport.internet.splithttp.XmuxConfig
+	(*SQLConfig)(nil),            // 1: xray.transport.internet.xdrive.SQLConfig
+	(*S3Config)(nil),             // 2: xray.transport.internet.xdrive.S3Config
+	(*splithttp.XmuxConfig)(nil), // 3: xray.transport.internet.splithttp.XmuxConfig
 }
 var file_transport_internet_xdrive_config_proto_depIdxs = []int32{
-	2, // 0: xray.transport.internet.xdrive.Config.xmux:type_name -> xray.transport.internet.splithttp.XmuxConfig
-	1, // 1: xray.transport.internet.xdrive.Config.s3:type_name -> xray.transport.internet.xdrive.S3Config
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	3, // 0: xray.transport.internet.xdrive.Config.xmux:type_name -> xray.transport.internet.splithttp.XmuxConfig
+	2, // 1: xray.transport.internet.xdrive.Config.s3:type_name -> xray.transport.internet.xdrive.S3Config
+	1, // 2: xray.transport.internet.xdrive.Config.sql:type_name -> xray.transport.internet.xdrive.SQLConfig
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_transport_internet_xdrive_config_proto_init() }
@@ -299,13 +449,14 @@ func file_transport_internet_xdrive_config_proto_init() {
 	if File_transport_internet_xdrive_config_proto != nil {
 		return
 	}
+	file_transport_internet_xdrive_config_proto_msgTypes[1].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_transport_internet_xdrive_config_proto_rawDesc), len(file_transport_internet_xdrive_config_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

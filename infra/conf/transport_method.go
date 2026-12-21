@@ -990,23 +990,38 @@ func readFileOrString(f string, s []string) ([]byte, error) {
 }
 
 type XDriveConfig struct {
-	RemoteFolder      string          `json:"remoteFolder"`
-	Service           string          `json:"service"`
-	Secrets           []string        `json:"secrets"`
-	SegmentBytes      uint32          `json:"segmentBytes"`
-	FlushIntervalMs   uint32          `json:"flushIntervalMs"`
-	PollIntervalMs    uint32          `json:"pollIntervalMs"`
-	MaxPollIntervalMs uint32          `json:"maxPollIntervalMs"`
-	SessionTTLSeconds uint32          `json:"sessionTtlSeconds"`
-	Concurrency       uint32          `json:"concurrency"`
-	EagerWindowMs     uint32          `json:"eagerWindowMs"`
-	HoleTimeoutMs     uint32          `json:"holeTimeoutMs"`
-	Template          json.RawMessage `json:"template"`
-	S3                *XDriveS3Config `json:"s3"`
-	Xmux              XmuxConfig      `json:"xmux"`
+	RemoteFolder      string           `json:"remoteFolder"`
+	Service           string           `json:"service"`
+	Secrets           []string         `json:"secrets"`
+	SegmentBytes      uint32           `json:"segmentBytes"`
+	FlushIntervalMs   uint32           `json:"flushIntervalMs"`
+	PollIntervalMs    uint32           `json:"pollIntervalMs"`
+	MaxPollIntervalMs uint32           `json:"maxPollIntervalMs"`
+	SessionTTLSeconds uint32           `json:"sessionTtlSeconds"`
+	Concurrency       uint32           `json:"concurrency"`
+	EagerWindowMs     uint32           `json:"eagerWindowMs"`
+	HoleTimeoutMs     uint32           `json:"holeTimeoutMs"`
+	Template          json.RawMessage  `json:"template"`
+	S3                *XDriveS3Config  `json:"s3"`
+	SQL               *XDriveSQLConfig `json:"sql"`
+	Xmux              XmuxConfig       `json:"xmux"`
 
 	// set by StreamConfig when "alpn" is ["h3"]
 	h3 bool
+}
+
+type XDriveSQLConfig struct {
+	Driver          string `json:"driver"`
+	Endpoint        string `json:"endpoint"`
+	Name            string `json:"name"`
+	TLS             *bool  `json:"tls"`
+	AutoCreateTable *bool  `json:"autoCreateTable"`
+	DeleteBatchSize uint32 `json:"deleteBatchSize"`
+	PrefetchCount   uint32 `json:"prefetchCount"`
+	PrefetchBytes   uint32 `json:"prefetchBytes"`
+	DisablePrefetch bool   `json:"disablePrefetch"`
+	MaxOpenConns    uint32 `json:"maxOpenConns"`
+	MaxIdleConns    uint32 `json:"maxIdleConns"`
 }
 
 type XDriveS3Config struct {
@@ -1020,6 +1035,10 @@ type XDriveS3Config struct {
 func (c *XDriveConfig) Build() (proto.Message, error) {
 	switch c.Service {
 	case "local":
+	case "sql":
+		if c.SQL == nil {
+			return nil, errors.New(`service "sql" needs a "sql" object`)
+		}
 	case "Google Drive":
 		errors.PrintDeprecatedFeatureWarning(`"service": "Google Drive"`, `"service": "google-drive"`)
 		c.Service = "google-drive"
@@ -1037,7 +1056,7 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 			return nil, errors.New(`service "s3" needs an "s3" object`)
 		}
 	default:
-		return nil, errors.New(`unknown "service": "`, c.Service, `", use "google-drive", "template", "s3" or "local"`)
+		return nil, errors.New(`unknown "service": "`, c.Service, `", use "google-drive", "template", "s3", "sql" or "local"`)
 	}
 	if c.Xmux.MaxConnections.To > 0 && c.Xmux.MaxConcurrency.To > 0 {
 		return nil, errors.New("maxConnections cannot be specified together with maxConcurrency")
@@ -1075,6 +1094,25 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 			HMaxReusableSecs: newRangeConfig(c.Xmux.HMaxReusableSecs),
 			HKeepAlivePeriod: c.Xmux.HKeepAlivePeriod,
 		},
+	}
+	if c.Service == "sql" {
+		d := c.SQL
+		config.Sql = &xdrive.SQLConfig{
+			Driver:          d.Driver,
+			Endpoint:        d.Endpoint,
+			Name:            d.Name,
+			Tls:             d.TLS,
+			AutoCreateTable: d.AutoCreateTable,
+			DeleteBatchSize: d.DeleteBatchSize,
+			PrefetchCount:   d.PrefetchCount,
+			PrefetchBytes:   d.PrefetchBytes,
+			DisablePrefetch: d.DisablePrefetch,
+			MaxOpenConns:    d.MaxOpenConns,
+			MaxIdleConns:    d.MaxIdleConns,
+		}
+		if err := xdrive.ValidateSQLConfig(config); err != nil {
+			return nil, err
+		}
 	}
 	if c.Service == "s3" {
 		config.S3 = &xdrive.S3Config{

@@ -20,6 +20,21 @@ message Config {
   string template = 12;
   xray.transport.internet.splithttp.XmuxConfig xmux = 13;
   S3Config s3 = 14;
+  SQLConfig sql = 15;
+}
+
+message SQLConfig {
+  string driver = 1;
+  string endpoint = 2;
+  string name = 3;
+  optional bool tls = 4;
+  uint32 max_open_conns = 5;
+  uint32 max_idle_conns = 6;
+  uint32 prefetch_count = 7;
+  uint32 prefetch_bytes = 8;
+  bool disable_prefetch = 9;
+  uint32 delete_batch_size = 10;
+  optional bool auto_create_table = 11;
 }
 
 message S3Config {
