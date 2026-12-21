@@ -1496,7 +1496,7 @@ var (
 )
 
 const (
-	// Chromium sends no DATA over this, so each one fills a TLS record
+	// Chromium sends no DATA over this, with the frame header it is one full TLS record
 	maxStreamBuffer      = minMaxFrameSize - frameHeaderLen
 	maxKnownLengthBuffer = 128 << 10
 )

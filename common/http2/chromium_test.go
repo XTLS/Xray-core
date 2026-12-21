@@ -236,3 +236,33 @@ func TestChromiumUpdatesPerWindow(t *testing.T) {
 		}
 	}
 }
+
+// A request waits for the dial of another one, but not longer than its own context.
+func TestDialWaitHonorsContext(t *testing.T) {
+	dialing, stop := make(chan struct{}), make(chan struct{})
+	defer close(stop)
+	tr := &Transport{DialTLSContext: func(context.Context, string, string, *tls.Config) (net.Conn, error) {
+		close(dialing)
+		<-stop
+		return nil, io.ErrClosedPipe
+	}}
+	first, _ := http.NewRequest("GET", "https://example.com/", nil)
+	go tr.RoundTrip(first)
+	<-dialing
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	second, _ := http.NewRequestWithContext(ctx, "GET", "https://example.com/", nil)
+	done := make(chan error, 1)
+	go func() {
+		_, err := tr.RoundTrip(second)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != context.DeadlineExceeded {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waits for the dial of the other request")
+	}
+}

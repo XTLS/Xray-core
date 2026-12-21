@@ -82,7 +82,11 @@ func (p *clientConnPool) getClientConn(req *http.Request, addr string, dialOnMis
 		traceGetConn(req, addr)
 		call := p.getStartDialLocked(req.Context(), addr)
 		p.mu.Unlock()
-		<-call.done
+		select {
+		case <-call.done:
+		case <-req.Context().Done(): // The dial may be of another request, which has its own context
+			return nil, req.Context().Err()
+		}
 		if shouldRetryDial(call, req) {
 			continue
 		}
