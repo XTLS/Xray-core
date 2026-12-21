@@ -21,14 +21,15 @@ func GetRandomizer() *rand.Rand {
 
 var globalRng *rand.Rand = GetRandomizer()
 
-// The Chrome version generator will suffer from deviation of a normal distribution.
+// Chrome and Firefox release every two weeks since September 2026, with a longer pause at the end of the year.
+// 16 days for a version and a week for the rollout never name one that is not out yet, up to 6 weeks more are for users that update late.
+func twoWeekVersion(version int, released, now time.Time, late float64) int {
+	days := int(now.Sub(released).Hours()/24) - 7 - int(math.Pow(late, 2)*42)
+	return version + max(days, 0)/16 // A device without a clock starts in the past
+}
+
 func ChromeVersion() int {
-	// Start from Chrome 144, released on 2026.1.13.
-	var startVersion int = 144
-	var timeStart int64 = time.Date(2026, 1, 13, 0, 0, 0, 0, time.UTC).Unix() / 86400
-	var timeCurrent int64 = time.Now().Unix() / 86400
-	var timeDiff int = int((timeCurrent - timeStart - 35)) - int(math.Floor(math.Pow(globalRng.Float64(), 2)*105))
-	return startVersion + (timeDiff / 35) // It's 31.15 currently.
+	return twoWeekVersion(153, time.Date(2026, 9, 8, 0, 0, 0, 0, time.UTC), time.Now(), globalRng.Float64())
 }
 
 var safariMinorMap [25]int = [25]int{
@@ -48,11 +49,7 @@ func CurlVersion() string {
 }
 
 func FirefoxVersion() int {
-	// Firefox 128 ESR was released on 09/07/2023.
-	var timeCurrent int64 = time.Now().Unix() / 86400
-	var timeStart int64 = time.Date(2024, 7, 29, 0, 0, 0, 0, time.UTC).Unix() / 86400
-	timeDiff := timeCurrent - timeStart - 25 - int64(math.Floor(math.Pow(globalRng.Float64(), 2)*50))
-	return int(timeDiff/30) + 128
+	return twoWeekVersion(155, time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC), time.Now(), globalRng.Float64())
 }
 
 func SafariVersion() string {
@@ -155,7 +152,7 @@ var (
 	AnchoredChromeVersion = ChromeVersion()
 	ChromeUA              = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + strconv.Itoa(AnchoredChromeVersion) + ".0.0.0 Safari/537.36"
 	ChromeUACH            = getGreasedChUa(AnchoredChromeVersion, "chrome")
-	MSEdgeUA              = ChromeUA + "Edg/" + strconv.Itoa(AnchoredChromeVersion) + ".0.0.0"
+	MSEdgeUA              = ChromeUA + " Edg/" + strconv.Itoa(AnchoredChromeVersion) + ".0.0.0"
 	MSEdgeUACH            = getGreasedChUa(AnchoredChromeVersion, "edge")
 )
 
