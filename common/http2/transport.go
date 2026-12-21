@@ -545,7 +545,7 @@ func (t *Transport) newClientConn(c net.Conn, singleUse bool, internalStateHook 
 		cc.fr.WriteWindowUpdate(0, uint32(diff))
 	}
 	cc.inflow.init(conf.MaxUploadBufferPerConnection)
-  if t.Chromium {
+	if t.Chromium {
 		cc.inflow.hold = (conf.MaxUploadBufferPerConnection + initialWindowSize) / 2
 	}
 	cc.bw.Flush()
