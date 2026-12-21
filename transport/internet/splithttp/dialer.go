@@ -200,7 +200,7 @@ func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSet
 		ReadIdleTimeout: max(keepAlivePeriod, 0),
 		// Keep-alives break chunked downloads with our custom dialer.
 		DisableHTTP1KeepAlives: true,
-		Chromium:               true, // Until there is a Firefox one, whatever the fingerprint of TLS
+		Browser:                http2.Chromium, // Until there is a Firefox one, whatever the fingerprint of TLS
 	}
 
 	if keepAlivePeriod == 0 {

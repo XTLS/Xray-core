@@ -281,7 +281,7 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 		t.parallel.DialTLSContext, t.parallel.ForceAttemptHTTP2, t.parallel.HTTP2 = dialTCP(true), true, h2
 		dialTLS := dialTCP(true)
 		t.secure = &chromiumH2{h1: t.parallel, h1Hosts: h1Hosts, h2: &http2.Transport{
-			HTTP2: h2, Chromium: true, IdleConnTimeout: net.ConnIdleTimeout,
+			HTTP2: h2, Browser: http2.Chromium, IdleConnTimeout: net.ConnIdleTimeout,
 			StrictMaxConcurrentStreams: true, // One connection, like MaxConnsPerHost 1 in net/http.
 			DialTLSContext: func(ctx context.Context, network, addr string, _ *gotls.Config) (net.Conn, error) {
 				conn, err := dialTLS(ctx, network, addr)

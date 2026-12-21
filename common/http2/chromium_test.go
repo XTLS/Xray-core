@@ -19,7 +19,7 @@ import (
 func TestChromiumFirstFrames(t *testing.T) {
 	client, server := net.Pipe()
 	defer server.Close()
-	tr := &Transport{Chromium: true, DialTLSContext: func(context.Context, string, string, *tls.Config) (net.Conn, error) { return client, nil }}
+	tr := &Transport{Browser: Chromium, DialTLSContext: func(context.Context, string, string, *tls.Config) (net.Conn, error) { return client, nil }}
 	go func() {
 		req, _ := http.NewRequest("POST", "https://example.com/x?y", bytes.NewReader(make([]byte, 10)))
 		for _, k := range []string{"Priority", "Referer", "Sec-CH-UA", "Accept", "User-Agent", "Pragma", "X-Own", "Sec-CH-UA-Platform"} {
@@ -80,7 +80,7 @@ func TestChromiumStalledStreams(t *testing.T) {
 	s.EnableHTTP2 = true
 	s.StartTLS()
 	defer s.Close()
-	tr := &Transport{Chromium: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	tr := &Transport{Browser: Chromium, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	defer tr.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -107,7 +107,7 @@ func TestChromiumStalledStreams(t *testing.T) {
 func TestChromiumBigHeaders(t *testing.T) {
 	client, server := net.Pipe()
 	defer server.Close()
-	tr := &Transport{Chromium: true, DialTLSContext: func(context.Context, string, string, *tls.Config) (net.Conn, error) { return client, nil }}
+	tr := &Transport{Browser: Chromium, DialTLSContext: func(context.Context, string, string, *tls.Config) (net.Conn, error) { return client, nil }}
 	pad := strings.Repeat("X", 40000)
 	go func() {
 		req, _ := http.NewRequest("GET", "https://example.com/", nil)
@@ -147,7 +147,7 @@ func TestChromiumAcceptEncoding(t *testing.T) {
 			req.Header["Accept-Encoding"] = vv
 		}
 		var got []string
-		encodeRequestHeaders(req, true, true, 1<<20, func(name, value string) {
+		encodeRequestHeaders(req, true, Chromium, 1<<20, func(name, value string) {
 			if name == "accept-encoding" {
 				got = append(got, value)
 			}
@@ -186,7 +186,7 @@ func TestChromiumPriority(t *testing.T) {
 func TestChromiumSiblings(t *testing.T) {
 	client, server := net.Pipe()
 	defer server.Close()
-	tr := &Transport{Chromium: true, DialTLSContext: func(context.Context, string, string, *tls.Config) (net.Conn, error) { return client, nil }}
+	tr := &Transport{Browser: Chromium, DialTLSContext: func(context.Context, string, string, *tls.Config) (net.Conn, error) { return client, nil }}
 	get := func() {
 		req, _ := http.NewRequest("GET", "https://example.com/", nil)
 		tr.RoundTrip(req)

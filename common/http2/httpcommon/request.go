@@ -51,9 +51,17 @@ type EncodeHeadersParam struct {
 	// neither contains a User-Agent nor disables it.
 	DefaultUserAgent string
 
-	// Chromium puts the pseudo-headers and headers in the order of Chromium.
-	Chromium bool
+	// Browser is whose order the pseudo-headers and headers are in.
+	Browser Browser
 }
+
+// Browser is whose HTTP/2 a client looks like.
+type Browser uint8
+
+const (
+	Golang Browser = iota
+	Chromium
+)
 
 // chromiumOrder is the order in which Chromium sends the headers of a fetch(). Others go after cache-control.
 var chromiumOrder = []string{
@@ -64,7 +72,7 @@ var chromiumOrder = []string{
 
 func headerKeys(param *EncodeHeadersParam) []string {
 	keys := slices.Collect(maps.Keys(param.Request.Header))
-	if param.Chromium {
+	if param.Browser == Chromium {
 		if _, ok := param.Request.Header["Accept-Encoding"]; param.AddGzipHeader && !ok {
 			keys = append(keys, "Accept-Encoding")
 		}
@@ -174,7 +182,7 @@ func EncodeHeaders(ctx context.Context, param EncodeHeadersParam, headerf func(n
 		if m == "" {
 			m = "GET"
 		}
-		if param.Chromium {
+		if param.Browser == Chromium {
 			f(":method", m)
 			f(":authority", host)
 			if !isNormalConnect {
@@ -197,14 +205,14 @@ func EncodeHeaders(ctx context.Context, param EncodeHeadersParam, headerf func(n
 		}
 
 		sendContentLength := shouldSendReqContentLength(req.Method, req.ActualContentLength)
-		if sendContentLength && param.Chromium {
+		if sendContentLength && param.Browser == Chromium {
 			f("content-length", strconv.FormatInt(req.ActualContentLength, 10))
 		}
 
 		var didUA bool
 		for _, k := range keys {
 			vv := req.Header[k]
-			if param.Chromium && param.AddGzipHeader && k == "Accept-Encoding" {
+			if param.Browser == Chromium && param.AddGzipHeader && k == "Accept-Encoding" {
 				vv = append(slices.Clip(vv), "gzip")
 			}
 			if asciiEqualFold(k, "host") || asciiEqualFold(k, "content-length") {
@@ -266,10 +274,10 @@ func EncodeHeaders(ctx context.Context, param EncodeHeadersParam, headerf func(n
 				f(k, v)
 			}
 		}
-		if sendContentLength && !param.Chromium {
+		if sendContentLength && param.Browser != Chromium {
 			f("content-length", strconv.FormatInt(req.ActualContentLength, 10))
 		}
-		if param.AddGzipHeader && !param.Chromium {
+		if param.AddGzipHeader && param.Browser != Chromium {
 			f("accept-encoding", "gzip")
 		}
 		if !didUA {

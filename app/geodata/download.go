@@ -87,7 +87,7 @@ func newClient(dispatcher routing.Dispatcher, outbound string) *http.Client {
 	}
 	return &http.Client{
 		Transport: &http2.Transport{
-			Chromium: true,
+			Browser: http2.Chromium,
 			DialTLSContext: func(ctx context.Context, network string, address string, cfg *gotls.Config) (net.Conn, error) {
 				conn, err := dial(ctx, network, address)
 				if err != nil {

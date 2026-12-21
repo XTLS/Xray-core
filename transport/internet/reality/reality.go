@@ -203,7 +203,7 @@ func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destinati
 		go func() {
 			client := &http.Client{
 				Transport: &http2.Transport{
-					Chromium: true,
+					Browser: http2.Chromium,
 					DialTLSContext: func(ctx context.Context, network, addr string, cfg *gotls.Config) (net.Conn, error) {
 						if config.Show {
 							fmt.Printf("REALITY localAddr: %v\tDialTLSContext\n", localAddr)

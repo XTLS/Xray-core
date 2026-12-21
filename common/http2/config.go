@@ -67,7 +67,7 @@ func configFromTransport(h2 *Transport) http2Config {
 		fillNetHTTPConfig(&conf, h2.HTTP2)
 	}
 
-	if h2.Chromium {
+	if h2.Browser == Chromium {
 		conf.setChromiumDefaults()
 	}
 	setConfigDefaults(&conf, false)

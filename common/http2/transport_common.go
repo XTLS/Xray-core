@@ -100,9 +100,9 @@ type Transport struct {
 	// Deprecated: Use [http.Transport.Protocols] instead.
 	AllowHTTP bool
 
-	// Chromium makes the client look like Chromium: its settings and windows, when it gives the windows back,
+	// Browser is whose HTTP/2 this one looks like: the settings and windows, when the windows are given back,
 	// the priority of requests and the order of headers. What is set in HTTP2 still applies.
-	Chromium bool
+	Browser Browser
 
 	// MaxHeaderListSize is the http2 SETTINGS_MAX_HEADER_LIST_SIZE to
 	// send in the initial settings frame. It is how many bytes

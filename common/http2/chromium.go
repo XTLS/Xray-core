@@ -1,6 +1,14 @@
 package http2
 
-import "github.com/xtls/xray-core/common/http2/httpsfv"
+import (
+	"github.com/xtls/xray-core/common/http2/httpcommon"
+	"github.com/xtls/xray-core/common/http2/httpsfv"
+)
+
+// Browser is whose HTTP/2 a client looks like, that of Go by default.
+type Browser = httpcommon.Browser
+
+const Chromium = httpcommon.Chromium
 
 // What Chromium 159 sends on a new connection, see net/http/http_network_session.cc and net/spdy/spdy_session.cc.
 const (

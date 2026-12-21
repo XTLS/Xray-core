@@ -136,7 +136,7 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *internet
 		}
 		tr = &dohTransport{
 			h2: &http2.Transport{
-				Chromium:        true,
+				Browser:         http2.Chromium,
 				IdleConnTimeout: net.ConnIdleTimeout,
 				ReadIdleTimeout: net.ChromeH2KeepAlivePeriod,
 				DialTLSContext: func(ctx context.Context, _, addr string, _ *gotls.Config) (net.Conn, error) {

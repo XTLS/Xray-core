@@ -86,7 +86,7 @@ func (t *Transport) maxHeaderListSize() uint32 {
 		}
 	}
 	if n <= 0 {
-		if t.Chromium {
+		if t.Browser == Chromium {
 			return chromiumMaxHeaderListSize
 		}
 		return 10 << 20
@@ -536,7 +536,7 @@ func (t *Transport) newClientConn(c net.Conn, singleUse bool, internalStateHook 
 	if maxHeaderTableSize != initialHeaderTableSize {
 		initialSettings = append(initialSettings, Setting{ID: SettingHeaderTableSize, Val: maxHeaderTableSize})
 	}
-	if t.Chromium {
+	if t.Browser == Chromium {
 		initialSettings = chromiumSettings(&conf, t.maxHeaderListSize())
 	}
 
@@ -546,7 +546,7 @@ func (t *Transport) newClientConn(c net.Conn, singleUse bool, internalStateHook 
 		cc.fr.WriteWindowUpdate(0, uint32(diff))
 	}
 	cc.inflow.init(conf.MaxUploadBufferPerConnection)
-	if t.Chromium {
+	if t.Browser == Chromium {
 		cc.inflow.hold = chromiumHold(conf.MaxUploadBufferPerConnection)
 	}
 	cc.bw.Flush()
@@ -1275,7 +1275,7 @@ func (cs *clientStream) encodeAndWriteHeaders(req *http.Request) error {
 	// sent by writeRequestBody below, along with any Trailers,
 	// again in form HEADERS{1}, CONTINUATION{0,})
 	cc.hbuf.Reset()
-	res, err := encodeRequestHeaders(req, cs.requestedGzip, cc.t.Chromium, cc.peerMaxHeaderListSize, func(name, value string) {
+	res, err := encodeRequestHeaders(req, cs.requestedGzip, cc.t.Browser, cc.peerMaxHeaderListSize, func(name, value string) {
 		cc.writeHeader(name, value)
 	})
 	if err != nil {
@@ -1287,7 +1287,7 @@ func (cs *clientStream) encodeAndWriteHeaders(req *http.Request) error {
 	endStream := !res.HasBody && !res.HasTrailers
 	cs.sentHeaders = true
 	var priority PriorityParam
-	if cc.t.Chromium {
+	if cc.t.Browser == Chromium {
 		priority = chromiumPriority(req.Header.Get("Priority"))
 		// Next to open streams it is an equal sibling, so it does not take over the older ones
 		priority.Exclusive = cs.alone
@@ -1297,7 +1297,7 @@ func (cs *clientStream) encodeAndWriteHeaders(req *http.Request) error {
 	return err
 }
 
-func encodeRequestHeaders(req *http.Request, addGzipHeader, chromium bool, peerMaxHeaderListSize uint64, headerf func(name, value string)) (httpcommon.EncodeHeadersResult, error) {
+func encodeRequestHeaders(req *http.Request, addGzipHeader bool, browser Browser, peerMaxHeaderListSize uint64, headerf func(name, value string)) (httpcommon.EncodeHeadersResult, error) {
 	return httpcommon.EncodeHeaders(req.Context(), httpcommon.EncodeHeadersParam{
 		Request: httpcommon.Request{
 			Header:              req.Header,
@@ -1310,7 +1310,7 @@ func encodeRequestHeaders(req *http.Request, addGzipHeader, chromium bool, peerM
 		AddGzipHeader:         addGzipHeader,
 		PeerMaxHeaderListSize: peerMaxHeaderListSize,
 		DefaultUserAgent:      defaultUserAgent,
-		Chromium:              chromium,
+		Browser:               browser,
 	}, headerf)
 }
 
@@ -1748,7 +1748,7 @@ type resAndError struct {
 func (cc *ClientConn) addStreamLocked(cs *clientStream) {
 	cs.flow.conn = &cc.flow
 	cs.inflow.init(cc.initialStreamRecvWindowSize)
-	if cc.t.Chromium {
+	if cc.t.Browser == Chromium {
 		cs.inflow.hold = chromiumHold(cc.initialStreamRecvWindowSize)
 	}
 	cs.ID = cc.nextStreamID
@@ -2267,7 +2267,7 @@ func (b transportResponseBody) Read(p []byte) (n int, err error) {
 
 	cc.mu.Lock()
 	var connAdd, streamAdd int32
-	if !cc.t.Chromium {
+	if cc.t.Browser != Chromium {
 		connAdd = cc.inflow.add(n)
 	}
 	if err == nil { // No need to refresh if the stream is over or failed.
@@ -2299,7 +2299,7 @@ func (b transportResponseBody) Close() error {
 	cs.abortStream(errClosedResponseBody)
 
 	unread := cs.bufPipe.Len()
-	if unread > 0 && !cc.t.Chromium {
+	if unread > 0 && cc.t.Browser != Chromium {
 		cc.mu.Lock()
 		// Return connection-level flow control.
 		connAdd := cc.inflow.add(unread)
@@ -2415,7 +2415,7 @@ func (rl *clientConnReadLoop) processData(f *DataFrame) error {
 		}
 
 		connRefund := refund
-		if cc.t.Chromium {
+		if cc.t.Browser == Chromium {
 			// Chromium gives the window of the connection back when the data is read. A proxy has streams that nobody
 			// reads for a while, and with 15 MiB a few of them would stop the rest, so it goes back on arrival here.
 			// What the streams hold is limited by their own windows.

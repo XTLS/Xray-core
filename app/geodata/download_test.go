@@ -122,7 +122,7 @@ func TestProtobufConfigValidation(t *testing.T) {
 }
 
 func TestNewClientChromium(t *testing.T) {
-	if tr, ok := newClient(nil, "").Transport.(*http2.Transport); !ok || !tr.Chromium {
+	if tr, ok := newClient(nil, "").Transport.(*http2.Transport); !ok || tr.Browser != http2.Chromium {
 		t.Fatalf("geodata downloads with %T, want the h2 of Chromium", newClient(nil, "").Transport)
 	}
 }
