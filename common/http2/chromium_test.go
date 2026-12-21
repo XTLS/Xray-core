@@ -175,7 +175,7 @@ func TestFrameScratchBufferLen(t *testing.T) {
 }
 
 func TestChromiumPriority(t *testing.T) {
-	for header, weight := range map[string]uint8{"": 219, "v": 219, "u=1, i": 219, "u=0, i": 255, "u=4": 109, "u=7": 0, "u=9": 219} {
+	for header, weight := range map[string]uint8{"": 219, "v": 219, "u=1, i": 219, "u=0, i": 255, "u=4": 109, "u=5": 73, "u=7": 73, "u=9": 219} {
 		if p := chromiumPriority(header); p != (PriorityParam{Exclusive: true, Weight: weight}) {
 			t.Errorf("%q: got %+v, want weight %d", header, p, weight)
 		}

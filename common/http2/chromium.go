@@ -15,7 +15,7 @@ func chromiumPriority(header string) PriorityParam {
 	u := int64(1)
 	httpsfv.ParseDictionary(header, func(key, val, _ string) {
 		if v, ok := httpsfv.ParseInteger(val); key == "u" && ok && v >= 0 && v <= 7 {
-			u = v
+			u = min(v, 5) // Chromium has nothing below the u=5 of THROTTLED, so the weight is never 0 and HEADERS always has the priority
 		}
 	})
 	return PriorityParam{Exclusive: true, Weight: uint8(255.9 / 7 * float64(7-u))} // Spdy3PriorityToHttp2Weight, minus one on the wire
