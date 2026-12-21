@@ -2,6 +2,8 @@ package internet
 
 import (
 	"context"
+	goerrors "errors"
+	"syscall"
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -107,4 +109,10 @@ func NewBindError(err error) *BindError {
 	return &BindError{
 		err: err,
 	}
+}
+
+// IsDatagramTooLarge reports whether a read failed because the datagram is larger than the buffer (WSAEMSGSIZE),
+// only Windows takes that for an error. The next read is fine.
+func IsDatagramTooLarge(err error) bool {
+	return goerrors.Is(err, syscall.Errno(10040))
 }
