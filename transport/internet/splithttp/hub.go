@@ -478,8 +478,11 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 		sessions:       sync.Map{},
 		socketSettings: streamSettings.SocketSettings,
 	}
-	tlsConfig := getTLSConfig(streamSettings)
-	l.isH3 = len(tlsConfig.NextProtos) == 1 && tlsConfig.NextProtos[0] == "h3"
+	var tlsConfig *gotls.Config
+	if config := tls.ConfigFromStreamSettings(streamSettings); config != nil {
+		tlsConfig = config.GetTLSConfig()
+	}
+	l.isH3 = tlsConfig != nil && len(tlsConfig.NextProtos) == 1 && tlsConfig.NextProtos[0] == "h3"
 
 	var err error
 	if l.isH3 {
@@ -553,10 +556,8 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 
 	// tcp/unix (h1/h2)
 	if l.listener != nil {
-		if config := tls.ConfigFromStreamSettings(streamSettings); config != nil {
-			if tlsConfig := config.GetTLSConfig(); tlsConfig != nil {
-				l.listener = gotls.NewListener(l.listener, tlsConfig)
-			}
+		if tlsConfig != nil {
+			l.listener = gotls.NewListener(l.listener, tlsConfig)
 		}
 		if config := reality.ConfigFromStreamSettings(streamSettings); config != nil {
 			l.listener = goreality.NewListener(l.listener, config.GetREALITYConfig())
@@ -621,14 +622,6 @@ func (ln *Listener) Close() error {
 	}
 	// Serve may not have registered the listener with the server yet.
 	return ln.listener.Close()
-}
-
-func getTLSConfig(streamSettings *internet.MemoryStreamConfig) *gotls.Config {
-	config := tls.ConfigFromStreamSettings(streamSettings)
-	if config == nil {
-		return &gotls.Config{}
-	}
-	return config.GetTLSConfig()
 }
 
 type QListener struct {

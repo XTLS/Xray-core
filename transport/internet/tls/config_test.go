@@ -84,16 +84,12 @@ func BenchmarkCertificateIssuing(b *testing.B) {
 		},
 	}
 
-	tlsConfig := c.GetTLSConfig()
-	lenCerts := len(tlsConfig.Certificates)
-
-	b.ResetTimer()
-
-	for i := 0; i < b.N; i++ {
-		_, _ = tlsConfig.GetCertificate(&gotls.ClientHelloInfo{
-			ServerName: "www.example.com",
-		})
-		delete(tlsConfig.NameToCertificate, "www.example.com")
-		tlsConfig.Certificates = tlsConfig.Certificates[:lenCerts]
+	for b.Loop() {
+		b.StopTimer()
+		tlsConfig := c.GetTLSConfig()
+		b.StartTimer()
+		if _, err := tlsConfig.GetCertificate(&gotls.ClientHelloInfo{ServerName: "www.example.com"}); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
