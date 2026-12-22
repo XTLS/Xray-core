@@ -17,10 +17,13 @@ import (
 )
 
 // StartInstance starts a new Xray instance with given serialized config.
-// Supported formats include protobuf, JSON, TOML, and YAML.
+// Supported formats include JSON, TOML, and YAML.
 //
 // xray:api:stable
 func StartInstance(configFormat string, configBytes []byte) (*Instance, error) {
+	if configFormat == "" {
+		configFormat = "json"
+	}
 	config, err := LoadConfig(configFormat, bytes.NewReader(configBytes))
 	if err != nil {
 		return nil, err

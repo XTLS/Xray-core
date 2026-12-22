@@ -7,7 +7,6 @@ import (
 	"github.com/robfig/cron/v3"
 	"github.com/xtls/xray-core/app/geodata"
 	"github.com/xtls/xray-core/common/errors"
-	"google.golang.org/protobuf/proto"
 )
 
 type GeodataAssetConfig struct {
@@ -51,7 +50,7 @@ type GeodataConfig struct {
 	Assets   []*GeodataAssetConfig `json:"assets"`
 }
 
-func (c *GeodataConfig) Build() (proto.Message, error) {
+func (c *GeodataConfig) Build() (interface{}, error) {
 	config := &geodata.Config{}
 
 	if c.Cron != nil {

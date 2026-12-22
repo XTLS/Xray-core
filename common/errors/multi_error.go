@@ -17,6 +17,10 @@ func (e multiError) Error() string {
 	return r.String()
 }
 
+func (e multiError) Unwrap() []error {
+	return e
+}
+
 func Combine(maybeError ...error) error {
 	var errs multiError
 	for _, err := range maybeError {

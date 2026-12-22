@@ -118,10 +118,11 @@ func (t *Handler) Start() error {
 			_ = tunInterface.Close()
 			return err
 		}
-		if t.config.AutoOutboundsInterface == "auto" {
-			t.config.AutoOutboundsInterface = ""
+		fixedName := t.config.AutoOutboundsInterface
+		if fixedName == "auto" {
+			fixedName = ""
 		}
-		updater = &InterfaceUpdater{tunIndex: tunIndex, fixedName: t.config.AutoOutboundsInterface}
+		updater = &InterfaceUpdater{tunIndex: tunIndex, fixedName: fixedName}
 		updater.Update()
 		internet.RegisterDialerController(func(network, address string, c syscall.RawConn) error {
 			iface := updater.Get()
@@ -283,8 +284,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 	t.ctx, t.cancel = context.WithCancel(ctx)
 	t.policyManager = instance.Policy
 	t.dispatcher = instance.Dispatcher
-	t.uplinkCounter = parent.UplinkCounter
-	t.downlinkCounter = parent.DownlinkCounter
+	t.uplinkCounter, t.downlinkCounter = parent.TrafficCounters()
 
 	return t, nil
 }

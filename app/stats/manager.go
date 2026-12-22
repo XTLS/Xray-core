@@ -12,8 +12,13 @@ type Instance struct {
 	access     sync.RWMutex
 	counters   map[string]*counterImpl
 	onlineMaps map[string]*onlineMapImpl
-	channels   map[string]*ChannelImpl
+	channels   map[string]Channel
 	running    bool
+}
+
+// Enabled reports whether statistics collection is enabled.
+func (m *Instance) Enabled() bool {
+	return m != nil && m.counters != nil
 }
 
 // NewManager creates an instance of Statistics Manager.
@@ -21,7 +26,7 @@ func NewManager(ctx context.Context, config *Config) (*Instance, error) {
 	m := &Instance{
 		counters:   make(map[string]*counterImpl),
 		onlineMaps: make(map[string]*onlineMapImpl),
-		channels:   make(map[string]*ChannelImpl),
+		channels:   make(map[string]Channel),
 	}
 
 	return m, nil
@@ -157,6 +162,13 @@ func (m *Instance) VisitOnlineMaps(visitor func(string, OnlineMap) bool) {
 	}
 }
 
+func newManagedChannel(name string) Channel {
+	if name == RoutingChannelName {
+		return new(routingChannel)
+	}
+	return NewChannel(&ChannelConfig{BufferSize: 64, Blocking: false})
+}
+
 func (m *Instance) RegisterChannel(name string) (Channel, error) {
 	if m.counters == nil {
 		return nil, errors.New("not implemented")
@@ -168,7 +180,7 @@ func (m *Instance) RegisterChannel(name string) (Channel, error) {
 		return nil, errors.New("ChannelImpl ", name, " already registered.")
 	}
 	errors.LogDebug(context.Background(), "create new channel ", name)
-	c := NewChannel(&ChannelConfig{BufferSize: 64, Blocking: false})
+	c := newManagedChannel(name)
 	m.channels[name] = c
 	if m.running {
 		return c, c.Start()
@@ -187,7 +199,7 @@ func (m *Instance) GetOrRegisterChannel(name string) (Channel, error) {
 		return c, nil
 	}
 	errors.LogDebug(context.Background(), "create new channel ", name)
-	c := NewChannel(&ChannelConfig{BufferSize: 64, Blocking: false})
+	c := newManagedChannel(name)
 	if m.running {
 		// Start before publishing so no goroutine can observe an unstarted channel.
 		if err := c.Start(); err != nil {

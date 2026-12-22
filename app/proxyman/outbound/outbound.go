@@ -2,13 +2,15 @@ package outbound
 
 import (
 	"context"
+	stderrors "errors"
+	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/proxyman"
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 )
 
@@ -91,42 +93,135 @@ func (m *Manager) GetHandler(tag string) outbound.Handler {
 	return nil
 }
 
+var (
+	ErrHandlerNotFound = stderrors.New("outbound handler not found")
+	ErrHandlerExists   = stderrors.New("outbound tag already exists")
+	ErrDefaultHandler  = stderrors.New("switch the default outbound before deleting it")
+)
+
+// LookupHandler returns a handler and its default status together.
+func (m *Manager) LookupHandler(tag string) (outbound.Handler, bool) {
+	m.access.RLock()
+	defer m.access.RUnlock()
+	handler := m.taggedHandler[tag]
+	return handler, handler != nil && handler == m.defaultHandler
+}
 func (m *Manager) AddHandler(ctx context.Context, handler outbound.Handler) error {
 	m.access.Lock()
 	defer m.access.Unlock()
 
 	tag := handler.Tag()
 	if tag != "" && m.taggedHandler[tag] != nil {
-		return errors.New("existing tag found: " + tag)
+		return ErrHandlerExists
 	}
 	if m.running {
 		if err := handler.Start(); err != nil {
 			return err
 		}
 	}
-	m.tagsCache = &sync.Map{}
-	if m.defaultHandler == nil {
-		m.defaultHandler = handler
-	}
 	if tag != "" {
 		m.taggedHandler[tag] = handler
 	} else {
 		m.untaggedHandlers = append(m.untaggedHandlers, handler)
 	}
+	if m.defaultHandler == nil && !outbound.IsVirtual(handler) {
+		m.defaultHandler = handler
+	}
+	m.tagsCache = &sync.Map{}
+	return nil
+}
 
+// ReplaceHandler starts the replacement before publishing it to dispatchers.
+func (m *Manager) ReplaceHandler(ctx context.Context, handler outbound.Handler) error {
+	m.access.Lock()
+	old := m.taggedHandler[handler.Tag()]
+	if old == nil {
+		m.access.Unlock()
+		return ErrHandlerNotFound
+	}
+	if outbound.IsVirtual(old) || outbound.IsVirtual(handler) {
+		m.access.Unlock()
+		return ErrHandlerNotFound
+	}
+	if m.running {
+		if err := handler.Start(); err != nil {
+			m.access.Unlock()
+			return err
+		}
+	}
+	m.taggedHandler[handler.Tag()] = handler
+	if m.defaultHandler == old {
+		m.defaultHandler = handler
+	}
+	m.access.Unlock()
+	if err := old.Close(); err != nil {
+		errors.LogWarning(ctx, "failed to close replaced outbound")
+	}
+	return nil
+}
+
+// SetDefaultHandler switches the fallback outbound without replacing any handler.
+func (m *Manager) SetDefaultHandler(tag string) error {
+	m.access.Lock()
+	defer m.access.Unlock()
+	handler := m.taggedHandler[tag]
+	if handler == nil || outbound.IsVirtual(handler) {
+		return ErrHandlerNotFound
+	}
+	m.defaultHandler = handler
 	return nil
 }
 
 func (m *Manager) RemoveHandler(ctx context.Context, tag string) error {
-	if tag == "" {
-		return common.ErrNoClue
-	}
+	return m.removeHandler(ctx, tag, false, nil)
+}
+
+// RemoveManagedHandler protects internal outbounds from management clients.
+func (m *Manager) RemoveManagedHandler(ctx context.Context, tag string) error {
+	return m.removeHandler(ctx, tag, true, nil)
+}
+
+// RemoveHandlerIfSame removes and closes only the observed handler instance.
+func (m *Manager) RemoveHandlerIfSame(ctx context.Context, handler outbound.Handler) error {
+	return m.removeHandler(ctx, handler.Tag(), false, handler)
+}
+
+type DialerProxyReference struct{ Tag string }
+
+func (e DialerProxyReference) Error() string {
+	return fmt.Sprintf("outbound %q references this tag as its dialerProxy", e.Tag)
+}
+
+func (m *Manager) removeHandler(ctx context.Context, tag string, managed bool, expected outbound.Handler) error {
 	m.access.Lock()
 	handler := m.taggedHandler[tag]
-	m.removeHandler(tag)
+	if handler == nil || (expected != nil && handler != expected) || (managed && outbound.IsVirtual(handler)) {
+		m.access.Unlock()
+		return ErrHandlerNotFound
+	}
+	if m.defaultHandler == handler {
+		m.access.Unlock()
+		return ErrDefaultHandler
+	}
+	if managed {
+		for _, other := range m.taggedHandler {
+			if other != handler && usesDialerProxy(other, tag) {
+				m.access.Unlock()
+				return DialerProxyReference{other.Tag()}
+			}
+		}
+		for _, other := range m.untaggedHandlers {
+			if usesDialerProxy(other, tag) {
+				m.access.Unlock()
+				return DialerProxyReference{}
+			}
+		}
+	}
+	delete(m.taggedHandler, tag)
+	m.tagsCache = &sync.Map{}
 	m.access.Unlock()
-	if handler != nil {
-		return handler.Close()
+	if err := handler.Close(); err != nil {
+		errors.LogWarning(ctx, "failed to close removed outbound")
 	}
 	return nil
 }
@@ -137,19 +232,21 @@ func (m *Manager) RemoveHandlerIfCurrent(handler outbound.Handler) {
 	m.access.Lock()
 	defer m.access.Unlock()
 	if m.taggedHandler[tag] == handler {
-		m.removeHandler(tag)
-	}
-}
-
-func (m *Manager) removeHandler(tag string) {
-	m.tagsCache = &sync.Map{}
-	delete(m.taggedHandler, tag)
-	if m.defaultHandler != nil && m.defaultHandler.Tag() == tag {
-		m.defaultHandler = nil
+		delete(m.taggedHandler, tag)
+		m.tagsCache = &sync.Map{}
+		if m.defaultHandler == handler {
+			m.defaultHandler = nil
+		}
 	}
 }
 
 func (m *Manager) ListHandlers(ctx context.Context) []outbound.Handler {
+	handlers, _ := m.SnapshotHandlers()
+	return handlers
+}
+
+// SnapshotHandlers reads the handler list and current default under the same lock.
+func (m *Manager) SnapshotHandlers() ([]outbound.Handler, outbound.Handler) {
 	m.access.RLock()
 	defer m.access.RUnlock()
 
@@ -160,17 +257,17 @@ func (m *Manager) ListHandlers(ctx context.Context) []outbound.Handler {
 		response = append(response, v)
 	}
 
-	return response
+	return response, m.defaultHandler
 }
 
 // Select implements outbound.Manager.
 func (m *Manager) Select(selectors []string) []string {
-	key := strings.Join(selectors, ",")
 	m.access.RLock()
 	defer m.access.RUnlock()
 
+	key := strings.Join(selectors, "\x00")
 	if cache, ok := m.tagsCache.Load(key); ok {
-		return cache.([]string)
+		return slices.Clone(cache.([]string))
 	}
 
 	tags := make([]string, 0, len(selectors))
@@ -185,7 +282,12 @@ func (m *Manager) Select(selectors []string) []string {
 	}
 
 	sort.Strings(tags)
-	m.tagsCache.Store(key, tags)
+	m.tagsCache.Store(key, slices.Clone(tags))
 
 	return tags
+}
+func usesDialerProxy(handler outbound.Handler, tag string) bool {
+	h, ok := handler.(*Handler)
+	return ok && h.StreamSettings != nil && h.StreamSettings.SocketSettings != nil &&
+		h.StreamSettings.SocketSettings.DialerProxy == tag
 }

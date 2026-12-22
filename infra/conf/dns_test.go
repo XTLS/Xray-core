@@ -6,17 +6,17 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/xtls/xray-core/app/dns"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
 	. "github.com/xtls/xray-core/infra/conf"
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 )
 
 func TestDNSConfigParsing(t *testing.T) {
-	parserCreator := func() func(string) (proto.Message, error) {
-		return func(s string) (proto.Message, error) {
+	parserCreator := func() func(string) (interface{}, error) {
+		return func(s string) (interface{}, error) {
 			config := new(DNSConfig)
 			if err := json.Unmarshal([]byte(s), config); err != nil {
 				return nil, err
@@ -117,7 +117,10 @@ func TestDNSConfigParsing(t *testing.T) {
 			testCase.Output,
 			actual,
 			protocmp.Transform(),
-			protocmp.SortRepeatedFields(&dns.Config{}, "static_hosts"),
+			cmpopts.EquateEmpty(),
+			cmpopts.SortSlices(func(a, b *dns.Config_HostMapping) bool {
+				return a.GetDomain().String() < b.GetDomain().String()
+			}),
 		); diff != "" {
 			t.Fatalf("Failed in test case:\n%s\nDiff (-want +got):\n%s", testCase.Input, diff)
 		}

@@ -11,7 +11,6 @@ import (
 	routingsession "github.com/xtls/xray-core/app/router/session"
 	"github.com/xtls/xray-core/common/errors"
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy/dns"
@@ -86,7 +85,7 @@ var verifyDNSRouting = func(ctx context.Context, inboundTag, source, address str
 	if handler == nil {
 		return errors.New("outbound ", route.GetOutboundTag(), " does not exist")
 	}
-	if settings := handler.ProxySettings(); settings == nil || settings.Type != serial.GetMessageType(&dns.Config{}) {
+	if _, ok := handler.ProxySettings().(*dns.Config); !ok {
 		return errors.New("outbound ", route.GetOutboundTag(), " does not handle DNS")
 	}
 	return nil

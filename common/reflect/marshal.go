@@ -8,12 +8,12 @@ import (
 	"strings"
 
 	cnet "github.com/xtls/xray-core/common/net"
-	cserial "github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/infra/conf"
 )
 
-func MarshalToJson(v interface{}, insertTypeInfo bool) (string, bool) {
-	if itf := marshalInterface(v, true, insertTypeInfo); itf != nil {
+// MarshalToJson formats v as JSON. The second argument is retained for compatibility.
+func MarshalToJson(v interface{}, _ bool) (string, bool) {
+	if itf := marshalInterface(v, true); itf != nil {
 		if b, err := JSONMarshalWithoutEscape(itf); err == nil {
 			return string(b[:]), true
 		}
@@ -30,28 +30,13 @@ func JSONMarshalWithoutEscape(t interface{}) ([]byte, error) {
 	return buffer.Bytes(), err
 }
 
-func marshalTypedMessage(v *cserial.TypedMessage, ignoreNullValue bool, insertTypeInfo bool) interface{} {
-	if v == nil {
-		return nil
-	}
-	tmsg, err := v.GetInstance()
-	if err != nil {
-		return nil
-	}
-	r := marshalInterface(tmsg, ignoreNullValue, insertTypeInfo)
-	if msg, ok := r.(map[string]interface{}); ok && insertTypeInfo {
-		msg["_TypedMessage_"] = v.Type
-	}
-	return r
-}
-
-func marshalSlice(v reflect.Value, ignoreNullValue bool, insertTypeInfo bool) interface{} {
+func marshalSlice(v reflect.Value, ignoreNullValue bool) interface{} {
 	r := make([]interface{}, 0)
 	for i := 0; i < v.Len(); i++ {
 		rv := v.Index(i)
 		if rv.CanInterface() {
 			value := rv.Interface()
-			r = append(r, marshalInterface(value, ignoreNullValue, insertTypeInfo))
+			r = append(r, marshalInterface(value, ignoreNullValue))
 		}
 	}
 	return r
@@ -73,13 +58,6 @@ func isNullValue(f reflect.StructField, rv reflect.Value) bool {
 }
 
 func toJsonName(f reflect.StructField) string {
-	if tags := f.Tag.Get("protobuf"); len(tags) > 0 {
-		for _, tag := range strings.Split(tags, ",") {
-			if before, after, ok := strings.Cut(tag, "="); ok && before == "json" {
-				return after
-			}
-		}
-	}
 	if tag := f.Tag.Get("json"); len(tag) > 0 {
 		if before, _, ok := strings.Cut(tag, ","); ok {
 			return before
@@ -90,7 +68,7 @@ func toJsonName(f reflect.StructField) string {
 	return f.Name
 }
 
-func marshalStruct(v reflect.Value, ignoreNullValue bool, insertTypeInfo bool) interface{} {
+func marshalStruct(v reflect.Value, ignoreNullValue bool) interface{} {
 	r := make(map[string]interface{})
 	t := v.Type()
 	for i := 0; i < v.NumField(); i++ {
@@ -100,7 +78,7 @@ func marshalStruct(v reflect.Value, ignoreNullValue bool, insertTypeInfo bool) i
 			if !ignoreNullValue || !isNullValue(ft, rv) {
 				name := toJsonName(ft)
 				value := rv.Interface()
-				tv := marshalInterface(value, ignoreNullValue, insertTypeInfo)
+				tv := marshalInterface(value, ignoreNullValue)
 				r[name] = tv
 			}
 		}
@@ -108,7 +86,7 @@ func marshalStruct(v reflect.Value, ignoreNullValue bool, insertTypeInfo bool) i
 	return r
 }
 
-func marshalMap(v reflect.Value, ignoreNullValue bool, insertTypeInfo bool) interface{} {
+func marshalMap(v reflect.Value, ignoreNullValue bool) interface{} {
 	// policy.level is map[uint32] *struct
 	kt := v.Type().Key()
 	vt := reflect.TypeOf((*interface{})(nil))
@@ -118,7 +96,7 @@ func marshalMap(v reflect.Value, ignoreNullValue bool, insertTypeInfo bool) inte
 		rv := v.MapIndex(key)
 		if rv.CanInterface() {
 			iv := rv.Interface()
-			tv := marshalInterface(iv, ignoreNullValue, insertTypeInfo)
+			tv := marshalInterface(iv, ignoreNullValue)
 			if tv != nil || !ignoreNullValue {
 				r.SetMapIndex(key, reflect.ValueOf(&tv))
 			}
@@ -163,12 +141,8 @@ func serializePortList(portList *cnet.PortList) (interface{}, bool) {
 	return strings.Join(r, ","), true
 }
 
-func marshalKnownType(v interface{}, ignoreNullValue bool, insertTypeInfo bool) (interface{}, bool) {
+func marshalKnownType(v interface{}) (interface{}, bool) {
 	switch ty := v.(type) {
-	case cserial.TypedMessage:
-		return marshalTypedMessage(&ty, ignoreNullValue, insertTypeInfo), true
-	case *cserial.TypedMessage:
-		return marshalTypedMessage(ty, ignoreNullValue, insertTypeInfo), true
 	case map[string]json.RawMessage:
 		return ty, true
 	case []json.RawMessage:
@@ -227,8 +201,8 @@ func isValueKind(kind reflect.Kind) bool {
 	}
 }
 
-func marshalInterface(v interface{}, ignoreNullValue bool, insertTypeInfo bool) interface{} {
-	if r, ok := marshalKnownType(v, ignoreNullValue, insertTypeInfo); ok {
+func marshalInterface(v interface{}, ignoreNullValue bool) interface{} {
+	if r, ok := marshalKnownType(v); ok {
 		return r
 	}
 
@@ -254,13 +228,13 @@ func marshalInterface(v interface{}, ignoreNullValue bool, insertTypeInfo bool) 
 
 	switch k {
 	case reflect.Struct:
-		return marshalStruct(rv, ignoreNullValue, insertTypeInfo)
+		return marshalStruct(rv, ignoreNullValue)
 	case reflect.Slice:
-		return marshalSlice(rv, ignoreNullValue, insertTypeInfo)
+		return marshalSlice(rv, ignoreNullValue)
 	case reflect.Array:
-		return marshalSlice(rv, ignoreNullValue, insertTypeInfo)
+		return marshalSlice(rv, ignoreNullValue)
 	case reflect.Map:
-		return marshalMap(rv, ignoreNullValue, insertTypeInfo)
+		return marshalMap(rv, ignoreNullValue)
 	default:
 		break
 	}

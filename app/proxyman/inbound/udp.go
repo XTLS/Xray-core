@@ -313,16 +313,16 @@ func (c *udpSessionConn) Read(p []byte) (int, error) {
 
 func (c *udpSessionConn) recordRead(size int32) {
 	c.updateActivity()
-	if counter := c.listener.worker.handler.UplinkCounter; counter != nil {
-		counter.Add(int64(size))
+	if uplink, _ := c.listener.worker.handler.TrafficCounters(); uplink != nil {
+		uplink.Add(int64(size))
 	}
 }
 
 func (c *udpSessionConn) Write(b []byte) (int, error) {
 	// Protocol sessions may outlive the receive queue and reply through the shared socket.
 	n, err := c.listener.writeTo(b, c.source)
-	if counter := c.listener.worker.handler.DownlinkCounter; counter != nil {
-		counter.Add(int64(n))
+	if _, downlink := c.listener.worker.handler.TrafficCounters(); downlink != nil {
+		downlink.Add(int64(n))
 	}
 	if err == nil {
 		c.updateActivity()

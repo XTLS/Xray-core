@@ -47,8 +47,7 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 	if streamSettings == nil {
 		return nil, errors.New("missing WireGuard transport settings")
 	}
-	uplinkCounter := parent.UplinkCounter
-	downlinkCounter := parent.DownlinkCounter
+	uplinkCounter, downlinkCounter := parent.TrafficCounters()
 
 	if len(conf.Peers) == 0 {
 		return nil, errors.New("empty peers")

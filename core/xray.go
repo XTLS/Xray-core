@@ -2,8 +2,9 @@ package core
 
 import (
 	"context"
+	"reflect"
 
-	"github.com/xtls/xray-core/app/commander"
+	apiconfig "github.com/xtls/xray-core/app/api/config"
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/dns"
 	"github.com/xtls/xray-core/app/dns/fakedns"
@@ -13,6 +14,7 @@ import (
 	"github.com/xtls/xray-core/app/metrics"
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/observatory/burst"
+	appoutbound "github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/app/proxyman/inbound"
@@ -42,11 +44,22 @@ type Server interface {
 // Instance is the running Xray server assembled by this package.
 type Instance = xruntime.Instance
 
-func AddInboundHandler(server *Instance, config *InboundHandlerConfig) error {
+// NewAPIServer is registered by app/api to construct the management API server.
+var NewAPIServer func(ctx context.Context, cfg *apiconfig.Config, instance *Instance) (common.Runnable, error)
+
+func NewInboundHandler(server *Instance, config *InboundHandlerConfig) (*inbound.AlwaysOnInboundHandler, error) {
 	if server.Dispatcher == nil {
-		return errors.New("inbound handler requires a dispatcher")
+		return nil, errors.New("inbound handler requires a dispatcher")
 	}
-	handler, err := inbound.NewHandler(server.Ctx, config, server.Policy, server.Stats, server.Dispatcher, NewInboundProxy)
+	return inbound.NewHandler(server.Ctx, config, server.Policy, server.Stats, server.Dispatcher, NewInboundProxy)
+}
+
+func NewOutboundHandler(server *Instance, config *OutboundHandlerConfig) (appoutbound.Handler, error) {
+	return outbound.NewHandler(server.Ctx, config, server.Policy, server.Stats, NewOutboundProxy)
+}
+
+func AddInboundHandler(server *Instance, config *InboundHandlerConfig) error {
+	handler, err := NewInboundHandler(server, config)
 	if err != nil {
 		return err
 	}
@@ -54,7 +67,7 @@ func AddInboundHandler(server *Instance, config *InboundHandlerConfig) error {
 }
 
 func AddOutboundHandler(server *Instance, config *OutboundHandlerConfig) error {
-	handler, err := outbound.NewHandler(server.Ctx, config, server.Policy, server.Stats, NewOutboundProxy)
+	handler, err := NewOutboundHandler(server, config)
 	if err != nil {
 		return err
 	}
@@ -80,22 +93,22 @@ type appConfig struct {
 	burst       *burst.Config
 	preferBurst bool
 	geodata     *geodata.Config
-	commander   *commander.Config
 	metrics     *metrics.Config
+	api         *apiconfig.Config
 }
 
 func decodeApps(config *Config) (appConfig, error) {
 	var apps appConfig
-	seen := make(map[string]bool, len(config.App))
-	for _, message := range config.App {
-		cfg, err := message.GetInstance()
-		if err != nil {
-			return apps, err
+	seen := make(map[reflect.Type]bool, len(config.App))
+	for _, cfg := range config.App {
+		if cfg == nil {
+			continue
 		}
-		if seen[message.Type] {
-			return apps, errors.New("duplicate app configuration: ", message.Type)
+		typ := reflect.TypeOf(cfg)
+		if seen[typ] {
+			return apps, errors.New("duplicate app configuration: ", typ)
 		}
-		seen[message.Type] = true
+		seen[typ] = true
 		switch cfg := cfg.(type) {
 		case *log.Config:
 			apps.log = cfg
@@ -126,12 +139,12 @@ func decodeApps(config *Config) (appConfig, error) {
 			apps.burst = cfg
 		case *geodata.Config:
 			apps.geodata = cfg
-		case *commander.Config:
-			apps.commander = cfg
 		case *metrics.Config:
 			apps.metrics = cfg
+		case *apiconfig.Config:
+			apps.api = cfg
 		default:
-			return apps, errors.New("unsupported app configuration: ", message.Type)
+			return apps, errors.New("unsupported app configuration: ", typ)
 		}
 	}
 	if apps.fakeDNS != nil && apps.fakePools != nil {
@@ -271,24 +284,19 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 	}
 
 	s.AddComponents(s.Outbound)
-	if apps.commander != nil {
-		services := make([]commander.Service, 0, len(apps.commander.Service))
-		for _, message := range apps.commander.Service {
-			build, config, err := decodeConfig(message, CommandServices, "command service")
-			if err != nil {
-				return err
-			}
-			service, err := build(ctx, config)
-			if err != nil {
-				return err
-			}
-			services = append(services, service)
-		}
-		s.AddComponents(commander.New(ctx, apps.commander, services))
-	}
 	if apps.metrics != nil {
 		handler := metrics.NewMetricsHandler(ctx, apps.metrics, s.Outbound, s.Stats, s.Observatory)
 		s.AddComponents(handler)
+	}
+	if apps.api != nil {
+		if NewAPIServer == nil {
+			return errors.New("API server package is not registered")
+		}
+		server, err := NewAPIServer(ctx, apps.api, s)
+		if err != nil {
+			return err
+		}
+		s.AddComponents(server)
 	}
 	s.AddComponents(observers...)
 	if apps.geodata != nil {

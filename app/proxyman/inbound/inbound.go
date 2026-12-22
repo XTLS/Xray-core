@@ -2,6 +2,7 @@ package inbound
 
 import (
 	"context"
+	stderrors "errors"
 	"sync"
 
 	"github.com/xtls/xray-core/app/policy"
@@ -41,7 +42,7 @@ func (m *Manager) AddHandler(ctx context.Context, handler *AlwaysOnInboundHandle
 				errors.LogWarningInner(ctx, err, "failed to close handler ", tag)
 			}
 		}
-		return errors.New("existing tag found: " + tag)
+		return ErrHandlerExists
 	}
 	defer m.access.Unlock()
 
@@ -68,7 +69,50 @@ func (m *Manager) AddHandler(ctx context.Context, handler *AlwaysOnInboundHandle
 	return nil
 }
 
-// GetHandler returns the registered inbound handler with the given tag.
+var (
+	ErrHandlerExists   = stderrors.New("inbound tag already exists")
+	ErrHandlerNotFound = stderrors.New("inbound handler not found")
+	ErrRestoreHandler  = stderrors.New("failed to restore previous inbound")
+)
+
+// ReplaceHandler serializes the listener handoff with other lifecycle changes.
+// A fresh copy of the previous handler is needed if the new listener fails.
+func (m *Manager) ReplaceHandler(ctx context.Context, next *AlwaysOnInboundHandler, restore func() (*AlwaysOnInboundHandler, error)) error {
+	m.access.Lock()
+	defer m.access.Unlock()
+
+	tag := next.Tag
+	old := m.taggedHandlers[tag]
+	if old == nil {
+		_ = next.Close()
+		return ErrHandlerNotFound
+	}
+	if err := old.Close(); err != nil {
+		errors.LogWarning(ctx, "failed to close replaced inbound")
+	}
+	if m.running {
+		if err := next.Start(); err != nil {
+			_ = next.Close()
+			previous, restoreErr := restore()
+			if restoreErr == nil {
+				restoreErr = previous.Start()
+				if restoreErr != nil {
+					_ = previous.Close()
+				}
+			}
+			if restoreErr != nil {
+				delete(m.taggedHandlers, tag)
+				return stderrors.Join(ErrRestoreHandler, err, restoreErr)
+			}
+			m.taggedHandlers[tag] = previous
+			return err
+		}
+	}
+	m.taggedHandlers[tag] = next
+	return nil
+}
+
+// GetHandler implements inbound.Manager.
 func (m *Manager) GetHandler(ctx context.Context, tag string) (*AlwaysOnInboundHandler, error) {
 	m.access.RLock()
 	defer m.access.RUnlock()
@@ -164,16 +208,15 @@ func (m *Manager) Close() error {
 
 // NewHandler creates a new *AlwaysOnInboundHandler based on the given config.
 func NewHandler(ctx context.Context, config *configpb.InboundHandlerConfig, pm *policy.Instance, sm *stats.Instance, dispatcher routing.Dispatcher, create CreateProxy) (*AlwaysOnInboundHandler, error) {
-	rawReceiverSettings, err := config.ReceiverSettings.GetInstance()
-	if err != nil {
-		return nil, err
-	}
+	rawReceiverSettings := config.ReceiverSettings
 	tag := config.Tag
 
-	receiverSettings, ok := rawReceiverSettings.(*proxyman.ReceiverConfig)
+	rs, ok := rawReceiverSettings.(*proxyman.ReceiverConfig)
 	if !ok {
 		return nil, errors.New("not a ReceiverConfig")
 	}
+	receiverCopy := *rs
+	receiverSettings := &receiverCopy
 
 	return NewAlwaysOnInboundHandler(ctx, tag, receiverSettings, config.ProxySettings, pm, sm, dispatcher, create)
 }

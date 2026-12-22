@@ -5,7 +5,6 @@ import (
 
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	. "github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/proxy/shadowsocks"
 )
@@ -24,10 +23,10 @@ func TestShadowsocksServerConfigParsing(t *testing.T) {
 			Parser: loadJSON(creator),
 			Output: &shadowsocks.ServerConfig{
 				Users: []*protocol.User{{
-					Account: serial.ToTypedMessage(&shadowsocks.Account{
+					Account: &shadowsocks.Account{
 						CipherType: shadowsocks.CipherType_AES_256_GCM,
 						Password:   "xray-password",
-					}),
+					},
 				}},
 				Network: []net.Network{net.Network_TCP},
 			},

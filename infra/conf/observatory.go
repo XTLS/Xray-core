@@ -1,8 +1,6 @@
 package conf
 
 import (
-	"google.golang.org/protobuf/proto"
-
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/observatory/burst"
 	"github.com/xtls/xray-core/common/errors"
@@ -16,7 +14,7 @@ type ObservatoryConfig struct {
 	EnableConcurrency bool              `json:"enableConcurrency"`
 }
 
-func (o *ObservatoryConfig) Build() (proto.Message, error) {
+func (o *ObservatoryConfig) Build() (interface{}, error) {
 	return &observatory.Config{SubjectSelector: o.SubjectSelector, ProbeUrl: o.ProbeURL, ProbeInterval: int64(o.ProbeInterval), EnableConcurrency: o.EnableConcurrency}, nil
 }
 
@@ -26,7 +24,7 @@ type BurstObservatoryConfig struct {
 	HealthCheck *HealthCheckSettings `json:"pingConfig,omitempty"`
 }
 
-func (b BurstObservatoryConfig) Build() (proto.Message, error) {
+func (b BurstObservatoryConfig) Build() (interface{}, error) {
 	if b.HealthCheck == nil {
 		return nil, errors.New("BurstObservatory requires a valid pingConfig")
 	}

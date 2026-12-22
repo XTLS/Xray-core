@@ -20,7 +20,6 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy/freedom"
@@ -116,10 +115,10 @@ func TestLeastLoadBalancer(t *testing.T) {
 				Tag:              "balance",
 				OutboundSelector: []string{"test-"},
 				Strategy:         "leastLoad",
-				StrategySettings: serial.ToTypedMessage(&StrategyLeastLoadConfig{
+				StrategySettings: &StrategyLeastLoadConfig{
 					Baselines:   nil,
 					Expected:    1,
-				}),
+				},
 			},
 		},
 	}
@@ -351,8 +350,8 @@ function HandleRoute(ctx, inbound, sourcePort, targetPort, localPort, domain, ne
     return "direct", "outer-route"
 end`)
 	instance, err := core.New(&core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&appdns.Config{
+		App: []interface{}{
+			&appdns.Config{
 				Tag: "dns", Script: dnsScript, DisableCache: true,
 				NameServer: []*appdns.NameServer{{
 					Id: "upstream", TimeoutMs: 1000,
@@ -362,16 +361,16 @@ end`)
 						Port:    uint32(port),
 					},
 				}},
-			}),
-			serial.ToTypedMessage(&Config{Script: routerScript}),
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
+			},
+			&Config{Script: routerScript},
+			&dispatcher.Config{},
+			&proxyman.OutboundConfig{},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
-			{Tag: "default", ProxySettings: serial.ToTypedMessage(&freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Block, Delay: &freedom.Range{}}}})},
-			{Tag: "direct", ProxySettings: serial.ToTypedMessage(&freedom.Config{
+			{Tag: "default", ProxySettings: &freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Block, Delay: &freedom.Range{}}}}},
+			{Tag: "direct", ProxySettings: &freedom.Config{
 				Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
-			})},
+			}},
 		},
 	})
 	if err != nil {

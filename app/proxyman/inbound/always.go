@@ -11,34 +11,10 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet"
-	"google.golang.org/protobuf/proto"
 )
-
-func getStatCounter(policyManager *policy.Instance, statsManager *stats.Instance, tag string) (stats.Counter, stats.Counter) {
-	var uplinkCounter stats.Counter
-	var downlinkCounter stats.Counter
-
-	if len(tag) > 0 && policyManager.ForSystem().Stats.InboundUplink {
-		name := "inbound>>>" + tag + ">>>traffic>>>uplink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
-		if c != nil {
-			uplinkCounter = c
-		}
-	}
-	if len(tag) > 0 && policyManager.ForSystem().Stats.InboundDownlink {
-		name := "inbound>>>" + tag + ">>>traffic>>>downlink"
-		c, _ := statsManager.GetOrRegisterCounter(name)
-		if c != nil {
-			downlinkCounter = c
-		}
-	}
-
-	return uplinkCounter, downlinkCounter
-}
 
 type handlerKey struct{}
 
@@ -59,10 +35,9 @@ type AlwaysOnInboundHandler struct {
 	StreamSettings  *internet.MemoryStreamConfig
 	SniffingRequest session.SniffingRequest
 	Proxy           proxy.Inbound
-	UplinkCounter   stats.Counter
-	DownlinkCounter stats.Counter
+	trafficCounters func() (stats.Counter, stats.Counter)
 
-	proxyConfig    proto.Message
+	proxyConfig    interface{}
 	receiverConfig *proxyman.ReceiverConfig
 	dispatcher     routing.Dispatcher
 	mu             sync.Mutex
@@ -71,10 +46,10 @@ type AlwaysOnInboundHandler struct {
 	closeOnce      func() error
 }
 
-// CreateProxy builds an inbound proxy and returns the decoded proxy config.
-type CreateProxy func(context.Context, *serial.TypedMessage) (proxy.Inbound, proto.Message, error)
+// CreateProxy builds an inbound proxy and returns the proxy config.
+type CreateProxy func(context.Context, interface{}) (proxy.Inbound, interface{}, error)
 
-func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *proxyman.ReceiverConfig, settings *serial.TypedMessage, pm *policy.Instance, sm *stats.Instance, dispatcher routing.Dispatcher, create CreateProxy) (*AlwaysOnInboundHandler, error) {
+func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *proxyman.ReceiverConfig, settings interface{}, pm *policy.Instance, sm *stats.Instance, dispatcher routing.Dispatcher, create CreateProxy) (*AlwaysOnInboundHandler, error) {
 	sniffingRequest, err := proxyman.BuildSniffingRequest(receiverConfig.SniffingSettings)
 	if err != nil {
 		return nil, err
@@ -101,15 +76,13 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 		mss.SocketSettings.ReceiveOriginalDestAddress = true
 	}
 
-	uplinkCounter, downlinkCounter := getStatCounter(pm, sm, tag)
 	h := &AlwaysOnInboundHandler{
 		receiverConfig:  receiverConfig,
 		StreamSettings:  mss,
 		Source:          src,
 		SniffingRequest: sniffingRequest,
 		Tag:             tag,
-		UplinkCounter:   uplinkCounter,
-		DownlinkCounter: downlinkCounter,
+		trafficCounters: proxyman.TrafficCounters(pm, sm, "inbound", tag),
 		dispatcher:      dispatcher,
 	}
 	h.Ctx, h.cancel = context.WithCancel(ContextWithHandler(ctx, h))
@@ -247,12 +220,20 @@ func (h *AlwaysOnInboundHandler) closeResources() error {
 	return nil
 }
 
-// ReceiverSettings returns the serialized receiver configuration.
-func (h *AlwaysOnInboundHandler) ReceiverSettings() *serial.TypedMessage {
-	return serial.ToTypedMessage(h.receiverConfig)
+// ReceiverSettings returns the receiver configuration.
+func (h *AlwaysOnInboundHandler) ReceiverSettings() interface{} {
+	return h.receiverConfig
 }
 
-// ProxySettings returns the serialized proxy configuration.
-func (h *AlwaysOnInboundHandler) ProxySettings() *serial.TypedMessage {
-	return serial.ToTypedMessage(h.proxyConfig)
+// ProxySettings returns the proxy configuration.
+func (h *AlwaysOnInboundHandler) ProxySettings() interface{} {
+	return h.proxyConfig
+}
+
+// TrafficCounters returns the current uplink and downlink counters for a new connection.
+func (h *AlwaysOnInboundHandler) TrafficCounters() (stats.Counter, stats.Counter) {
+	if h.trafficCounters == nil {
+		return nil, nil
+	}
+	return h.trafficCounters()
 }

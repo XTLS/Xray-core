@@ -2,13 +2,13 @@ package burst
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/signal/done"
-	"google.golang.org/protobuf/proto"
 )
 
 type Observer struct {
@@ -23,7 +23,7 @@ type Observer struct {
 	ohm outbound.Manager
 }
 
-func (o *Observer) GetObservation(ctx context.Context) (proto.Message, error) {
+func (o *Observer) GetObservation(ctx context.Context) (interface{}, error) {
 	return &observatory.ObservationResult{Status: o.createResult()}, nil
 }
 
@@ -84,4 +84,15 @@ func New(ctx context.Context, config *Config, outboundManager outbound.Manager, 
 		ohm:    outboundManager,
 		hp:     hp,
 	}
+}
+
+func (o *Observer) ProbeTags(tags []string) error {
+	tags, err := observatory.ProbeTargets(o.ohm, o.config.SubjectSelector, tags)
+	if err != nil {
+		return err
+	}
+	tags = slices.Clone(tags)
+	slices.Sort(tags)
+	o.Check(slices.Compact(tags))
+	return nil
 }

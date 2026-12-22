@@ -98,11 +98,12 @@ func (w *inboundWorker) handle(connCtx context.Context, conn stat.Connection) {
 		Tag:     w.handler.Tag,
 	}
 	if w.gateway.Network != net.Network_UDP {
-		if w.handler.UplinkCounter != nil || w.handler.DownlinkCounter != nil {
+		uplink, downlink := w.handler.TrafficCounters()
+		if uplink != nil || downlink != nil {
 			conn = &stat.CounterConnection{
 				Connection:   conn,
-				ReadCounter:  w.handler.UplinkCounter,
-				WriteCounter: w.handler.DownlinkCounter,
+				ReadCounter:  uplink,
+				WriteCounter: downlink,
 			}
 		}
 		inbound.Conn = conn

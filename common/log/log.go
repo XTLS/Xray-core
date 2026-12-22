@@ -1,10 +1,42 @@
 package log // import "github.com/xtls/xray-core/common/log"
 
 import (
+	"strconv"
 	"sync/atomic"
 
 	"github.com/xtls/xray-core/common/serial"
 )
+
+type Severity int32
+
+const (
+	Severity_Unknown Severity = 0
+	Severity_Error   Severity = 1
+	Severity_Warning Severity = 2
+	Severity_Info    Severity = 3
+	Severity_Debug   Severity = 4
+)
+
+func (x Severity) String() string {
+	switch x {
+	case Severity_Unknown:
+		return "Unknown"
+	case Severity_Error:
+		return "Error"
+	case Severity_Warning:
+		return "Warning"
+	case Severity_Info:
+		return "Info"
+	case Severity_Debug:
+		return "Debug"
+	default:
+		return strconv.Itoa(int(x))
+	}
+}
+
+func (x Severity) Enum() *Severity {
+	return &x
+}
 
 // Message is the interface for all log messages.
 type Message interface {

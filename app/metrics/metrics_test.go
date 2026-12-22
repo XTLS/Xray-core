@@ -11,9 +11,9 @@ import (
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/metrics"
 	"github.com/xtls/xray-core/app/proxyman"
+	"github.com/xtls/xray-core/app/router"
 	appstats "github.com/xtls/xray-core/app/stats"
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
 )
 
@@ -87,15 +87,24 @@ func startMetricsTestServerWithMetricsConfig(t *testing.T, metricsConfig *metric
 }
 
 func metricsTestConfig(metricsConfig *metrics.Config) *core.Config {
-	return &core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.InboundConfig{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-			serial.ToTypedMessage(&appstats.Config{}),
-			serial.ToTypedMessage(metricsConfig),
-		},
+	apps := []interface{}{
+		&dispatcher.Config{},
+		&proxyman.InboundConfig{},
+		&proxyman.OutboundConfig{},
+		&appstats.Config{},
+		metricsConfig,
 	}
+	if metricsConfig.Tag != "" {
+		apps = append(apps, &router.Config{
+			Rule: []*router.RoutingRule{
+				{
+					Networks:  []xnet.Network{xnet.Network_TCP},
+					TargetTag: &router.RoutingRule_Tag{Tag: metricsConfig.Tag},
+				},
+			},
+		})
+	}
+	return &core.Config{App: apps}
 }
 
 func pickMetricsListenAddress(t *testing.T) string {

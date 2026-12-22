@@ -98,3 +98,53 @@ func (v *ResponseConfig) GetStatusValue() *Status {
 	}
 	return v.Status
 }
+
+type Header struct {
+	// "Accept", "Cookie", etc
+	Name string `json:"name,omitempty"`
+	// Each entry must be valid in one piece. Random entry will be chosen if
+	// multiple entries present.
+	Value []string `json:"value,omitempty"`
+}
+
+// HTTP version. Default value "1.1".
+type Version struct {
+	Value string `json:"value,omitempty"`
+}
+
+// HTTP method. Default value "GET".
+type Method struct {
+	Value string `json:"value,omitempty"`
+}
+
+type RequestConfig struct {
+	// Full HTTP version like "1.1".
+	Version *Version `json:"version,omitempty"`
+	// GET, POST, CONNECT etc
+	Method *Method `json:"method,omitempty"`
+	// URI like "/login.php"
+	Uri    []string  `json:"uri,omitempty"`
+	Header []*Header `json:"header,omitempty"`
+}
+
+type Status struct {
+	// Status code. Default "200".
+	Code string `json:"code,omitempty"`
+	// Statue reason. Default "OK".
+	Reason string `json:"reason,omitempty"`
+}
+
+type ResponseConfig struct {
+	Version *Version  `json:"version,omitempty"`
+	Status  *Status   `json:"status,omitempty"`
+	Header  []*Header `json:"header,omitempty"`
+}
+
+type Config struct {
+	// Settings for authenticating requests. If not set, client side will not send
+	// authentication header, and server side will bypass authentication.
+	Request *RequestConfig `json:"request,omitempty"`
+	// Settings for authenticating responses. If not set, client side will bypass
+	// authentication, and server side will not send authentication header.
+	Response *ResponseConfig `json:"response,omitempty"`
+}

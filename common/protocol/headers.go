@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"runtime"
+	"strconv"
 
 	"github.com/xtls/xray-core/common/bitmask"
 	"github.com/xtls/xray-core/common/net"
@@ -68,6 +69,42 @@ type ResponseCommand interface{}
 type ResponseHeader struct {
 	Option  bitmask.Byte
 	Command ResponseCommand
+}
+
+type SecurityType int32
+
+const (
+	SecurityType_UNKNOWN           SecurityType = 0
+	SecurityType_AUTO              SecurityType = 2
+	SecurityType_AES128_GCM        SecurityType = 3
+	SecurityType_CHACHA20_POLY1305 SecurityType = 4
+)
+
+// SecurityType_name maps security type values to their names.
+var SecurityType_name = map[int32]string{
+	int32(SecurityType_UNKNOWN):           "UNKNOWN",
+	int32(SecurityType_AUTO):              "AUTO",
+	int32(SecurityType_AES128_GCM):        "AES128_GCM",
+	int32(SecurityType_CHACHA20_POLY1305): "CHACHA20_POLY1305",
+}
+
+func (x SecurityType) String() string {
+	switch x {
+	case SecurityType_UNKNOWN:
+		return "UNKNOWN"
+	case SecurityType_AUTO:
+		return "AUTO"
+	case SecurityType_AES128_GCM:
+		return "AES128_GCM"
+	case SecurityType_CHACHA20_POLY1305:
+		return "CHACHA20_POLY1305"
+	default:
+		return strconv.Itoa(int(x))
+	}
+}
+
+type SecurityConfig struct {
+	Type SecurityType `json:"type,omitempty"`
 }
 
 var (

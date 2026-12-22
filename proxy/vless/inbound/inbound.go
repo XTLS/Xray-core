@@ -278,6 +278,27 @@ func (h *Handler) RemoveUser(ctx context.Context, e string) error {
 	return nil
 }
 
+func (h *Handler) ReplaceUser(ctx context.Context, email string, next *protocol.MemoryUser) error {
+	h.reverseMu.Lock()
+	defer h.reverseMu.Unlock()
+	validator, ok := h.validator.(interface {
+		Replace(string, *protocol.MemoryUser) (*protocol.MemoryUser, error)
+	})
+	if !ok {
+		return errors.New("validator cannot replace a user")
+	}
+	previous, err := validator.Replace(email, next)
+	if err != nil {
+		return err
+	}
+	oldReverse := previous.Account.(*vless.MemoryAccount).Reverse
+	newReverse := next.Account.(*vless.MemoryAccount).Reverse
+	if oldReverse != nil && (newReverse == nil || oldReverse.Tag != newReverse.Tag) {
+		h.releaseReverse(previous.Account.(*vless.MemoryAccount))
+	}
+	return nil
+}
+
 // GetUser implements proxy.UserManager.GetUser().
 func (h *Handler) GetUser(ctx context.Context, email string) *protocol.MemoryUser {
 	return h.validator.GetByEmail(email)
@@ -581,7 +602,7 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	defer cancel()
 
 	if account.Reverse != nil && request.Command != protocol.RequestCommandRvs {
-		return errors.New("for safety reasons, user " + account.ID.String() + " is not allowed to use forward proxy")
+		return errors.New("reverse proxy user is not allowed to use forward proxy")
 	}
 
 	var input *bytes.Reader
@@ -616,12 +637,12 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 				input, rawInput = vless.AccessTLSBuffers(target)
 			}
 		} else {
-			return errors.New("account " + account.ID.String() + " is not able to use the flow " + requestAddons.Flow)
+			return errors.New("account is not able to use the flow " + requestAddons.Flow)
 		}
 	case "":
 		inbound.CanSpliceCopy = 3
 		if account.Flow == vless.XRV && (request.Command == protocol.RequestCommandTCP || isMuxAndNotXUDP(request, first)) {
-			return errors.New("account " + account.ID.String() + " is rejected since the client flow is empty. Note that the pure TLS proxy has certain TLS in TLS characters.")
+			return errors.New("account is rejected since the client flow is empty. Note that the pure TLS proxy has certain TLS in TLS characters.")
 		}
 	default:
 		return errors.New("unknown request flow " + requestAddons.Flow)
