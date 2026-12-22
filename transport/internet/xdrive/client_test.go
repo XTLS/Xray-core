@@ -104,7 +104,7 @@ func TestChromiumH2Fallback(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.Copy(w, r.Body) }))
 	defer srv.Close()
 	h1Hosts := new(sync.Map)
-	rt := &chromiumH2{h1: srv.Client().Transport.(*http.Transport), h1Hosts: h1Hosts, h2: &http2.Transport{
+	rt := &browserH2{h1: srv.Client().Transport.(*http.Transport), h1Hosts: h1Hosts, h2: &http2.Transport{
 		DialTLSContext: func(context.Context, string, string, *gotls.Config) (net.Conn, error) { return nil, errHTTP1 },
 	}}
 	req, _ := http.NewRequest(http.MethodPost, srv.URL, strings.NewReader("hello"))

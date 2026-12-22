@@ -34,14 +34,14 @@ var (
 	errHTTP1         = errors.New("the server does not speak h2")
 )
 
-// chromiumH2 speaks h2 like Chromium, and goes to net/http when the server picks HTTP/1 in ALPN.
-type chromiumH2 struct {
+// browserH2 speaks h2 like a browser, and goes to net/http when the server picks HTTP/1 in ALPN.
+type browserH2 struct {
 	h2      *http2.Transport
 	h1      *http.Transport
 	h1Hosts *sync.Map
 }
 
-func (t *chromiumH2) RoundTrip(r *http.Request) (*http.Response, error) {
+func (t *browserH2) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := t.h2.RoundTrip(r)
 	if err != errHTTP1 {
 		return resp, err
@@ -58,7 +58,7 @@ func (t *chromiumH2) RoundTrip(r *http.Request) (*http.Response, error) {
 	return t.h1.RoundTrip(r)
 }
 
-func (t *chromiumH2) CloseIdleConnections() {
+func (t *browserH2) CloseIdleConnections() {
 	t.h2.CloseIdleConnections()
 	t.h1.CloseIdleConnections()
 }
@@ -72,7 +72,8 @@ type serviceTransport struct {
 		http.RoundTripper
 		CloseIdleConnections()
 	}
-	stall time.Duration
+	stall   time.Duration
+	browser http2.Browser
 }
 
 func (t *serviceTransport) IsClosed() bool { return t.ctx.Err() != nil }
@@ -97,6 +98,9 @@ func (t *serviceTransport) roundTrip(r *http.Request, release func()) (*http.Res
 	alive := t.watch(ctx, cancel)
 	r = r.WithContext(ctx)
 	r.Header = r.Header.Clone()
+	if t.browser == http2.Firefox && len(r.Header.Values("User-Agent")) == 0 {
+		r.Header.Set("User-Agent", "firefox")
+	}
 	utils.TryDefaultHeadersWith(r.Header, "fetch")
 	upload := func(body io.ReadCloser, err error) (io.ReadCloser, error) {
 		if body != nil && body != http.NoBody {
@@ -264,7 +268,7 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 		DialContext: dialTCP(false), IdleConnTimeout: net.ConnIdleTimeout,
 		MaxIdleConnsPerHost: maxConns, MaxIdleConns: maxConns, MaxConnsPerHost: maxConns,
 	}
-	t := &serviceTransport{ctx: connCtx, cancel: cancel, plain: plain, h1Hosts: h1Hosts, stall: stall}
+	t := &serviceTransport{ctx: connCtx, cancel: cancel, plain: plain, h1Hosts: h1Hosts, stall: stall, browser: tls.GetBrowser(tlsConfig.Fingerprint)}
 	defer context.AfterFunc(connCtx, t.CloseIdleConnections)
 	// No server offers h3 by ALPN over TCP, so use it only when asked for alone.
 	if !slices.Equal(tlsConfig.NextProtocol, []string{http3.NextProtoH3}) {
@@ -280,8 +284,8 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 		t.parallel = plain.Clone()
 		t.parallel.DialTLSContext, t.parallel.ForceAttemptHTTP2, t.parallel.HTTP2 = dialTCP(true), true, h2
 		dialTLS := dialTCP(true)
-		t.secure = &chromiumH2{h1: t.parallel, h1Hosts: h1Hosts, h2: &http2.Transport{
-			HTTP2: h2, Browser: http2.Chromium, IdleConnTimeout: net.ConnIdleTimeout,
+		t.secure = &browserH2{h1: t.parallel, h1Hosts: h1Hosts, h2: &http2.Transport{
+			HTTP2: h2, Browser: t.browser, IdleConnTimeout: net.ConnIdleTimeout,
 			StrictMaxConcurrentStreams: true, // One connection, like MaxConnsPerHost 1 in net/http.
 			DialTLSContext: func(ctx context.Context, network, addr string, _ *gotls.Config) (net.Conn, error) {
 				conn, err := dialTLS(ctx, network, addr)

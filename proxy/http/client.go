@@ -227,6 +227,13 @@ func (c *Client) setUpHTTPTunnel(ctx context.Context, dest net.Destination, targ
 	for _, h := range header {
 		req.Header.Set(h.Key, h.Value)
 	}
+	browser := http2.Chromium
+	if config := tls.ConfigFromStreamSettings(c.parent.StreamSettings); config != nil {
+		browser = tls.GetBrowser(config.Fingerprint)
+	}
+	if browser == http2.Firefox && len(req.Header.Values("User-Agent")) == 0 {
+		req.Header.Set("User-Agent", "firefox")
+	}
 	utils.TryDefaultHeadersWith(req.Header, "nav")
 
 	connectHTTP1 := func(rawConn net.Conn) (net.Conn, error) {
@@ -335,7 +342,7 @@ func (c *Client) setUpHTTPTunnel(ctx context.Context, dest net.Destination, targ
 	case "", "http/1.1":
 		return connectHTTP1(rawConn)
 	case "h2":
-		t := http2.Transport{Browser: http2.Chromium, DisableCompression: true, IdleConnTimeout: net.ConnIdleTimeout}
+		t := http2.Transport{Browser: browser, DisableCompression: true, IdleConnTimeout: net.ConnIdleTimeout}
 		h2clientConn, err := t.NewClientConn(rawConn)
 		if err != nil {
 			rawConn.Close()

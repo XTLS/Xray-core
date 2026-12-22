@@ -146,12 +146,20 @@ func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSet
 	}
 
 	var gotlsConfig *gotls.Config
+	browser := http2.Chromium
 
 	if tlsConfig != nil {
 		gotlsConfig = tlsConfig.GetTLSConfig(tls.WithDestination(dest))
+		browser = tls.GetBrowser(tlsConfig.Fingerprint)
+	}
+	if realityConfig != nil {
+		browser = tls.GetBrowser(realityConfig.Fingerprint)
 	}
 
 	transportConfig := streamSettings.ProtocolSettings.(*Config)
+	if browser == http2.Firefox && httpVersion != "3" {
+		transportConfig = transportConfig.withFirefoxHeaders()
+	}
 
 	dialContext := func(ctxInner context.Context) (net.Conn, error) {
 		conn, err := streamSettings.FinalMask.DialTCP(ctxInner, dest)
@@ -200,11 +208,11 @@ func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSet
 		ReadIdleTimeout: max(keepAlivePeriod, 0),
 		// Keep-alives break chunked downloads with our custom dialer.
 		DisableHTTP1KeepAlives: true,
-		Browser:                http2.Chromium, // Until there is a Firefox one, whatever the fingerprint of TLS
+		Browser:                browser,
 	}
 
 	if keepAlivePeriod == 0 {
-		httpConfig.ReadIdleTimeout = net.ChromeH2KeepAlivePeriod
+		httpConfig.ReadIdleTimeout = tls.BrowserKeepAlivePeriod(browser)
 	}
 
 	var transport http.RoundTripper
