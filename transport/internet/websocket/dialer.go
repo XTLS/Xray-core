@@ -43,7 +43,7 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 	wsSettings := streamSettings.ProtocolSettings.(*Config)
 
 	dialer := &websocket.Dialer{
-		NetDial: func(network, addr string) (net.Conn, error) {
+		NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			conn, err := streamSettings.FinalMask.DialTCP(ctx, dest)
 			if err != nil {
 				return nil, errors.New("failed to dial to dest").Base(err)
@@ -63,8 +63,8 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 		tlsConfig := tConfig.GetTLSConfig(tls.WithDestination(dest), tls.WithNextProto("http/1.1"))
 		dialer.TLSClientConfig = tlsConfig
 		if fingerprint := tls.GetFingerprint(tConfig.Fingerprint); fingerprint != nil {
-			dialer.NetDialTLSContext = func(_ context.Context, _, addr string) (net.Conn, error) {
-				// Like the NetDial in the dialer
+			dialer.NetDialTLSContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+				// Use the same handshake context for the TCP dial and uTLS.
 				pconn, err := streamSettings.FinalMask.DialTCP(ctx, dest)
 				if err != nil {
 					return nil, errors.New("failed to dial to dest").Base(err)
@@ -73,11 +73,13 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 				// TLS and apply the handshake
 				cn := tls.UClient(pconn, tlsConfig, fingerprint).(*tls.UConn)
 				if err := cn.WebsocketHandshakeContext(ctx); err != nil {
+					_ = pconn.Close()
 					errors.LogErrorInner(ctx, err, "failed to dial to "+addr)
 					return nil, err
 				}
 				if !tlsConfig.InsecureSkipVerify {
 					if err := cn.VerifyHostname(tlsConfig.ServerName); err != nil {
+						_ = pconn.Close()
 						errors.LogErrorInner(ctx, err, "failed to dial to "+addr)
 						return nil, err
 					}
