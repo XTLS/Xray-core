@@ -18,10 +18,11 @@ const (
 )
 
 type MaskDialer struct {
-	OwnerCtx context.Context
-	Source   net.Addr
-	DialTCP  func(context.Context, net.Destination) (net.Conn, error)
-	DialUDP  func(context.Context, net.Destination) (net.PacketConn, net.Addr, error)
+	OwnerCtx    context.Context
+	Source      net.Addr
+	DialTCP     func(context.Context, net.Destination) (net.Conn, error)
+	DialUDP     func(context.Context, net.Destination) (net.PacketConn, net.Addr, error)
+	DialUDPFrom func(context.Context, net.Destination, string, uint16) (net.PacketConn, net.Addr, error)
 }
 
 func (d *MaskDialer) Owner() context.Context {
@@ -118,13 +119,23 @@ func (fm FinalMask) dialBaseUDPPacket(ctx context.Context, dest net.Destination)
 	return pktConn, addr, nil
 }
 
+func (fm FinalMask) dialBaseUDPPacketFrom(ctx context.Context, dest net.Destination, network string, localPort uint16) (net.PacketConn, net.Addr, error) {
+	conn, err := dialSystemUDPFrom(ctx, dest, fm.SocketSettings, network, localPort)
+	if err != nil {
+		return nil, nil, err
+	}
+	pktConn, addr := PacketConnFromConn(conn)
+	return pktConn, addr, nil
+}
+
 func (fm FinalMask) maskDialer() *MaskDialer {
 	return &MaskDialer{
 		OwnerCtx: fm.OwnerCtx,
 		DialTCP: func(ctx context.Context, dest net.Destination) (net.Conn, error) {
 			return DialSystem(ctx, dest, fm.SocketSettings)
 		},
-		DialUDP: fm.dialBaseUDPPacket,
+		DialUDP:     fm.dialBaseUDPPacket,
+		DialUDPFrom: fm.dialBaseUDPPacketFrom,
 	}
 }
 
