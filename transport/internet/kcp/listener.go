@@ -78,9 +78,6 @@ func (l *Listener) handlePackets() {
 		n, addr, err := l.conn.ReadFrom(payload.Extend(buf.Size))
 		if err != nil {
 			payload.Release()
-			if internet.IsDatagramTooLarge(err) {
-				continue
-			}
 			return
 		}
 		payload.Resize(0, int32(n))

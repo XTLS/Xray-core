@@ -2,6 +2,7 @@ package internet
 
 import (
 	"context"
+	goerrors "errors"
 	"os"
 	"runtime"
 	"strconv"
@@ -62,7 +63,25 @@ func ListenSystemTCP(ctx context.Context, addr net.Addr, sockopt *SocketConfig) 
 //
 // xray:api:beta
 func ListenSystemUDP(ctx context.Context, addr net.Addr, sockopt *SocketConfig) (net.PacketConn, error) {
-	return effectiveListener.ListenPacket(ctx, addr, sockopt)
+	conn, err := effectiveListener.ListenPacket(ctx, addr, sockopt)
+	if udpConn, ok := conn.(*net.UDPConn); ok && runtime.GOOS == "windows" {
+		return &windowsUDPConn{udpConn}, err
+	}
+	return conn, err
+}
+
+// windowsUDPConn skips datagrams that are larger than the buffer, only Windows returns an error for them (WSAEMSGSIZE).
+type windowsUDPConn struct {
+	*net.UDPConn
+}
+
+func (c *windowsUDPConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	for {
+		n, addr, err := c.UDPConn.ReadFrom(p)
+		if !goerrors.Is(err, syscall.Errno(10040)) {
+			return n, addr, err
+		}
+	}
 }
 
 func getControlFunc(ctx context.Context, sockopt *SocketConfig, controllers []func(network, address string, c syscall.RawConn) error) func(network, address string, c syscall.RawConn) error {

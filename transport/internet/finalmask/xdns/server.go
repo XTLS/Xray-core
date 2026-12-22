@@ -9,7 +9,6 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -265,9 +264,6 @@ func (c *xdnsServer) recv() {
 		if err != nil {
 			if c.closed() {
 				return
-			}
-			if internet.IsDatagramTooLarge(err) {
-				continue
 			}
 			errors.LogErrorInner(context.Background(), err, "recv err")
 			return

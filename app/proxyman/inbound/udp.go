@@ -109,9 +109,6 @@ func (l *udpListener) readLoop() {
 		if err != nil {
 			errors.LogInfoInner(context.Background(), err, "failed to read UDP msg")
 			buffer.Release()
-			if internet.IsDatagramTooLarge(err) {
-				continue
-			}
 			return
 		}
 		buffer.Resize(0, int32(n))
