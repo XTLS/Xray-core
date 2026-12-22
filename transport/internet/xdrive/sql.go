@@ -68,12 +68,9 @@ func openSQL(stream *internet.MemoryStreamConfig, u *url.URL, n *SQLConfig, secr
 	}
 	// Both drivers upgrade the TCP connection inside their own protocol.
 	var secure *tls.Config
-	if n.GetTls() {
-		secure = &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12}
-		if cfg := xtls.ConfigFromStreamSettings(stream); cfg != nil {
-			secure = cfg.GetTLSConfig(xtls.WithDestination(dest))
-			secure.NextProtos = nil
-		}
+	if tlsCfg := xtls.ConfigFromStreamSettings(stream); tlsCfg != nil {
+		secure = tlsCfg.GetTLSConfig(xtls.WithDestination(dest))
+		secure.NextProtos = nil
 	}
 	if u.Scheme == "postgres" {
 		// pgx reads a service file before applying connection settings. Do
