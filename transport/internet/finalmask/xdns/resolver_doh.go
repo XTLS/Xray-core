@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apernet/quic-go"
@@ -16,6 +17,7 @@ import (
 	"github.com/xtls/xray-core/common"
 	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
@@ -107,32 +109,50 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *internet
 		}
 	default:
 		tlsConfig := config.TlsConfig.GetTLSConfig()
-		tr = &http.Transport{
-			ForceAttemptHTTP2: true,
-			DialTLSContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-				dest, err := net.ParseDestination("tcp:" + addr)
-				if err != nil {
-					return nil, err
-				}
-				rawConn, err := dialer.DialTCP(dialCtx, dest)
-				if err != nil {
-					return nil, err
-				}
-				conn := &dohConn{Conn: rawConn, stop: context.AfterFunc(ctx, func() { _ = rawConn.Close() })}
-				setaddr(conn.RemoteAddr())
-				var tlsConn net.Conn
-				if fingerprint := tls.GetFingerprint(config.TlsConfig.Fingerprint); fingerprint != nil {
-					tlsConn = tls.UClient(conn, tlsConfig, fingerprint)
-					err = tlsConn.(*tls.UConn).HandshakeContext(dialCtx)
-				} else {
-					tlsConn = gotls.Client(conn, tlsConfig)
-					err = tlsConn.(*gotls.Conn).HandshakeContext(dialCtx)
-				}
-				if err != nil {
-					_ = conn.Close()
-					return nil, err
-				}
-				return tlsConn, nil
+		dial := func(dialCtx context.Context, addr string) (net.Conn, error) {
+			dest, err := net.ParseDestination("tcp:" + addr)
+			if err != nil {
+				return nil, err
+			}
+			rawConn, err := dialer.DialTCP(dialCtx, dest)
+			if err != nil {
+				return nil, err
+			}
+			conn := &dohConn{Conn: rawConn, stop: context.AfterFunc(ctx, func() { _ = rawConn.Close() })}
+			setaddr(conn.RemoteAddr())
+			var tlsConn net.Conn
+			if fingerprint := tls.GetFingerprint(config.TlsConfig.Fingerprint); fingerprint != nil {
+				tlsConn = tls.UClient(conn, tlsConfig, fingerprint)
+				err = tlsConn.(*tls.UConn).HandshakeContext(dialCtx)
+			} else {
+				tlsConn = gotls.Client(conn, tlsConfig)
+				err = tlsConn.(*gotls.Conn).HandshakeContext(dialCtx)
+			}
+			if err != nil {
+				_ = conn.Close()
+				return nil, err
+			}
+			return tlsConn, nil
+		}
+		tr = &dohTransport{
+			h2: &http2.Transport{
+				Browser:         http2.Chromium,
+				IdleConnTimeout: net.ConnIdleTimeout,
+				ReadIdleTimeout: net.ChromeH2KeepAlivePeriod,
+				DialTLSContext: func(ctx context.Context, _, addr string, _ *gotls.Config) (net.Conn, error) {
+					conn, err := dial(ctx, addr)
+					if err == nil && conn.(interface{ ConnectionState() gotls.ConnectionState }).ConnectionState().NegotiatedProtocol != http2.NextProtoTLS {
+						_ = conn.Close()
+						return nil, errHTTP1
+					}
+					return conn, err
+				},
+			},
+			h1: &http.Transport{
+				ForceAttemptHTTP2: true,
+				DialTLSContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+					return dial(ctx, addr)
+				},
 			},
 		}
 	}
@@ -155,6 +175,39 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *internet
 	}
 	setaddr = r.setaddr
 	return r, nil
+}
+
+var errHTTP1 = errors.New("the DoH server does not speak h2")
+
+// dohTransport speaks h2 like Chromium. Once the server picks http/1.1 in ALPN it goes to net/http, which picks it for each connection.
+type dohTransport struct {
+	h2    *http2.Transport
+	h1    *http.Transport
+	http1 atomic.Bool
+}
+
+func (t *dohTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !t.http1.Load() {
+		resp, err := t.h2.RoundTrip(r)
+		if err != errHTTP1 {
+			return resp, err
+		}
+		t.http1.Store(true)
+		if r.GetBody != nil { // A retry of h2 may have read the body already
+			body, err := r.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			r = r.Clone(r.Context())
+			r.Body = body
+		}
+	}
+	return t.h1.RoundTrip(r)
+}
+
+func (t *dohTransport) CloseIdleConnections() {
+	t.h2.CloseIdleConnections()
+	t.h1.CloseIdleConnections()
 }
 
 // dohConn is closed together with the resolver. CloseIdleConnections skips an h2 connection whose canceled streams are not gone yet.

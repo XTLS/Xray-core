@@ -19,6 +19,7 @@ const maxFlowWindow = (1 << 31) - 1
 type inflow struct {
 	avail  int32
 	unsent int32
+	hold   int32 // if set, unsent is sent only once it is more than this, see chromiumHold
 }
 
 // init sets the initial window.
@@ -45,7 +46,11 @@ func (f *inflow) add(n int) (connAdd int32) {
 		panic("flow control update exceeds maximum window size")
 	}
 	f.unsent = int32(unsent)
-	if f.unsent < inflowMinRefresh && f.unsent < f.avail {
+	if f.hold != 0 {
+		if f.unsent <= f.hold {
+			return 0
+		}
+	} else if f.unsent < inflowMinRefresh && f.unsent < f.avail {
 		// If there aren't at least inflowMinRefresh bytes of window to send,
 		// and this update won't at least double the window, buffer the update for later.
 		return 0

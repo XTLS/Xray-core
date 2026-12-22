@@ -86,6 +86,9 @@ func (t *Transport) maxHeaderListSize() uint32 {
 		}
 	}
 	if n <= 0 {
+		if t.Browser == Chromium {
+			return chromiumMaxHeaderListSize
+		}
 		return 10 << 20
 	}
 	if n >= 0xffffffff {
@@ -212,6 +215,7 @@ type ClientConn struct {
 	wantSettingsAck  bool                     // we sent a SETTINGS frame and haven't heard back
 	goAway           *GoAwayFrame             // if non-nil, the GoAwayFrame we received
 	goAwayDebug      string                   // goAway frame's debug data, retained as a string
+	refundOnArrival  bool                     // see http2Config
 	streams          map[uint32]*clientStream // client-initiated
 	streamsReserved  int                      // incr by ReserveNewRequest; decr on RoundTrip
 	nextStreamID     uint32
@@ -289,6 +293,7 @@ type clientStream struct {
 
 	trace         *httptrace.ClientTrace // or nil
 	ID            uint32
+	alone         bool // no other stream was open when it started
 	bufPipe       pipe // buffered pipe with the flow-controlled response payload
 	requestedGzip bool
 	isHead        bool
@@ -532,6 +537,9 @@ func (t *Transport) newClientConn(c net.Conn, singleUse bool, internalStateHook 
 	if maxHeaderTableSize != initialHeaderTableSize {
 		initialSettings = append(initialSettings, Setting{ID: SettingHeaderTableSize, Val: maxHeaderTableSize})
 	}
+	if t.Browser == Chromium {
+		initialSettings = chromiumSettings(&conf, t.maxHeaderListSize())
+	}
 
 	cc.bw.Write(clientPreface)
 	cc.fr.WriteSettings(initialSettings...)
@@ -539,6 +547,9 @@ func (t *Transport) newClientConn(c net.Conn, singleUse bool, internalStateHook 
 		cc.fr.WriteWindowUpdate(0, uint32(diff))
 	}
 	cc.inflow.init(conf.MaxUploadBufferPerConnection)
+	if cc.refundOnArrival = conf.refundOnArrival; cc.refundOnArrival {
+		cc.inflow.hold = chromiumHold(conf.MaxUploadBufferPerConnection)
+	}
 	cc.bw.Flush()
 	if cc.werr != nil {
 		cc.Close()
@@ -1265,7 +1276,7 @@ func (cs *clientStream) encodeAndWriteHeaders(req *http.Request) error {
 	// sent by writeRequestBody below, along with any Trailers,
 	// again in form HEADERS{1}, CONTINUATION{0,})
 	cc.hbuf.Reset()
-	res, err := encodeRequestHeaders(req, cs.requestedGzip, cc.peerMaxHeaderListSize, func(name, value string) {
+	res, err := encodeRequestHeaders(req, cs.requestedGzip, cc.t.Browser, cc.peerMaxHeaderListSize, func(name, value string) {
 		cc.writeHeader(name, value)
 	})
 	if err != nil {
@@ -1276,12 +1287,18 @@ func (cs *clientStream) encodeAndWriteHeaders(req *http.Request) error {
 	// Write the request.
 	endStream := !res.HasBody && !res.HasTrailers
 	cs.sentHeaders = true
-	err = cc.writeHeaders(cs.ID, endStream, int(cc.maxFrameSize), hdrs)
+	var priority PriorityParam
+	if cc.t.Browser == Chromium {
+		priority = chromiumPriority(req.Header.Get("Priority"))
+		// Next to open streams it is an equal sibling, so it does not take over the older ones
+		priority.Exclusive = cs.alone
+	}
+	err = cc.writeHeaders(cs.ID, endStream, int(cc.maxFrameSize), hdrs, priority)
 	traceWroteHeaders(cs.trace)
 	return err
 }
 
-func encodeRequestHeaders(req *http.Request, addGzipHeader bool, peerMaxHeaderListSize uint64, headerf func(name, value string)) (httpcommon.EncodeHeadersResult, error) {
+func encodeRequestHeaders(req *http.Request, addGzipHeader bool, browser Browser, peerMaxHeaderListSize uint64, headerf func(name, value string)) (httpcommon.EncodeHeadersResult, error) {
 	return httpcommon.EncodeHeaders(req.Context(), httpcommon.EncodeHeadersParam{
 		Request: httpcommon.Request{
 			Header:              req.Header,
@@ -1294,6 +1311,7 @@ func encodeRequestHeaders(req *http.Request, addGzipHeader bool, peerMaxHeaderLi
 		AddGzipHeader:         addGzipHeader,
 		PeerMaxHeaderListSize: peerMaxHeaderListSize,
 		DefaultUserAgent:      defaultUserAgent,
+		Browser:               browser,
 	}, headerf)
 }
 
@@ -1436,22 +1454,28 @@ func (cc *ClientConn) awaitOpenSlotForStreamLocked(cs *clientStream) error {
 }
 
 // requires cc.wmu be held
-func (cc *ClientConn) writeHeaders(streamID uint32, endStream bool, maxFrameSize int, hdrs []byte) error {
+func (cc *ClientConn) writeHeaders(streamID uint32, endStream bool, maxFrameSize int, hdrs []byte, priority PriorityParam) error {
 	first := true // first frame written (HEADERS is first, then CONTINUATION)
 	for len(hdrs) > 0 && cc.werr == nil {
+		n := maxFrameSize
+		if first && !priority.IsZero() {
+			n -= 5 // the priority goes into the same frame
+		}
 		chunk := hdrs
-		if len(chunk) > maxFrameSize {
-			chunk = chunk[:maxFrameSize]
+		if len(chunk) > n {
+			chunk = chunk[:n]
 		}
 		hdrs = hdrs[len(chunk):]
 		endHeaders := len(hdrs) == 0
 		if first {
-			cc.fr.WriteHeaders(HeadersFrameParam{
+			param := HeadersFrameParam{
 				StreamID:      streamID,
 				BlockFragment: chunk,
 				EndStream:     endStream,
 				EndHeaders:    endHeaders,
-			})
+				Priority:      priority,
+			}
+			cc.fr.WriteHeaders(param)
 			first = false
 		} else {
 			cc.fr.WriteContinuation(streamID, endHeaders, chunk)
@@ -1473,9 +1497,8 @@ var (
 )
 
 const (
-	// Match Xray's relay chunks
-	// https://github.com/XTLS/Xray-core/blob/5d8b20239ff6/common/buf/buffer.go#L11-L14
-	maxStreamBuffer      = 8 << 10
+	// Chromium sends no DATA over this, with the frame header it is one full TLS record
+	maxStreamBuffer      = minMaxFrameSize - frameHeaderLen
 	maxKnownLengthBuffer = 128 << 10
 )
 
@@ -1495,7 +1518,7 @@ func (cs *clientStream) frameScratchBufferLen(maxFrameSize int) int {
 }
 
 // Keep streams from retaining larger buffers used by previous requests.
-// Pool upper bounds are 8, 16, 32, 64 and 128 KiB.
+// Pool upper bounds are 1, 2, 4, 8 and 16 times maxStreamBuffer.
 var bufPools [5]sync.Pool // of *[]byte
 
 func bufPoolIndex(size int) int {
@@ -1624,7 +1647,7 @@ func (cs *clientStream) writeRequestBody(req *http.Request) (err error) {
 	// Two ways to send END_STREAM: either with trailers, or
 	// with an empty DATA frame.
 	if len(trls) > 0 {
-		err = cc.writeHeaders(cs.ID, true, maxFrameSize, trls)
+		err = cc.writeHeaders(cs.ID, true, maxFrameSize, trls, PriorityParam{})
 	} else {
 		err = cc.fr.WriteData(cs.ID, true, nil)
 	}
@@ -1726,8 +1749,12 @@ type resAndError struct {
 func (cc *ClientConn) addStreamLocked(cs *clientStream) {
 	cs.flow.conn = &cc.flow
 	cs.inflow.init(cc.initialStreamRecvWindowSize)
+	if cc.t.Browser == Chromium {
+		cs.inflow.hold = chromiumHold(cc.initialStreamRecvWindowSize)
+	}
 	cs.ID = cc.nextStreamID
 	cc.nextStreamID += 2
+	cs.alone = len(cc.streams) == 0
 	cc.streams[cs.ID] = cs
 	if cs.ID == 0 {
 		panic("assigned stream ID 0")
@@ -2240,8 +2267,10 @@ func (b transportResponseBody) Read(p []byte) (n int, err error) {
 	}
 
 	cc.mu.Lock()
-	connAdd := cc.inflow.add(n)
-	var streamAdd int32
+	var connAdd, streamAdd int32
+	if !cc.refundOnArrival {
+		connAdd = cc.inflow.add(n)
+	}
 	if err == nil { // No need to refresh if the stream is over or failed.
 		streamAdd = cs.inflow.add(n)
 	}
@@ -2271,7 +2300,7 @@ func (b transportResponseBody) Close() error {
 	cs.abortStream(errClosedResponseBody)
 
 	unread := cs.bufPipe.Len()
-	if unread > 0 {
+	if unread > 0 && !cc.refundOnArrival {
 		cc.mu.Lock()
 		// Return connection-level flow control.
 		connAdd := cc.inflow.add(unread)
@@ -2386,7 +2415,14 @@ func (rl *clientConnReadLoop) processData(f *DataFrame) error {
 			}
 		}
 
-		sendConn := cc.inflow.add(refund)
+		connRefund := refund
+		if cc.refundOnArrival {
+			// Chromium gives the window of the connection back when the data is read. A proxy has streams that nobody
+			// reads for a while, and with 15 MiB a few of them would stop the rest, so it goes back on arrival here.
+			// What the streams hold is limited by their own windows.
+			connRefund = int(f.Length)
+		}
+		sendConn := cc.inflow.add(connRefund)
 		var sendStream int32
 		if !didReset {
 			sendStream = cs.inflow.add(refund)

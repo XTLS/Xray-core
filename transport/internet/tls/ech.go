@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/common/crypto"
+	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/session"
-	"golang.org/x/net/http2"
 
 	"github.com/miekg/dns"
 	"github.com/xtls/xray-core/common/errors"
@@ -195,6 +195,7 @@ func dnsQuery(server string, domain string, sockopt *internet.SocketConfig) ([]b
 			// All traffic sent by core should via xray's internet.DialSystem
 			// This involves the behavior of some Android VPN GUI clients
 			tr := &http2.Transport{
+				Browser:         http2.Chromium,
 				IdleConnTimeout: net.ConnIdleTimeout,
 				ReadIdleTimeout: net.ChromeH2KeepAlivePeriod,
 				DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
