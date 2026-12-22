@@ -60,10 +60,38 @@ does not fall back to plaintext. An explicit `tlsSettings.serverName`
 overrides the endpoint hostname. A literal endpoint IP without a name
 override is checked against the certificate IP SAN and sends no SNI.
 
-MySQL upgrades within its protocol. Encrypted PostgreSQL connections require
+MySQL reads the greeting and sends SSLRequest before handing the connection
+to Xray's TLS client. SQL uses standard TLS, not browser fingerprint
+emulation. Only the protocol negotiation precedes TLS; the login
+response is sent inside the encrypted channel when TLS is configured.
+
+For MySQL, use a maintained release with modern TLS support. MySQL 8.0.28
+was the oldest version tested successfully over TLS, not a hard version
+check. The stock MySQL 5.7.44 image failed TLS negotiation with Go 1.27.5.
+Upgrade the server rather than weakening TLS or switching to plaintext.
+
+Encrypted PostgreSQL connections require
 PostgreSQL 17+ with direct TLS. XDRIVE sets ALPN to `postgresql` automatically
 and rejects the connection if the server does not negotiate it.
-The dial timeout is five seconds and each SQL operation has a ten-second deadline.
+Dial and login share a five-second timeout. SQL operations have a ten-second deadline.
+
+On checkout after at least one second idle, the pool checks the connection
+with MySQL COM_PING or PostgreSQL Sync (two-second limit). This is not a
+background keepalive. A failed check discards the connection before executing
+the statement. Only statement preparation and reads that have not yet
+returned results can be retried on transport failure. A disconnect during a write can still fail the operation;
+XDRIVE does not automatically replay an ambiguous write.
+
+The internal wire clients support only XDRIVE's prepared statements and
+binary results, not arbitrary SQL or driver options. They use Go's
+`database/sql` connection pool without registering a global driver.
+
+- MySQL Classic: use `caching_sha2_password` over TLS. Full authentication
+  requires TLS; there is no RSA key exchange on a plaintext connection.
+  `mysql_native_password` is also supported where available.
+- PostgreSQL: use SCRAM-SHA-256 (up to 1,000,000 iterations). Supply an
+  already normalized password if it requires SASLprep. Password messages
+  are accepted only over TLS. MD5 and SCRAM-PLUS are not supported.
 
 Restrict network access to peers. Use authenticated end-to-end encryption
 above XDRIVE: database TLS does not protect stored objects from the operator. Logs and backups can retain deleted data.
@@ -214,7 +242,12 @@ Set `XRAY_XDRIVE_SQL_ENDPOINT`, `XRAY_XDRIVE_SQL_DATABASE`,
 test database with TLS trusted by the system. The account needs server permissions and
 CREATE if the table is absent. Run
 `go test ./transport/internet/xdrive -run TestSQL` from the repository root.
-Repeat with each database endpoint. To test a front, set
+Repeat with each database endpoint. For MySQL, allow room in
+`max_allowed_packet` for the 16 MiB segment plus protocol overhead
+in `TestSQLMaxSegment` (64 MiB was used in testing). To test a front, set
 `XRAY_XDRIVE_SQL_ADDRESS` to `host:port`. Optional
 `XRAY_XDRIVE_SQL_SERVER_NAME` overrides the TLS name.
+For an isolated test server, `XRAY_XDRIVE_SQL_CERT_SHA256` pins the leaf
+certificate (64 hexadecimal digits). To exercise plaintext on an isolated
+loopback test database, set `XRAY_XDRIVE_SQL_PLAINTEXT=1` instead.
 Each integration test uses a random folder and removes it on completion.

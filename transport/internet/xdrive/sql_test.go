@@ -3,13 +3,17 @@ package xdrive
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
+	stdnet "net"
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/tls"
+	"github.com/xtls/xray-core/transport/internet/xdrive/internal/sqlwire"
 )
 
 func TestSQLConfig(t *testing.T) {
@@ -21,6 +25,10 @@ func TestSQLConfig(t *testing.T) {
 	defer store.Close()
 	if n := sqlOptions(c); !n.GetAutoCreateTable() {
 		t.Fatal("expected automatic table creation")
+	}
+	if other, err := newSQLStorage(&internet.MemoryStreamConfig{SecurityType: "invalid"}, c); err == nil {
+		other.Close()
+		t.Fatal("unexpected plaintext fallback")
 	}
 	key := shareKey(nil, c)
 	c.Sql.Endpoint = "mysql://localhost:3306"
@@ -47,6 +55,36 @@ func TestSQLConfig(t *testing.T) {
 	}
 }
 
+func TestSQLCancelLogin(t *testing.T) {
+	client, server := stdnet.Pipe()
+	defer server.Close()
+	defer client.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	connector := sqlwire.Connector{
+		User: "test", Password: "test", Database: "test",
+		Dial: func(context.Context) (stdnet.Conn, error) { return client, nil },
+	}
+	done := make(chan error, 1)
+	go func() { _, err := connector.Connect(ctx); done <- err }()
+	// Sending just one header byte ensures login is blocked in a packet read.
+	if err := server.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.Write([]byte{10}); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("login succeeded after cancellation")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancellation did not interrupt login")
+	}
+}
+
 func testSQL(t testing.TB) *sqlStorage {
 	t.Helper()
 	endpoint := os.Getenv("XRAY_XDRIVE_SQL_ENDPOINT")
@@ -55,7 +93,17 @@ func testSQL(t testing.TB) *sqlStorage {
 	}
 	m := &SQLConfig{Endpoint: endpoint, Name: os.Getenv("XRAY_XDRIVE_SQL_DATABASE")}
 	secure := &tls.Config{UseSystemCa: true, ServerName: os.Getenv("XRAY_XDRIVE_SQL_SERVER_NAME")}
+	if pin := os.Getenv("XRAY_XDRIVE_SQL_CERT_SHA256"); pin != "" {
+		hash, err := hex.DecodeString(pin)
+		if err != nil || len(hash) != 32 {
+			t.Fatal("invalid test certificate SHA-256")
+		}
+		secure.PinnedPeerCertSha256 = [][]byte{hash}
+	}
 	stream := &internet.MemoryStreamConfig{SecuritySettings: secure}
+	if os.Getenv("XRAY_XDRIVE_SQL_PLAINTEXT") == "1" {
+		stream.SecuritySettings = nil
+	}
 	if addr := os.Getenv("XRAY_XDRIVE_SQL_ADDRESS"); addr != "" {
 		dest, err := net.ParseDestination("tcp:" + addr)
 		if err != nil {
@@ -183,5 +231,19 @@ func TestSQLReplaceEmpty(t *testing.T) {
 		if got, err := s.Get(t.Context(), key); err != nil || !bytes.Equal(got, value) {
 			t.Fatalf("read after upsert: %x %v", got, err)
 		}
+	}
+}
+
+// A full segment crosses the MySQL 24-bit packet boundary in both directions.
+func TestSQLMaxSegment(t *testing.T) {
+	s := testSQL(t)
+	key := sessionPrefix(newSessionID())
+	data := bytes.Repeat([]byte{0, 0xff, 39, 92}, maxSegmentBytes/4)
+	if err := s.Put(t.Context(), key, data); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(t.Context(), key)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("full segment: got %d bytes: %v", len(got), err)
 	}
 }

@@ -2,7 +2,6 @@ package xdrive
 
 import (
 	"context"
-	"crypto/tls"
 	"database/sql"
 	"errors"
 	"net"
@@ -14,11 +13,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/go-sql-driver/mysql"
-	"github.com/lib/pq"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
 	xtls "github.com/xtls/xray-core/transport/internet/tls"
+	"github.com/xtls/xray-core/transport/internet/xdrive/internal/sqlwire"
 )
 
 // Accept only an authority. Credentials, database and transport policy are
@@ -49,23 +47,6 @@ func sqlEndpoint(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// lib/pq uses DialContext when available and requires both legacy methods.
-type postgresDialer func(context.Context, string, string) (net.Conn, error)
-
-func (d postgresDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	return d(ctx, network, addr)
-}
-
-func (d postgresDialer) Dial(network, addr string) (net.Conn, error) {
-	return d(context.Background(), network, addr)
-}
-
-func (d postgresDialer) DialTimeout(network, addr string, timeout time.Duration) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	return d(ctx, network, addr)
-}
-
 func openSQL(stream *internet.MemoryStreamConfig, u *url.URL, n *SQLConfig, secrets []string) (*sql.DB, error) {
 	dest, err := xnet.ParseDestination("tcp:" + u.Host)
 	if err != nil {
@@ -78,61 +59,35 @@ func openSQL(stream *internet.MemoryStreamConfig, u *url.URL, n *SQLConfig, secr
 		stream = new(*stream)
 		stream.Destination = nil
 	}
-	var secure *tls.Config
-	if cfg := xtls.ConfigFromStreamSettings(stream); cfg != nil {
-		secure = cfg.GetTLSConfig(xtls.WithDestination(dest))
-		if u.Scheme == "postgres" {
-			secure.NextProtos = []string{"postgresql"}
-		} else {
-			secure.NextProtos = nil
-		}
+	connect := serviceDial(context.Background(), stream, func(_ context.Context, conn net.Conn, _ xnet.Destination) (net.Conn, error) {
+		return conn, nil
+	})
+	c := &sqlwire.Connector{
+		Dial:     func(ctx context.Context) (net.Conn, error) { return connect(ctx, "tcp", u.Host) },
+		Postgres: u.Scheme == "postgres", Database: n.Name,
+		User: secrets[0], Password: secrets[1],
 	}
-	connect := serviceDial(context.Background(), stream, func(ctx context.Context, conn net.Conn, _ xnet.Destination) (net.Conn, error) {
-		if u.Scheme == "postgres" && secure != nil {
-			client := tls.Client(conn, secure)
+	if cfg := xtls.ConfigFromStreamSettings(stream); cfg != nil {
+		secure := cfg.GetTLSConfig(xtls.WithDestination(dest))
+		secure.NextProtos = nil
+		if c.Postgres {
+			secure.NextProtos = []string{"postgresql"}
+		}
+		// The dialect determines when TLS starts. Xray owns SNI, trust and ALPN.
+		c.TLS = func(ctx context.Context, raw net.Conn) (net.Conn, error) {
+			client := xtls.Client(raw, secure).(xtls.Interface)
 			if err := client.HandshakeContext(ctx); err != nil {
-				conn.Close()
 				return nil, err
 			}
-			if client.ConnectionState().NegotiatedProtocol != "postgresql" {
-				conn.Close()
+			if c.Postgres && client.NegotiatedProtocol() != "postgresql" {
 				return nil, errors.New("PostgreSQL direct TLS requires postgresql ALPN")
 			}
 			return client, nil
 		}
-		return conn, nil
-	})
-	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		return connect(ctx, "tcp", u.Host)
+	} else if stream.SecurityType != "" || stream.SecuritySettings != nil {
+		return nil, errors.New("SQL transport requires TLS or no security settings")
 	}
-	if u.Scheme == "postgres" {
-		// The dialer completes TLS before pq sends credentials. No DSN or
-		// environment overrides, global TLS registry or plaintext retry.
-		connector, err := pq.NewConnectorConfig(pq.Config{
-			Host: u.Hostname(), Port: uint16(dest.Port), Database: n.Name,
-			User: secrets[0], Password: secrets[1], ConnectTimeout: 5 * time.Second,
-			SSLMode: pq.SSLModeDisable,
-		})
-		if err != nil {
-			return nil, err
-		}
-		connector.Dialer(postgresDialer(dial))
-		return sql.OpenDB(connector), nil
-	}
-	cfg := mysql.NewConfig()
-	cfg.Net, cfg.Addr, cfg.DBName = "tcp", u.Host, n.Name
-	cfg.User, cfg.Passwd = secrets[0], secrets[1]
-	cfg.DialFunc, cfg.TLS = dial, secure
-	cfg.Timeout = 5 * time.Second
-	cfg.ReadTimeout, cfg.WriteTimeout = 10*time.Second, 10*time.Second
-	cfg.Logger = &mysql.NopLogger{}
-	connector, err := mysql.NewConnector(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return sql.OpenDB(connector), nil
+	return sql.OpenDB(c), nil
 }
 
 // Only fixed internal templates use '?' markers, never literals or user SQL.
@@ -360,16 +315,11 @@ func (s *sqlStorage) createMissingTable(ctx context.Context, cause error) error 
     payload BYTEA NOT NULL,
     PRIMARY KEY (folder, dir, name)
 )`
-	if s.postgres {
-		var e *pq.Error
-		if !errors.As(cause, &e) || e.Code != "42P01" {
-			return cause
-		}
-	} else {
-		var e *mysql.MySQLError
-		if !errors.As(cause, &e) || e.Number != 1146 {
-			return cause
-		}
+	var e *sqlwire.ServerError
+	if !errors.As(cause, &e) || (s.postgres && e.Code != "42P01") || (!s.postgres && e.Code != "1146") {
+		return cause
+	}
+	if !s.postgres {
 		ddl = `CREATE TABLE IF NOT EXISTS xdrive_objects (
     folder VARBINARY(128) NOT NULL,
     dir VARBINARY(128) NOT NULL,
@@ -383,7 +333,7 @@ func (s *sqlStorage) createMissingTable(ctx context.Context, cause error) error 
 	_, err := s.db.ExecContext(ctx, ddl)
 	// Two peers can race in PostgreSQL's catalog even with IF NOT EXISTS.
 	// Retry the original operation once; it still fails if the table is absent.
-	var pg *pq.Error
+	var pg *sqlwire.ServerError
 	if s.postgres && errors.As(err, &pg) && (pg.Code == "42P07" || (pg.Code == "23505" && pg.Constraint == "pg_type_typname_nsp_index")) {
 		return nil
 	}
