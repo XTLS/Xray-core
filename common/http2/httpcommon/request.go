@@ -5,12 +5,15 @@
 package httpcommon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http/httptrace"
 	"net/textproto"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,6 +50,47 @@ type EncodeHeadersParam struct {
 	// DefaultUserAgent is the User-Agent header to send when the request
 	// neither contains a User-Agent nor disables it.
 	DefaultUserAgent string
+
+	// Browser is whose order the pseudo-headers and headers are in.
+	Browser Browser
+}
+
+// Browser is whose HTTP/2 a client looks like.
+type Browser uint8
+
+const (
+	Golang Browser = iota
+	Chromium
+)
+
+// chromiumOrder is the order in which Chromium sends the headers of a fetch(). Others go after cache-control.
+var chromiumOrder = []string{
+	"pragma", "cache-control", "", "sec-ch-ua-platform", "user-agent", "sec-ch-ua", "dnt", "content-type", "sec-ch-ua-mobile",
+	"accept", "origin", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "referer", "accept-encoding", "accept-language",
+	"cookie", "priority",
+}
+
+func headerKeys(param *EncodeHeadersParam) []string {
+	keys := slices.Collect(maps.Keys(param.Request.Header))
+	if param.Browser == Chromium {
+		if _, ok := param.Request.Header["Accept-Encoding"]; param.AddGzipHeader && !ok {
+			keys = append(keys, "Accept-Encoding")
+		}
+		rank := func(k string) int {
+			if i := slices.Index(chromiumOrder, strings.ToLower(k)); i >= 0 {
+				return i
+			}
+			return slices.Index(chromiumOrder, "")
+		}
+		ranks := make(map[string]int, len(keys))
+		for _, k := range keys {
+			ranks[k] = rank(k)
+		}
+		slices.SortFunc(keys, func(a, b string) int {
+			return cmp.Or(cmp.Compare(ranks[a], ranks[b]), cmp.Compare(a, b))
+		})
+	}
+	return keys
 }
 
 // EncodeHeadersResult is the result of EncodeHeaders.
@@ -127,21 +171,31 @@ func EncodeHeaders(ctx context.Context, param EncodeHeadersParam, headerf func(n
 		return res, err
 	}
 
+	keys := headerKeys(&param)
 	enumerateHeaders := func(f func(name, value string)) {
 		// 8.1.2.3 Request Pseudo-Header Fields
 		// The :path pseudo-header field includes the path and query parts of the
 		// target URI (the path-absolute production and optionally a '?' character
 		// followed by the query production, see Sections 3.3 and 3.4 of
 		// [RFC3986]).
-		f(":authority", host)
 		m := req.Method
 		if m == "" {
 			m = "GET"
 		}
-		f(":method", m)
-		if !isNormalConnect {
-			f(":path", path)
-			f(":scheme", req.URL.Scheme)
+		if param.Browser == Chromium {
+			f(":method", m)
+			f(":authority", host)
+			if !isNormalConnect {
+				f(":scheme", req.URL.Scheme)
+				f(":path", path)
+			}
+		} else {
+			f(":authority", host)
+			f(":method", m)
+			if !isNormalConnect {
+				f(":path", path)
+				f(":scheme", req.URL.Scheme)
+			}
 		}
 		if protocol != "" {
 			f(":protocol", protocol)
@@ -150,8 +204,17 @@ func EncodeHeaders(ctx context.Context, param EncodeHeadersParam, headerf func(n
 			f("trailer", trailers)
 		}
 
+		sendContentLength := shouldSendReqContentLength(req.Method, req.ActualContentLength)
+		if sendContentLength && param.Browser == Chromium {
+			f("content-length", strconv.FormatInt(req.ActualContentLength, 10))
+		}
+
 		var didUA bool
-		for k, vv := range req.Header {
+		for _, k := range keys {
+			vv := req.Header[k]
+			if param.Browser == Chromium && param.AddGzipHeader && k == "Accept-Encoding" {
+				vv = append(slices.Clip(vv), "gzip")
+			}
 			if asciiEqualFold(k, "host") || asciiEqualFold(k, "content-length") {
 				// Host is :authority, already sent.
 				// Content-Length is automatic, set below.
@@ -211,10 +274,10 @@ func EncodeHeaders(ctx context.Context, param EncodeHeadersParam, headerf func(n
 				f(k, v)
 			}
 		}
-		if shouldSendReqContentLength(req.Method, req.ActualContentLength) {
+		if sendContentLength && param.Browser != Chromium {
 			f("content-length", strconv.FormatInt(req.ActualContentLength, 10))
 		}
-		if param.AddGzipHeader {
+		if param.AddGzipHeader && param.Browser != Chromium {
 			f("accept-encoding", "gzip")
 		}
 		if !didUA {

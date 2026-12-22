@@ -1,0 +1,60 @@
+package http2
+
+import (
+	"github.com/xtls/xray-core/common/http2/httpcommon"
+	"github.com/xtls/xray-core/common/http2/httpsfv"
+)
+
+// Browser is whose HTTP/2 a client looks like, that of Go by default.
+type Browser = httpcommon.Browser
+
+const Chromium = httpcommon.Chromium
+
+// What Chromium 159 sends on a new connection, see net/http/http_network_session.cc and net/spdy/spdy_session.cc.
+const (
+	chromiumHeaderTableSize   = 64 << 10
+	chromiumStreamWindow      = 6 << 20
+	chromiumConnWindow        = 15 << 20
+	chromiumMaxHeaderListSize = 256 << 10
+)
+
+// chromiumPriority is what Chromium puts on the HEADERS for the urgency in the priority header, the u=1 of a fetch() if there is none.
+func chromiumPriority(header string) PriorityParam {
+	u := int64(1)
+	httpsfv.ParseDictionary(header, func(key, val, _ string) {
+		if v, ok := httpsfv.ParseInteger(val); key == "u" && ok && v >= 0 && v <= 7 {
+			u = min(v, 5) // Chromium has nothing below the u=5 of THROTTLED, so the weight is never 0 and HEADERS always has the priority
+		}
+	})
+	return PriorityParam{Exclusive: true, Weight: uint8(255.9 / 7 * float64(7-u))} // Spdy3PriorityToHttp2Weight, minus one on the wire
+}
+
+// chromiumHold is how much of a window is kept before it is given back. Chromium keeps half and gives back what is over it,
+// so the rest on the way is never enough for a second update and only half of the window is used per round trip.
+// A bit less than half gives two updates per round trip, as many per byte as in Chromium.
+func chromiumHold(window int32) int32 {
+	return window/2 - window/64
+}
+
+func (conf *http2Config) setChromiumDefaults() {
+	setDefault(&conf.MaxDecoderHeaderTableSize, 1, conf.MaxDecoderHeaderTableSize, chromiumHeaderTableSize)
+	setDefault(&conf.MaxReadFrameSize, 1, conf.MaxReadFrameSize, minMaxFrameSize)
+	setDefault(&conf.MaxUploadBufferPerStream, 1, conf.MaxUploadBufferPerStream, chromiumStreamWindow)
+	if conf.MaxUploadBufferPerConnection < initialWindowSize { // One that is set is a limit for what the connection holds
+		conf.MaxUploadBufferPerConnection = chromiumConnWindow
+		conf.refundOnArrival = true
+	}
+}
+
+// chromiumSettings returns the settings in the order of Chromium. MAX_FRAME_SIZE is only there if it is not the default.
+func chromiumSettings(conf *http2Config, maxHeaderListSize uint32) []Setting {
+	s := []Setting{
+		{ID: SettingHeaderTableSize, Val: conf.MaxDecoderHeaderTableSize},
+		{ID: SettingEnablePush, Val: 0},
+		{ID: SettingInitialWindowSize, Val: uint32(conf.MaxUploadBufferPerStream)},
+	}
+	if conf.MaxReadFrameSize != minMaxFrameSize {
+		s = append(s, Setting{ID: SettingMaxFrameSize, Val: conf.MaxReadFrameSize})
+	}
+	return append(s, Setting{ID: SettingMaxHeaderListSize, Val: maxHeaderListSize})
+}

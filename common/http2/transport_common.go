@@ -100,6 +100,10 @@ type Transport struct {
 	// Deprecated: Use [http.Transport.Protocols] instead.
 	AllowHTTP bool
 
+	// Browser is whose HTTP/2 this one looks like: the settings and windows, when the windows are given back,
+	// the priority of requests and the order of headers. What is set in HTTP2 still applies.
+	Browser Browser
+
 	// MaxHeaderListSize is the http2 SETTINGS_MAX_HEADER_LIST_SIZE to
 	// send in the initial settings frame. It is how many bytes
 	// of response headers are allowed. Unlike the http2 spec, zero here
