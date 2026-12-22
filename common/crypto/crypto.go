@@ -10,9 +10,7 @@ import (
 
 // [,)
 func RandBetween(from int64, to int64) int64 {
-	if from > to {
-		from, to = to, from
-	}
+	from, to = min(from, to), max(from, to)
 	if d := to - from; d == 0 || d == 1 {
 		return from
 	}
@@ -24,9 +22,7 @@ func RandBetween(from int64, to int64) int64 {
 func RandBytesBetween(b []byte, from, to byte) {
 	common.Must2(rand.Read(b))
 
-	if from > to {
-		from, to = to, from
-	}
+	from, to = min(from, to), max(from, to)
 
 	if to-from == 255 {
 		return

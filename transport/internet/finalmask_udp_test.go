@@ -349,10 +349,7 @@ func TestPacketConnReadWrite(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			mask := c.mask
-			layers := c.layers
-			if layers <= 0 {
-				layers = 1
-			}
+			layers := max(c.layers, 1)
 			masks := make([]internet.UDPMask, 0, layers)
 			for i := 0; i < layers; i++ {
 				masks = append(masks, mask)

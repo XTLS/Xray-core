@@ -642,9 +642,7 @@ func (b *bandwidthSampler) OnCongestionEvent(
 			maxSendRate = max(maxSendRate, sample.sendRate)
 		}
 		inflightSample := b.totalBytesAcked - lastAckedPacketSendState.totalBytesAcked
-		if inflightSample > eventSample.sampleMaxInflight {
-			eventSample.sampleMaxInflight = inflightSample
-		}
+		eventSample.sampleMaxInflight = max(eventSample.sampleMaxInflight, inflightSample)
 	}
 
 	if !lastLostPacketSendState.isValid {

@@ -597,16 +597,10 @@ type GRPCConfig struct {
 }
 
 func (g *GRPCConfig) Build() (proto.Message, error) {
-	if g.IdleTimeout <= 0 {
-		g.IdleTimeout = 0
-	}
-	if g.HealthCheckTimeout <= 0 {
-		g.HealthCheckTimeout = 0
-	}
-	if g.InitialWindowsSize < 0 {
-		// default window size of gRPC-go
-		g.InitialWindowsSize = 0
-	}
+	g.IdleTimeout = max(g.IdleTimeout, 0)
+	g.HealthCheckTimeout = max(g.HealthCheckTimeout, 0)
+	// default window size of gRPC-go
+	g.InitialWindowsSize = max(g.InitialWindowsSize, 0)
 
 	return &grpc.Config{
 		Authority:           g.Authority,

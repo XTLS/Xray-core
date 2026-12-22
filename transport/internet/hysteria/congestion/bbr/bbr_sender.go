@@ -662,13 +662,10 @@ func (b *bbrSender) bandwidthEstimate() Bandwidth {
 
 func (b *bbrSender) bandwidthForPacer() congestion.ByteCount {
 	bps := congestion.ByteCount(float64(b.PacingRate()) / float64(BytesPerSecond))
-	if bps < minBps {
-		// We need to make sure that the bandwidth value for pacer is never zero,
-		// otherwise it will go into an edge case where HasPacingBudget = false
-		// but TimeUntilSend is before, causing the quic-go send loop to go crazy and get stuck.
-		return minBps
-	}
-	return bps
+	// We need to make sure that the bandwidth value for pacer is never zero,
+	// otherwise it will go into an edge case where HasPacingBudget = false
+	// but TimeUntilSend is before, causing the quic-go send loop to go crazy and get stuck.
+	return max(bps, minBps)
 }
 
 // Returns the current estimate of the RTT of the connection.  Outside of the

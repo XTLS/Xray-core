@@ -45,10 +45,7 @@ func capped(value uint32, fallback, limit int) int {
 	if value == 0 {
 		return fallback
 	}
-	if uint64(value) > uint64(limit) {
-		return limit
-	}
-	return int(value)
+	return int(min(uint64(value), uint64(limit)))
 }
 
 func paramsFromConfig(c *Config) params {
@@ -62,9 +59,7 @@ func paramsFromConfig(c *Config) params {
 		sessionTTL:      seconds(c.SessionTtlSeconds, defaultSessionTTL),
 		concurrency:     capped(c.Concurrency, defaultConcurrency, maxConcurrency),
 	}
-	if p.maxPollInterval < p.minPollInterval {
-		p.maxPollInterval = p.minPollInterval
-	}
+	p.maxPollInterval = max(p.maxPollInterval, p.minPollInterval)
 	return p
 }
 

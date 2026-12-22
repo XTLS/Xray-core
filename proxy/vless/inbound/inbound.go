@@ -416,9 +416,7 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 					for i := 4; i <= 8; i++ { // 5 -> 9
 						if firstBytes[i] == '/' && firstBytes[i-1] == ' ' {
 							search := len(firstBytes)
-							if search > 64 {
-								search = 64 // up to about 60
-							}
+							search = min(search, 64) // up to about 60
 							for j := i + 1; j < search; j++ {
 								k := firstBytes[j]
 								if k == '\r' || k == '\n' { // avoid logging \r or \n

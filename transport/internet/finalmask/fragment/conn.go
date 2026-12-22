@@ -44,18 +44,14 @@ func (c *fragmentConn) Splice() bool {
 // lengthForSegment returns the length range (min, max) for the given segment index (0-based).
 // Clamps to the last entry when the index exceeds the list length.
 func (c *fragmentConn) lengthForSegment(segIdx int) (int64, int64) {
-	if segIdx >= len(c.config.LengthsMin) {
-		segIdx = len(c.config.LengthsMin) - 1
-	}
+	segIdx = min(segIdx, len(c.config.LengthsMin)-1)
 	return c.config.LengthsMin[segIdx], c.config.LengthsMax[segIdx]
 }
 
 // delayForSegment returns the delay range (min, max) for the given segment index (0-based).
 // Clamps to the last entry when the index exceeds the list length.
 func (c *fragmentConn) delayForSegment(segIdx int) (int64, int64) {
-	if segIdx >= len(c.config.DelaysMin) {
-		segIdx = len(c.config.DelaysMin) - 1
-	}
+	segIdx = min(segIdx, len(c.config.DelaysMin)-1)
 	return c.config.DelaysMin[segIdx], c.config.DelaysMax[segIdx]
 }
 

@@ -153,9 +153,7 @@ func darwinProcessSocketMatchLevel(pid int32, network string, srcAddr netip.Addr
 		if level == darwinSocketExactMatch {
 			return level, nil
 		}
-		if level > bestLevel {
-			bestLevel = level
-		}
+		bestLevel = max(bestLevel, level)
 	}
 
 	return bestLevel, nil

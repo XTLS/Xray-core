@@ -26,9 +26,7 @@ func (s *allocStrategy) Adjust(n uint32) {
 		s.current = n
 	}
 
-	if s.current > 8 {
-		s.current = 8
-	}
+	s.current = min(s.current, 8)
 
 	if s.current == 0 {
 		s.current = 1
@@ -102,10 +100,7 @@ func (r *ReadVReader) readMulti() (MultiBuffer, error) {
 		if nBytes <= 0 {
 			break
 		}
-		end := nBytes
-		if end > Size {
-			end = Size
-		}
+		end := min(nBytes, Size)
 		bs[nBuf].end = end
 		nBytes -= end
 		nBuf++

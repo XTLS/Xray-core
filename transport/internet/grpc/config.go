@@ -13,9 +13,7 @@ func (c *Config) getServiceName() string {
 
 	// Otherwise new custom paths
 	lastIndex := strings.LastIndex(c.ServiceName, "/")
-	if lastIndex < 1 {
-		lastIndex = 1
-	}
+	lastIndex = max(lastIndex, 1)
 	rawServiceName := c.ServiceName[1:lastIndex] // trim from first to last '/'
 	serviceNameParts := strings.Split(rawServiceName, "/")
 	for i := range serviceNameParts {

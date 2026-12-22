@@ -1461,10 +1461,7 @@ func (cc *ClientConn) writeHeaders(streamID uint32, endStream bool, maxFrameSize
 		if first && !priority.IsZero() {
 			n -= 5 // the priority goes into the same frame
 		}
-		chunk := hdrs
-		if len(chunk) > n {
-			chunk = chunk[:n]
-		}
+		chunk := hdrs[:min(len(hdrs), n)]
 		hdrs = hdrs[len(chunk):]
 		endHeaders := len(hdrs) == 0
 		if first {
@@ -1687,13 +1684,8 @@ func (cs *clientStream) awaitFlowControl(maxBytes int) (taken int32, err error) 
 			return 0, ConnectionError(ErrCodeFlowControl)
 		}
 		if avail > 0 {
-			take := avail
-			if int(take) > maxBytes {
-				take = int32(maxBytes) // can't truncate int; take is int32
-			}
-			if take > int32(cc.maxFrameSize) {
-				take = int32(cc.maxFrameSize)
-			}
+			take := int32(min(int(avail), maxBytes))
+			take = min(take, int32(cc.maxFrameSize))
 			cs.flow.take(take)
 			return take, nil
 		}
@@ -1847,8 +1839,8 @@ func (rl *clientConnReadLoop) cleanup() {
 	// added to the pool, fail, and are removed from the pool, without any error
 	// being surfaced to the user.
 	unusedWaitTime := 5 * time.Second
-	if cc.idleTimeout > 0 && unusedWaitTime > cc.idleTimeout {
-		unusedWaitTime = cc.idleTimeout
+	if cc.idleTimeout > 0 {
+		unusedWaitTime = min(unusedWaitTime, cc.idleTimeout)
 	}
 	idleTime := time.Now().Sub(cc.lastActive)
 	if atomic.LoadUint32(&cc.atomicReused) == 0 && idleTime < unusedWaitTime && !cc.closedOnIdle {
@@ -2111,8 +2103,8 @@ func (rl *clientConnReadLoop) handleResponse(cs *clientStream, f *MetaHeadersFra
 			// Use the larger limit of MaxHeaderListSize and
 			// net/http.Transport.MaxResponseHeaderBytes.
 			limit := int64(cs.cc.t.maxHeaderListSize())
-			if t1 := cs.cc.t.t1; t1 != nil && t1.MaxResponseHeaderBytes > limit {
-				limit = t1.MaxResponseHeaderBytes
+			if t1 := cs.cc.t.t1; t1 != nil {
+				limit = max(limit, t1.MaxResponseHeaderBytes)
 			}
 			for _, h := range f.Fields {
 				cs.totalHeaderSize += int64(h.Size())
@@ -2170,8 +2162,8 @@ func (rl *clientConnReadLoop) handleResponse(cs *clientStream, f *MetaHeadersFra
 		}
 	}
 
-	if res.ContentLength < 0 && f.StreamEnded() && !cs.isHead {
-		res.ContentLength = 0
+	if f.StreamEnded() && !cs.isHead {
+		res.ContentLength = max(res.ContentLength, 0)
 	}
 
 	if cs.isHead {
@@ -2399,10 +2391,7 @@ func (rl *clientConnReadLoop) processData(f *DataFrame) error {
 		}
 		// Return any padded flow control now, since we won't
 		// refund it later on body reads.
-		var refund int
-		if pad := int(f.Length) - len(data); pad > 0 {
-			refund += pad
-		}
+		refund := max(int(f.Length)-len(data), 0)
 
 		didReset := false
 		var err error

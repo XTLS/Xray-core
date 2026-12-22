@@ -768,9 +768,7 @@ func (c *serverConn) verifyYggdrasilLogin(username string, uuid UUID, serverID s
 		}
 		if poll < yggdrasilVerifyMaxPoll {
 			poll *= 2
-			if poll > yggdrasilVerifyMaxPoll {
-				poll = yggdrasilVerifyMaxPoll
-			}
+			poll = min(poll, yggdrasilVerifyMaxPoll)
 		}
 	}
 }

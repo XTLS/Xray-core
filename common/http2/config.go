@@ -57,10 +57,8 @@ func configFromTransport(h2 *Transport) http2Config {
 
 	// Unlike most config fields, where out-of-range values revert to the default,
 	// Transport.MaxReadFrameSize clips.
-	if conf.MaxReadFrameSize != 0 && conf.MaxReadFrameSize < minMaxFrameSize {
-		conf.MaxReadFrameSize = minMaxFrameSize
-	} else if conf.MaxReadFrameSize > maxFrameSize {
-		conf.MaxReadFrameSize = maxFrameSize
+	if conf.MaxReadFrameSize != 0 {
+		conf.MaxReadFrameSize = min(max(conf.MaxReadFrameSize, minMaxFrameSize), maxFrameSize)
 	}
 
 	if h2.t1 != nil {

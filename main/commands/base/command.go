@@ -121,9 +121,7 @@ var (
 // SetExitStatus set exit status code
 func SetExitStatus(n int) {
 	exitMu.Lock()
-	if exitStatus < n {
-		exitStatus = n
-	}
+	exitStatus = max(exitStatus, n)
 	exitMu.Unlock()
 }
 

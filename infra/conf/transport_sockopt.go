@@ -77,7 +77,7 @@ func (c *SocketConfig) Build() (*internet.SocketConfig, error) {
 				tfo = -1 // TFO need to be disabled
 			}
 		case float64:
-			tfo = int32(math.Min(v, math.MaxInt32))
+			tfo = int32(min(v, math.MaxInt32))
 		default:
 			return nil, errors.New("tcpFastOpen: only boolean and integer value is acceptable")
 		}

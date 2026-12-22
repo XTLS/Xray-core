@@ -69,17 +69,12 @@ func randStringFromCharset(n int, charset string) (string, bool) {
 }
 
 func absInt(x int) int {
-	if x < 0 {
-		return -x
-	}
-	return x
+	return max(x, -x)
 }
 
 func GenerateTokenishPaddingBase62(targetHuffmanBytes int) string {
 	n := int(math.Ceil(float64(targetHuffmanBytes) / avgHuffmanBytesPerCharBase62))
-	if n < 1 {
-		n = 1
-	}
+	n = max(n, 1)
 
 	randBase62Str, ok := randStringFromCharset(n, charsetBase62)
 	if !ok {
@@ -321,11 +316,8 @@ func (c *Config) IsPaddingValid(paddingValue string, from, to int32, method Padd
 		const tolerance = int32(validationTolerance)
 
 		n := int32(hpack.HuffmanEncodeLength(paddingValue))
-		f := from - tolerance
+		f := max(from-tolerance, 0)
 		t := to + tolerance
-		if f < 0 {
-			f = 0
-		}
 		return n >= f && n <= t
 	default:
 		n := int32(len(paddingValue))

@@ -438,8 +438,8 @@ func (c *http2ServerConn) handleData(f *http2.DataFrame) error {
 
 func (c *http2ServerConn) resetStream(streamErr http2.StreamError) error {
 	c.mu.Lock()
-	if streamErr.StreamID%2 == 1 && streamErr.StreamID > c.lastStreamID {
-		c.lastStreamID = streamErr.StreamID
+	if streamErr.StreamID%2 == 1 {
+		c.lastStreamID = max(c.lastStreamID, streamErr.StreamID)
 	}
 	c.mu.Unlock()
 	c.abortStream(streamErr.StreamID, streamErr, false)

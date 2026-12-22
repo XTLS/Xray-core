@@ -82,9 +82,7 @@ func (b *BrutalSender) GetCongestionWindow() congestion.ByteCount {
 		return 10240
 	}
 	cwnd := congestion.ByteCount(float64(b.bps) * rtt.Seconds() * congestionWindowMultiplier / b.ackRate)
-	if cwnd < b.maxDatagramSize {
-		cwnd = b.maxDatagramSize
-	}
+	cwnd = max(cwnd, b.maxDatagramSize)
 	return cwnd
 }
 

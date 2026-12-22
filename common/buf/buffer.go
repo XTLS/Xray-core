@@ -47,9 +47,7 @@ func NewExisted(b []byte) *Buffer {
 	}
 
 	oLen := len(b)
-	if oLen < Size {
-		b = b[:Size]
-	}
+	b = b[:max(oLen, Size)]
 
 	return &Buffer{
 		v:   b,
@@ -160,23 +158,14 @@ func (b *Buffer) BytesTo(to int32) []byte {
 	if to < 0 {
 		to += b.Len()
 	}
-	if to < 0 {
-		to = 0
-	}
+	to = max(to, 0)
 	return b.v[b.start : b.start+to]
 }
 
 // Check makes sure that 0 <= b.start <= b.end.
 func (b *Buffer) Check() {
-	if b.start < 0 {
-		b.start = 0
-	}
-	if b.end < 0 {
-		b.end = 0
-	}
-	if b.start > b.end {
-		b.start = b.end
-	}
+	b.end = max(b.end, 0)
+	b.start = min(max(b.start, 0), b.end)
 }
 
 // Resize cuts the buffer at the given position.

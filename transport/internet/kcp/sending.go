@@ -230,9 +230,7 @@ func (w *SendingWorker) ProcessSegment(current uint32, seg *AckSegment, rto uint
 		return
 	}
 
-	if w.remoteNextNumber < seg.ReceivingWindow {
-		w.remoteNextNumber = seg.ReceivingWindow
-	}
+	w.remoteNextNumber = max(w.remoteNextNumber, seg.ReceivingWindow)
 	w.ProcessReceivingNextWithoutLock(seg.ReceivingNext)
 
 	if seg.IsEmpty() {
@@ -298,13 +296,9 @@ func (w *SendingWorker) OnPacketLoss(lossRate uint32) {
 	if lossRate <= 5 {
 		w.controlWindow += w.controlWindow / 4
 	}
-	if w.controlWindow < 16 {
-		w.controlWindow = 16
-	}
+	w.controlWindow = max(w.controlWindow, 16)
 	cwnd := w.conn.Config.GetSendingInFlightSize()
-	if w.controlWindow > cwnd {
-		w.controlWindow = cwnd
-	}
+	w.controlWindow = min(w.controlWindow, cwnd)
 }
 
 func (w *SendingWorker) Flush(current uint32) {
@@ -315,13 +309,7 @@ func (w *SendingWorker) Flush(current uint32) {
 		return
 	}
 
-	cwnd := w.conn.Config.GetSendingInFlightSize()
-	if cwnd > w.remoteNextNumber-w.firstUnacknowledged {
-		cwnd = w.remoteNextNumber - w.firstUnacknowledged
-	}
-	if cwnd > w.controlWindow {
-		cwnd = w.controlWindow
-	}
+	cwnd := min(w.conn.Config.GetSendingInFlightSize(), w.remoteNextNumber-w.firstUnacknowledged, w.controlWindow)
 
 	cwnd *= w.conn.Config.CwndMultiplier
 

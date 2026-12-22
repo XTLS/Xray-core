@@ -137,9 +137,7 @@ func newTemplateStorage(streamSettings *internet.MemoryStreamConfig, config *Con
 	if conc <= 0 {
 		conc = driveMaxInflight
 	}
-	if conc > maxTemplateConcurrency {
-		conc = maxTemplateConcurrency
-	}
+	conc = min(conc, maxTemplateConcurrency)
 
 	h1Hosts := new(sync.Map)
 	client := newServiceClient(context.Background(), h1Hosts, streamSettings, driveTimeout, conc)

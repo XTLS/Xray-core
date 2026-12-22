@@ -52,18 +52,8 @@ func newCodec(tables []*table, pMin, pMax int) *codec {
 }
 
 func pickPaddingChance(rng *rand.Rand, pMin, pMax int) int {
-	if pMin < 0 {
-		pMin = 0
-	}
-	if pMax < pMin {
-		pMax = pMin
-	}
-	if pMin > 100 {
-		pMin = 100
-	}
-	if pMax > 100 {
-		pMax = 100
-	}
+	pMin = min(max(pMin, 0), 100)
+	pMax = min(max(pMax, pMin), 100)
 	if pMax == pMin {
 		return pMin
 	}

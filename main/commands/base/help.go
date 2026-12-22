@@ -157,9 +157,7 @@ func makeTmplData(cmd *Command) tmplData {
 	width := 12
 	for _, c := range cmd.Commands {
 		l := len(c.Name())
-		if width < l {
-			width = l
-		}
+		width = max(width, l)
 	}
 	CommandEnv.CommandsWidth = width
 	return tmplData{

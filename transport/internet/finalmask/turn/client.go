@@ -353,10 +353,7 @@ func (a *allocation) allocate() error {
 	deadline := time.Now().Add(a.timeout())
 	remain := func() time.Duration {
 		d := time.Until(deadline)
-		if d < 200*time.Millisecond {
-			return 200 * time.Millisecond
-		}
-		return d
+		return max(d, 200*time.Millisecond)
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		resp, err := a.call(stun.MethodAllocate, remain(), requestedTransport(), lifetimeAttr(uint32(a.requestedLifetime()/time.Second)))
@@ -808,9 +805,7 @@ func (a *allocation) maintain(now time.Time) {
 	for _, p := range evict {
 		a.evict(p)
 	}
-	if len(permPeers) > maxPermBatch {
-		permPeers = permPeers[:maxPermBatch]
-	}
+	permPeers = permPeers[:min(len(permPeers), maxPermBatch)]
 	if len(permPeers) > 0 {
 		a.refreshPerms(permPeers)
 	}
@@ -857,10 +852,7 @@ func clamp(d, low, high time.Duration) time.Duration {
 	if d < low {
 		return low
 	}
-	if d > high {
-		return high
-	}
-	return d
+	return min(d, high)
 }
 
 func (c *Config) dialTimeout() time.Duration {

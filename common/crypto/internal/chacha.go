@@ -53,14 +53,10 @@ func (s *ChaCha20Stream) XORKeyStream(dst, src []byte) {
 	// previously used. This will produce best results when processing blocks
 	// of a size evenly divisible by 64.
 	i := 0
-	max := len(src)
-	for i < max {
+	for i < len(src) {
 		gap := blockSize - s.offset
 
-		limit := i + gap
-		if limit > max {
-			limit = max
-		}
+		limit := min(i+gap, len(src))
 
 		o := s.offset
 		for j := i; j < limit; j++ {

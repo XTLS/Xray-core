@@ -257,10 +257,7 @@ func diff(oldName string, old []byte, newName string, new []byte) []byte {
 		}
 
 		if len(ctext) > 0 {
-			n := end.x - start.x
-			if n > C {
-				n = C
-			}
+			n := min(end.x-start.x, C)
 			for _, s := range x[start.x : start.x+n] {
 				ctext = append(ctext, " "+s)
 				count.x++
@@ -352,9 +349,7 @@ func diffTgs(x, y []string) []pair {
 	}
 	k := 0
 	for _, v := range L {
-		if k < v {
-			k = v
-		}
+		k = max(k, v)
 	}
 	seq := make([]pair, 2+k)
 	seq[1+k] = pair{len(x), len(y)}

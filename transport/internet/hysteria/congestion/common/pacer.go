@@ -31,11 +31,7 @@ func NewPacer(getBandwidth func() congestion.ByteCount) *Pacer {
 
 func (p *Pacer) SentPacket(sendTime monotime.Time, size congestion.ByteCount) {
 	budget := p.Budget(sendTime)
-	if size > budget {
-		p.budgetAtLastSent = 0
-	} else {
-		p.budgetAtLastSent = budget - size
-	}
+	p.budgetAtLastSent = budget - min(size, budget)
 	p.lastSentTime = sendTime
 }
 

@@ -138,10 +138,8 @@ func (c *compressionWriter) Write(p []byte) (int, error) {
 // waits for more bytes while the length prefix or the body is still
 // incomplete; a complete but invalid prefix is an error.
 func (c *compressionWriter) nextFrame() ([]byte, bool, error) {
-	limit := len(c.pending)
-	if limit > 5 {
-		limit = 5
-	}
+
+	limit := min(len(c.pending), 5)
 	bodyLength, prefixLength, err := readVarintWithLength(bytes.NewReader(c.pending[:limit]))
 	if err != nil {
 		if len(c.pending) < 5 {

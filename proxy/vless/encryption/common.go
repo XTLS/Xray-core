@@ -52,9 +52,7 @@ func (c *CommonConn) Write(b []byte) (int, error) {
 	defer OutBytesPool.Put(outBytes)
 	for n := 0; n < len(b); {
 		b := b[n:]
-		if len(b) > 8192 {
-			b = b[:8192] // for avoiding another copy() in peer's Read()
-		}
+		b = b[:min(len(b), 8192)] // for avoiding another copy() in peer's Read()
 		n += len(b)
 		headerAndData := outBytes[:5+len(b)+16]
 		EncodeHeader(headerAndData, len(b)+16)

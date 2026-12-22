@@ -2,9 +2,7 @@ package kcp
 
 func (c *Config) GetSendingInFlightSize() uint32 {
 	size := c.UplinkCapacity * 1024 * 1024 / c.Mtu / (1000 / c.Tti)
-	if size < 8 {
-		size = 8
-	}
+	size = max(size, 8)
 	return size
 }
 
@@ -14,9 +12,7 @@ func (c *Config) GetSendingBufferSize() uint32 {
 
 func (c *Config) GetReceivingInFlightSize() uint32 {
 	size := c.DownlinkCapacity * 1024 * 1024 / c.Mtu / (1000 / c.Tti)
-	if size < 8 {
-		size = 8
-	}
+	size = max(size, 8)
 	return size
 }
 

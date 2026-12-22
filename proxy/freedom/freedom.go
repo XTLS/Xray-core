@@ -246,17 +246,14 @@ func (h *Handler) policy() policy.Session {
 }
 
 func (r *Firewall) blockDuration() time.Duration {
-	min := uint64(30)
-	max := uint64(90)
+	lower := uint64(30)
+	upper := uint64(90)
 	if r.delay != nil {
-		min = r.delay.Min
-		max = r.delay.Max
+		lower = r.delay.Min
+		upper = r.delay.Max
 	}
-	span := max - min
-	if max < min {
-		span = min - max
-	}
-	return time.Duration(min+uint64(dice.Roll(int(span+1)))) * time.Second
+	span := max(lower, upper) - min(lower, upper)
+	return time.Duration(lower+uint64(dice.Roll(int(span+1)))) * time.Second
 }
 
 func (r *Firewall) log(ctx context.Context, msg ...interface{}) {
@@ -790,7 +787,8 @@ func (f *FragmentWriter) Write(b []byte) (int, error) {
 		for from := 0; ; {
 			to := from + int(crypto.RandBetween(int64(f.fragment.LengthMin), int64(f.fragment.LengthMax)))
 			splitNum++
-			if to > len(data) || (maxSplit > 0 && splitNum >= maxSplit) {
+			to = min(to, len(data))
+			if maxSplit > 0 && splitNum >= maxSplit {
 				to = len(data)
 			}
 			l := to - from
@@ -837,7 +835,8 @@ func (f *FragmentWriter) Write(b []byte) (int, error) {
 	for from := 0; ; {
 		to := from + int(crypto.RandBetween(int64(f.fragment.LengthMin), int64(f.fragment.LengthMax)))
 		splitNum++
-		if to > len(b) || (maxSplit > 0 && splitNum >= maxSplit) {
+		to = min(to, len(b))
+		if maxSplit > 0 && splitNum >= maxSplit {
 			to = len(b)
 		}
 		n, err := f.writer.Write(b[from:to])

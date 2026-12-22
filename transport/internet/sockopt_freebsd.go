@@ -137,10 +137,7 @@ func applyOutboundSocketOptions(network string, address string, fd uintptr, conf
 	}
 
 	if isTCPSocket(network) {
-		tfo := config.ParseTFOValue()
-		if tfo > 0 {
-			tfo = 1
-		}
+		tfo := min(config.ParseTFOValue(), 1)
 		if tfo >= 0 {
 			if err := syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, unix.TCP_FASTOPEN, tfo); err != nil {
 				return errors.New("failed to set TCP_FASTOPEN_CONNECT=", tfo).Base(err)

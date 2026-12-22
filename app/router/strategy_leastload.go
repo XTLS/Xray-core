@@ -99,9 +99,7 @@ func (s *LeastLoadStrategy) selectLeastLoad(nodes []*node) []*node {
 		return nodes
 	}
 
-	if expected <= 0 {
-		expected = 1
-	}
+	expected = max(expected, 1)
 	if len(s.settings.Baselines) == 0 {
 		return nodes[:expected]
 	}
@@ -122,8 +120,8 @@ func (s *LeastLoadStrategy) selectLeastLoad(nodes []*node) []*node {
 			break
 		}
 	}
-	if s.settings.Expected > 0 && count < expected {
-		count = expected
+	if s.settings.Expected > 0 {
+		count = max(count, expected)
 	}
 	return nodes[:count]
 }

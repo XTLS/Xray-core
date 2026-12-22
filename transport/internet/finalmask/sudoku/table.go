@@ -149,18 +149,8 @@ func normalizedPadding(config *Config) (int, int) {
 		return 0, 0
 	}
 
-	pMin := int(config.GetPaddingMin())
-	pMax := int(config.GetPaddingMax())
-
-	if pMin > 100 {
-		pMin = 100
-	}
-	if pMax > 100 {
-		pMax = 100
-	}
-	if pMax < pMin {
-		pMax = pMin
-	}
+	pMin := min(int(config.GetPaddingMin()), 100)
+	pMax := min(max(int(config.GetPaddingMax()), pMin), 100)
 	return pMin, pMax
 }
 
@@ -554,21 +544,11 @@ func packKey(in [4]byte) uint32 {
 }
 
 func sort4(in [4]byte) [4]byte {
-	if in[0] > in[1] {
-		in[0], in[1] = in[1], in[0]
-	}
-	if in[2] > in[3] {
-		in[2], in[3] = in[3], in[2]
-	}
-	if in[0] > in[2] {
-		in[0], in[2] = in[2], in[0]
-	}
-	if in[1] > in[3] {
-		in[1], in[3] = in[3], in[1]
-	}
-	if in[1] > in[2] {
-		in[1], in[2] = in[2], in[1]
-	}
+	in[0], in[1] = min(in[0], in[1]), max(in[0], in[1])
+	in[2], in[3] = min(in[2], in[3]), max(in[2], in[3])
+	in[0], in[2] = min(in[0], in[2]), max(in[0], in[2])
+	in[1], in[3] = min(in[1], in[3]), max(in[1], in[3])
+	in[1], in[2] = min(in[1], in[2]), max(in[1], in[2])
 	return in
 }
 

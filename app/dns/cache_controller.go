@@ -115,9 +115,7 @@ func (c *CacheController) writeAndShrink(expiredKeys []string) {
 	}
 
 	lenBefore := len(c.ips)
-	if lenBefore > c.highWatermark {
-		c.highWatermark = lenBefore
-	}
+	c.highWatermark = max(c.highWatermark, lenBefore)
 
 	now := time.Now()
 	if c.serveStale && c.serveExpiredTTL != 0 {

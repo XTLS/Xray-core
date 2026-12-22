@@ -508,9 +508,7 @@ func XtlsPadding(b *buf.Buffer, command byte, userUUID *[]byte, longPadding bool
 		}
 		paddingLen = int32(l.Int64())
 	}
-	if paddingLen > buf.Size-21-contentLen {
-		paddingLen = buf.Size - 21 - contentLen
-	}
+	paddingLen = min(paddingLen, buf.Size-21-contentLen)
 	newbuffer := buf.New()
 	if userUUID != nil {
 		newbuffer.Write(*userUUID)
@@ -574,10 +572,7 @@ func XtlsUnpadding(b *buf.Buffer, s *TrafficState, isUplink bool, ctx context.Co
 			}
 			*remainingCommand--
 		} else if *remainingContent > 0 {
-			len := *remainingContent
-			if b.Len() < len {
-				len = b.Len()
-			}
+			len := min(*remainingContent, b.Len())
 			data, err := b.ReadBytes(len)
 			if err != nil {
 				return newbuffer
@@ -585,10 +580,7 @@ func XtlsUnpadding(b *buf.Buffer, s *TrafficState, isUplink bool, ctx context.Co
 			newbuffer.Write(data)
 			*remainingContent -= len
 		} else { // remainingPadding > 0
-			len := *remainingPadding
-			if b.Len() < len {
-				len = b.Len()
-			}
+			len := min(*remainingPadding, b.Len())
 			b.Advance(len)
 			*remainingPadding -= len
 		}
@@ -637,10 +629,7 @@ func XtlsFilterTls(buffer buf.MultiBuffer, trafficState *TrafficState, ctx conte
 			}
 		}
 		if trafficState.RemainingServerHello > 0 {
-			end := trafficState.RemainingServerHello
-			if end > b.Len() {
-				end = b.Len()
-			}
+			end := min(trafficState.RemainingServerHello, b.Len())
 			trafficState.RemainingServerHello -= b.Len()
 			if bytes.Contains(b.BytesTo(end), Tls13SupportedVersions) {
 				v, ok := Tls13CipherSuiteDic[trafficState.Cipher]

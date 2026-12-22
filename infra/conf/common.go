@@ -340,10 +340,7 @@ func (v *Int32Range) UnmarshalJSON(data []byte) error {
 
 // ensureOrder() gives value to .From & .To and make sure .From < .To
 func (r *Int32Range) ensureOrder() {
-	r.From, r.To = r.Left, r.Right
-	if r.From > r.To {
-		r.From, r.To = r.To, r.From
-	}
+	r.From, r.To = min(r.Left, r.Right), max(r.Left, r.Right)
 }
 
 // "-114-514"   →  ["-114","514"]

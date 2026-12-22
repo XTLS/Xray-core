@@ -97,12 +97,8 @@ func (h *HealthPingRTTS) getStatistics() *HealthPingStats {
 		cnt++
 		sum += rtt.value
 		validRTTs = append(validRTTs, rtt.value)
-		if stats.Max < rtt.value {
-			stats.Max = rtt.value
-		}
-		if stats.Min > rtt.value {
-			stats.Min = rtt.value
-		}
+		stats.Max = max(stats.Max, rtt.value)
+		stats.Min = min(stats.Min, rtt.value)
 	}
 	stats.All = cnt + stats.Fail
 	if cnt == 0 {

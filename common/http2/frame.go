@@ -468,10 +468,7 @@ func NewFramer(w io.Writer, r io.Reader) *Framer {
 // It is the caller's responsibility to advertise this
 // limit with a SETTINGS frame.
 func (fr *Framer) SetMaxReadFrameSize(v uint32) {
-	if v > maxFrameSize {
-		v = maxFrameSize
-	}
-	fr.maxReadSize = v
+	fr.maxReadSize = min(v, maxFrameSize)
 }
 
 // ErrorDetail returns a more detailed error of the last error
@@ -1694,11 +1691,8 @@ func (mh *MetaHeadersFrame) checkPseudos() error {
 
 func (fr *Framer) maxHeaderStringLen() int {
 	v := int(fr.maxHeaderListSize())
-	if v < 0 {
-		// If maxHeaderListSize overflows an int, use no limit (0).
-		return 0
-	}
-	return v
+	// If maxHeaderListSize overflows an int, use no limit (0).
+	return max(v, 0)
 }
 
 // readMetaFrame returns 0 or more CONTINUATION frames from fr and

@@ -272,9 +272,7 @@ retry:
 			return
 		}
 		backoff *= 2
-		if backoff > 30*time.Second {
-			backoff = 30 * time.Second
-		}
+		backoff = min(backoff, 30*time.Second)
 		goto retry
 	}
 	backoff = time.Second
@@ -371,9 +369,7 @@ func (c *realmConnServer) eventsLoop(ctx context.Context, sid string, ttl int, e
 				return
 			}
 			backoff *= 2
-			if backoff > 30*time.Second {
-				backoff = 30 * time.Second
-			}
+			backoff = min(backoff, 30*time.Second)
 			continue
 		}
 		backoff = time.Second

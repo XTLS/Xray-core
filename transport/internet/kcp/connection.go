@@ -82,15 +82,10 @@ func (info *RoundTripInfo) Update(rtt uint32, current uint32) {
 		info.srtt = rtt
 		info.variation = rtt / 2
 	} else {
-		delta := rtt - info.srtt
-		if info.srtt > rtt {
-			delta = info.srtt - rtt
-		}
+		delta := max(rtt, info.srtt) - min(rtt, info.srtt)
 		info.variation = (3*info.variation + delta) / 4
 		info.srtt = (7*info.srtt + rtt) / 8
-		if info.srtt < info.minRtt {
-			info.srtt = info.minRtt
-		}
+		info.srtt = max(info.srtt, info.minRtt)
 	}
 	var rto uint32
 	if info.minRtt < 4*info.variation {
@@ -99,9 +94,7 @@ func (info *RoundTripInfo) Update(rtt uint32, current uint32) {
 		rto = info.srtt + info.variation
 	}
 
-	if rto > 10000 {
-		rto = 10000
-	}
+	rto = min(rto, 10000)
 	info.rto = rto * 5 / 4
 	info.updatedTimestamp = current
 }
