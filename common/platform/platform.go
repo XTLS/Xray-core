@@ -23,7 +23,8 @@ const (
 	XUDPLog              = "xray.xudp.show"
 	XUDPBaseKey          = "xray.xudp.basekey"
 
-	TunFdKey = "xray.tun.fd"
+	TunFdKey        = "xray.tun.fd"
+	TunNamespaceKey = "xray.tun.namespace"
 )
 
 type EnvFlag struct {

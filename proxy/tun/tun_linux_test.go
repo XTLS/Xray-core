@@ -9,7 +9,47 @@ import (
 	"testing"
 
 	"github.com/vishvananda/netlink"
+	"github.com/xtls/xray-core/common/platform"
 )
+
+func TestExternalTunNamespaceRejectsInvalidConfig(t *testing.T) {
+	t.Setenv(platform.TunNamespaceKey, "1")
+
+	tests := []struct {
+		name    string
+		fd      string
+		options Config
+		want    string
+	}{
+		{name: "missing fd", want: "requires XRAY_TUN_FD"},
+		{name: "invalid fd", fd: "invalid", want: "invalid xray.tun.fd"},
+		{name: "system routes", fd: "3", options: Config{AutoSystemRoutingTable: []string{"0.0.0.0/0"}}, want: "autoSystemRoutingTable"},
+		{name: "outbound interface", fd: "3", options: Config{AutoOutboundsInterface: "auto"}, want: "autoOutboundsInterface"},
+		{name: "system DNS", fd: "3", options: Config{AutoSystemDnsToGateway: true}, want: "autoSystemDnsToGateway"},
+	}
+	for i := range tests {
+		tt := &tests[i]
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(platform.TunFdKey, tt.fd)
+			if device, err := NewTun(&tt.options); err == nil || !strings.Contains(err.Error(), tt.want) {
+				if device != nil {
+					_ = device.Close()
+				}
+				t.Fatalf("NewTun() error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestExternalTunNamespaceMetadata(t *testing.T) {
+	device := &LinuxTun{fdName: "xray_tun"}
+	if name, err := device.Name(); err != nil || name != "xray_tun" {
+		t.Fatalf("Name() = %q, %v, want xray_tun", name, err)
+	}
+	if index, err := device.Index(); err == nil {
+		t.Fatalf("Index() = %d, want an error for an external interface", index)
+	}
+}
 
 // testLink returns a minimal netlink.Link whose Attrs().Name is name, so the
 // DNS helpers can be exercised without a real TUN device.
