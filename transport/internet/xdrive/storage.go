@@ -61,6 +61,8 @@ func newStorage(streamSettings *internet.MemoryStreamConfig, config *Config) (*s
 	switch config.Service {
 	case "google-drive", "Google Drive":
 		owner.backend, err = newDriveStorage(streamSettings, config)
+	case "sql":
+		owner.backend, err = newSQLStorage(streamSettings, config)
 	case "local":
 		owner.backend, err = newLocalStorage(config.RemoteFolder)
 	case "template":
@@ -93,6 +95,9 @@ func shareKey(streamSettings *internet.MemoryStreamConfig, config *Config) strin
 	}
 	if stream.Destination != nil {
 		profile = append(profile, stream.Destination.String())
+	}
+	if config.Service == "sql" {
+		profile = append(profile, sqlOptions(config))
 	}
 	if s := config.S3; s != nil {
 		profile = append(profile, s.Endpoint, s3Region(s.Region), s.Bucket, s.PathStyle)
