@@ -34,6 +34,8 @@ type xdnsServer struct {
 	fragManager *FragManager
 	sendManager *SendManager
 
+	deadline readDeadline
+
 	readCh  chan packet
 	recCh   chan *Rec
 	drCh    chan resp
@@ -356,13 +358,13 @@ func (c *xdnsServer) dr() {
 }
 
 func (c *xdnsServer) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
-	packet, ok := <-c.readCh
-	if ok {
-		n = copy(p, packet.p)
-		pool4K.Put(packet.p[:cap(packet.p)])
-		return n, packet.addr, nil
+	pkt, err := c.deadline.read(c.readCh, c.closeCh)
+	if err != nil {
+		return 0, nil, err
 	}
-	return 0, nil, io.ErrClosedPipe
+	n = copy(p, pkt.p)
+	pool4K.Put(pkt.p[:cap(pkt.p)])
+	return n, pkt.addr, nil
 }
 
 func (c *xdnsServer) WriteTo(p []byte, addr net.Addr) (n int, err error) {
@@ -384,12 +386,15 @@ func (c *xdnsServer) Close() error {
 		return nil
 	}
 	close(c.closeCh)
+	c.deadline.stop()
 	_ = c.PacketConn.Close()
 	return nil
 }
 
 func (c *xdnsServer) SetDeadline(t time.Time) error { return errors.New("not support") }
 
-func (c *xdnsServer) SetReadDeadline(t time.Time) error { return errors.New("not support") }
+func (c *xdnsServer) SetReadDeadline(t time.Time) error {
+	return c.deadline.set(t)
+}
 
 func (c *xdnsServer) SetWriteDeadline(t time.Time) error { return errors.New("not support") }

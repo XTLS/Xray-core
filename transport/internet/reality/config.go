@@ -28,8 +28,9 @@ func (c *Config) GetREALITYConfig() *reality.Config {
 		MaxClientVer: c.MaxClientVer,
 		MaxTimeDiff:  time.Duration(c.MaxTimeDiff) * time.Millisecond,
 
-		NextProtos:             nil, // should be nil
-		SessionTicketsDisabled: true,
+		NextProtos:                  nil, // should be nil
+		SessionTicketsDisabled:      true,
+		DynamicRecordSizingDisabled: true,
 
 		KeyLogWriter: KeyLogWriterFromConfig(c),
 	}
