@@ -402,7 +402,7 @@ func (d *DefaultDispatcher) sniff(ctx context.Context, cReader *cachedReader, me
 				} else {
 					totalAttempt++
 				}
-				if totalAttempt >= 2 || cacheDeadline <= 0 {
+				if totalAttempt >= 2 || cacheDeadline <= 0 || payload.IsFull() {
 					return nil, errSniffingTimeout
 				}
 			}
