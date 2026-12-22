@@ -1,10 +1,9 @@
 # XDRIVE: SQL storage
 
-Use `service: "sql"` with `sql.driver: "mysql"` to exchange XDRIVE WAL objects through a MySQL primary.
+Use `service: "sql"` with a writable PostgreSQL or MySQL primary.
 Both peers need a build with this backend. Create the database and accounts
 first. Xray can create the object table, not the database or accounts.
 
-The driver is required. Only MySQL is implemented. The nested
 `sql.name` names the existing database on the server.
 
 The SQL backend uses prepared statements for object operations. Values
@@ -13,10 +12,8 @@ placeholders varies for bounded prefetch and delete batches. Batched
 deletes repeat an existing key to round up to a power of two, so at most
 seven batch shapes are prepared per connection. Each pool
 prepares on first use and closes its statements with the last owner.
-The MySQL driver supplies the connection, static DDL, missing-table
-detection and upsert syntax. PostgreSQL is not yet supported.
 
-## MySQL setup
+## Setup
 
 Use the following stream settings on both peers. Replace the example
 credentials and endpoint on each side. The database and `remoteFolder`
@@ -30,8 +27,7 @@ must identify the same storage on the same writable primary.
     "remoteFolder": "link-a",
     "secrets": ["username", "password"],
     "sql": {
-      "driver": "mysql",
-      "endpoint": "db.example.org",
+      "endpoint": "postgres://db.example.org",
       "name": "xdrive"
     }
   }
@@ -44,25 +40,50 @@ as a credential and do not publish it. Use distinct accounts when possible.
 The folder is a namespace (1–128 bytes), not an access control boundary.
 Use one listener per folder and separate databases for different trust domains.
 
-The endpoint accepts a hostname or IP address, optionally with a port
-(e.g. `db.example.org:3307` or `[2001:db8::1]:3307`). The default is TCP
-3306. TLS verifies the server against the system trust store and endpoint
-name or IP. There is no plaintext fallback. Use `"tls": false` only in
-isolated tests. Restrict network access to peers. Use authenticated
-end-to-end encryption above XDRIVE: database TLS does not protect stored
-objects from the operator. Logs and backups can retain deleted data.
+Use `postgres://db.example.org` (default TCP 5432) or
+`mysql://db.example.org` (default TCP 3306). A non-default port can be
+specified, e.g. `mysql://[2001:db8::1]:3307`. Do not include credentials,
+a database path, query parameters or a fragment in the endpoint.
+The connection uses Xray socket settings, a five-second dial timeout and
+a ten-second deadline per SQL operation. Unset `PGSERVICE` for PostgreSQL;
+XDRIVE uses explicit credentials instead of a service or password file.
+TLS is negotiated by the
+database driver, verifies the endpoint by default and does not fall back
+to plaintext. With SQL TLS enabled, stream TLS settings can supply the
+trust roots and server name. Use `"tls": false` only in isolated tests.
+Restrict network access to peers. Use authenticated end-to-end encryption
+above XDRIVE: database TLS does not protect stored objects from the operator. Logs and backups can retain deleted data.
 
 ## Permissions and initialization
 
 Grant SELECT, INSERT and UPDATE on `xdrive_objects` to both peers.
 Only the server needs DELETE. For automatic setup, grant CREATE on the
-target table to the initializing account and start that peer first.
+database (MySQL) or schema (PostgreSQL) to the initializing account.
+Start that peer first. Give PostgreSQL users USAGE on the same trusted
+schema and configure their search paths accordingly.
 Revoke CREATE after setup. The default `sql.autoCreateTable: true` attempts
-the following statement only if a server listing or client announcement
-returns MySQL error 1146 (missing table), then retries once. Other errors
-are propagated. Existing tables are not altered or migrated.
+creation only if a server listing or client announcement
+returns a missing-table error (PostgreSQL 42P01 or MySQL 1146), then
+retries once. Other errors are propagated. Existing tables are not
+altered or migrated. If peers use different accounts, grant table
+permissions to the second account after initialization.
 To avoid any DDL, set `sql.autoCreateTable` to `false` on both peers and
-provision the table manually:
+provision the table manually. Use byte ordering for object keys: directory
+ranges depend on it.
+
+PostgreSQL:
+
+```sql
+CREATE TABLE xdrive_objects (
+    folder VARCHAR(128) COLLATE "C" NOT NULL,
+    dir VARCHAR(128) COLLATE "C" NOT NULL,
+    name VARCHAR(128) COLLATE "C" NOT NULL,
+    payload BYTEA NOT NULL,
+    PRIMARY KEY (folder, dir, name)
+);
+```
+
+MySQL:
 
 ```sql
 CREATE TABLE xdrive_objects (
@@ -71,7 +92,7 @@ CREATE TABLE xdrive_objects (
     name VARBINARY(128) NOT NULL,
     payload LONGBLOB NOT NULL,
     PRIMARY KEY (folder, dir, name)
-) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+);
 ```
 
 ## Tuning example
@@ -90,8 +111,7 @@ CREATE TABLE xdrive_objects (
     "maxPollIntervalMs": 80,
     "eagerWindowMs": 80,
     "sql": {
-      "driver": "mysql",
-      "endpoint": "db.example.org",
+      "endpoint": "postgres://db.example.org",
       "name": "xdrive",
       "tls": true,
       "autoCreateTable": true,
@@ -111,7 +131,7 @@ numeric values use these defaults:
 
 | Field | Default | Meaning |
 | --- | ---: | --- |
-| sql.tls | true | Verify the MySQL server certificate |
+| sql.tls | true | Verify the database server certificate |
 | sql.autoCreateTable | true | Create the fixed object table if missing |
 | sql.maxOpenConns | 8 | Connections per pool, at most 128 |
 | sql.maxIdleConns | min(4, maxOpenConns) | Idle connections, at most maxOpenConns |
@@ -186,7 +206,7 @@ before dropping an isolated test schema.
 
 ## Selecting a direction
 
-MySQL is a bidirectional storage backend, not an XHTTP mode. For a split
+SQL is a bidirectional storage backend, not an XHTTP mode. For a split
 XHTTP connection use separate upload and download connections to the same
 XHTTP handler. Forward the selected connection through a loopback-only
 TCP inbound, an encrypted XDRIVE outbound and a receiver restricted to that
@@ -203,9 +223,10 @@ the Xray server and the final destination or guarantee lower transfer costs.
 
 ## Integration test
 
-Set `XRAY_XDRIVE_MYSQL_ENDPOINT`, `XRAY_XDRIVE_MYSQL_DATABASE`,
-`XRAY_XDRIVE_MYSQL_USER` and `XRAY_XDRIVE_MYSQL_PASSWORD` for an isolated
+Set `XRAY_XDRIVE_SQL_ENDPOINT`, `XRAY_XDRIVE_SQL_DATABASE`,
+`XRAY_XDRIVE_SQL_USER` and `XRAY_XDRIVE_SQL_PASSWORD` for an isolated
 test database with trusted TLS. The account needs server permissions and
 CREATE if the table is absent. Run
-`go test ./transport/internet/xdrive -run TestMySQL` from the repository root.
-The integration test uses a random folder and removes it on completion.
+`go test ./transport/internet/xdrive -run TestSQL` from the repository root.
+Repeat with each database endpoint. Each integration test uses a random
+folder and removes it on completion.

@@ -2,14 +2,15 @@ package xdrive
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"sync"
 	"testing"
 )
 
-func TestMySQLConfig(t *testing.T) {
-	c := &Config{Service: "sql", RemoteFolder: "test", Secrets: []string{"user", "p?@:/#"}, Sql: &SQLConfig{Driver: "mysql", Endpoint: "localhost", Name: "test"}}
-	store, err := newSQLStorage(c)
+func TestSQLConfig(t *testing.T) {
+	c := &Config{Service: "sql", RemoteFolder: "test", Secrets: []string{"user", "p?@:/#"}, Sql: &SQLConfig{Endpoint: "mysql://localhost", Name: "test"}}
+	store, err := newSQLStorage(nil, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -18,7 +19,7 @@ func TestMySQLConfig(t *testing.T) {
 		t.Fatal("unsafe defaults")
 	}
 	key := shareKey(nil, c)
-	c.Sql.Endpoint = "localhost:3306"
+	c.Sql.Endpoint = "mysql://localhost:3306"
 	if shareKey(nil, c) != key {
 		t.Fatal("explicit default port changed the pool key")
 	}
@@ -27,14 +28,14 @@ func TestMySQLConfig(t *testing.T) {
 	if n := sqlOptions(c); n.GetTls() || n.GetAutoCreateTable() || shareKey(nil, c) == key {
 		t.Fatal("explicit overrides ignored")
 	}
-	for host, want := range map[string]string{"localhost": "localhost:3306", "::1": "[::1]:3306", "[::1]:3333": "[::1]:3333", "127.0.0.1:3307": "127.0.0.1:3307"} {
-		if got, err := mysqlAddress(host); err != nil || got != want {
-			t.Errorf("%q: %q, %v", host, got, err)
+	for raw, want := range map[string]string{"mysql://localhost": "localhost:3306", "postgres://[::1]": "[::1]:5432", "postgres://localhost:5433": "localhost:5433", "mysql://127.0.0.1:3307": "127.0.0.1:3307"} {
+		if got, err := sqlEndpoint(raw); err != nil || got.Host != want {
+			t.Errorf("%q: %v, %v", raw, got, err)
 		}
 	}
-	for _, host := range []string{"", ":3306", "host:0", "host:65536", "host?tls=false", "tcp://host"} {
-		if _, err := mysqlAddress(host); err == nil {
-			t.Errorf("accepted %q", host)
+	for _, raw := range []string{"", "mysql://:3306", "postgres://host:0", "mysql://host:65536", "postgres://host?tls=false", "tcp://host", "mysql://user:pass@host", "postgres://host/db", "mysql://host#x"} {
+		if _, err := sqlEndpoint(raw); err == nil {
+			t.Errorf("accepted %q", raw)
 		}
 	}
 	c.Secrets = c.Secrets[:1]
@@ -43,14 +44,14 @@ func TestMySQLConfig(t *testing.T) {
 	}
 }
 
-func testMySQL(t testing.TB) *sqlStorage {
+func testSQL(t testing.TB) *sqlStorage {
 	t.Helper()
-	endpoint := os.Getenv("XRAY_XDRIVE_MYSQL_ENDPOINT")
+	endpoint := os.Getenv("XRAY_XDRIVE_SQL_ENDPOINT")
 	if endpoint == "" {
-		t.Skip("set XRAY_XDRIVE_MYSQL_ENDPOINT to use an isolated test schema")
+		t.Skip("set XRAY_XDRIVE_SQL_ENDPOINT to use an isolated test schema")
 	}
-	m := &SQLConfig{Driver: "mysql", Endpoint: endpoint, Name: os.Getenv("XRAY_XDRIVE_MYSQL_DATABASE")}
-	store, err := newSQLStorage(&Config{Service: "sql", RemoteFolder: newSessionID(), Secrets: []string{os.Getenv("XRAY_XDRIVE_MYSQL_USER"), os.Getenv("XRAY_XDRIVE_MYSQL_PASSWORD")}, Sql: m})
+	m := &SQLConfig{Endpoint: endpoint, Name: os.Getenv("XRAY_XDRIVE_SQL_DATABASE")}
+	store, err := newSQLStorage(nil, &Config{Service: "sql", RemoteFolder: newSessionID(), Secrets: []string{os.Getenv("XRAY_XDRIVE_SQL_USER"), os.Getenv("XRAY_XDRIVE_SQL_PASSWORD")}, Sql: m})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +61,7 @@ func testMySQL(t testing.TB) *sqlStorage {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if _, err := s.db.Exec("DELETE FROM xdrive_objects WHERE folder=?", s.folder); err != nil {
+		if err := s.exec(context.Background(), "DELETE FROM xdrive_objects WHERE folder=?", s.folder); err != nil {
 			t.Error(err)
 		}
 		s.Close()
@@ -68,8 +69,8 @@ func testMySQL(t testing.TB) *sqlStorage {
 	return s
 }
 
-func TestMySQLPrefetch(t *testing.T) {
-	s := testMySQL(t).session().(*sqlStorage)
+func TestSQLPrefetch(t *testing.T) {
+	s := testSQL(t).session().(*sqlStorage)
 	defer s.Close()
 	ctx := t.Context()
 	p := downlinkPrefix(newSessionID())
@@ -100,8 +101,8 @@ func TestMySQLPrefetch(t *testing.T) {
 	}
 }
 
-func TestMySQLConcurrentDelete(t *testing.T) {
-	s := testMySQL(t).session().(*sqlStorage)
+func TestSQLConcurrentDelete(t *testing.T) {
+	s := testSQL(t).session().(*sqlStorage)
 	defer s.Close()
 	ctx := t.Context()
 	p := uplinkPrefix(newSessionID())
@@ -126,8 +127,8 @@ func TestMySQLConcurrentDelete(t *testing.T) {
 	}
 }
 
-func TestMySQLSession(t *testing.T) {
-	s := testMySQL(t)
+func TestSQLSession(t *testing.T) {
+	s := testSQL(t)
 	ctx := t.Context()
 	id := newSessionID()
 	first := objectName(downlinkPrefix(id), 0, segSuffix)
@@ -157,5 +158,18 @@ func TestMySQLSession(t *testing.T) {
 	}
 	if got, err := s.Get(ctx, other); err != nil || !bytes.Equal(got, data) {
 		t.Fatalf("other session: %x %v", got, err)
+	}
+}
+
+func TestSQLReplaceEmpty(t *testing.T) {
+	s := testSQL(t)
+	key := sessionPrefix(newSessionID())
+	for _, value := range [][]byte{{42}, {}, {0, 255}} {
+		if err := s.Put(t.Context(), key, value); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.Get(t.Context(), key); err != nil || !bytes.Equal(got, value) {
+			t.Fatalf("read after upsert: %x %v", got, err)
+		}
 	}
 }

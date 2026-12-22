@@ -24,7 +24,7 @@ message Config {
 }
 
 message SQLConfig {
-  string driver = 1;
+  reserved 1;
   string endpoint = 2;
   string name = 3;
   optional bool tls = 4;

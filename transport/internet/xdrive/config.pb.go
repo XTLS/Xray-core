@@ -180,7 +180,6 @@ func (x *Config) GetSql() *SQLConfig {
 
 type SQLConfig struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
-	Driver          string                 `protobuf:"bytes,1,opt,name=driver,proto3" json:"driver,omitempty"`
 	Endpoint        string                 `protobuf:"bytes,2,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
 	Name            string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
 	Tls             *bool                  `protobuf:"varint,4,opt,name=tls,proto3,oneof" json:"tls,omitempty"`
@@ -223,13 +222,6 @@ func (x *SQLConfig) ProtoReflect() protoreflect.Message {
 // Deprecated: Use SQLConfig.ProtoReflect.Descriptor instead.
 func (*SQLConfig) Descriptor() ([]byte, []int) {
 	return file_transport_internet_xdrive_config_proto_rawDescGZIP(), []int{1}
-}
-
-func (x *SQLConfig) GetDriver() string {
-	if x != nil {
-		return x.Driver
-	}
-	return ""
 }
 
 func (x *SQLConfig) GetEndpoint() string {
@@ -391,9 +383,8 @@ const file_transport_internet_xdrive_config_proto_rawDesc = "" +
 	"\btemplate\x18\f \x01(\tR\btemplate\x12A\n" +
 	"\x04xmux\x18\r \x01(\v2-.xray.transport.internet.splithttp.XmuxConfigR\x04xmux\x128\n" +
 	"\x02s3\x18\x0e \x01(\v2(.xray.transport.internet.xdrive.S3ConfigR\x02s3\x12;\n" +
-	"\x03sql\x18\x0f \x01(\v2).xray.transport.internet.xdrive.SQLConfigR\x03sql\"\xaa\x03\n" +
-	"\tSQLConfig\x12\x16\n" +
-	"\x06driver\x18\x01 \x01(\tR\x06driver\x12\x1a\n" +
+	"\x03sql\x18\x0f \x01(\v2).xray.transport.internet.xdrive.SQLConfigR\x03sql\"\x98\x03\n" +
+	"\tSQLConfig\x12\x1a\n" +
 	"\bendpoint\x18\x02 \x01(\tR\bendpoint\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x15\n" +
 	"\x03tls\x18\x04 \x01(\bH\x00R\x03tls\x88\x01\x01\x12$\n" +
@@ -406,7 +397,7 @@ const file_transport_internet_xdrive_config_proto_rawDesc = "" +
 	" \x01(\rR\x0fdeleteBatchSize\x12/\n" +
 	"\x11auto_create_table\x18\v \x01(\bH\x01R\x0fautoCreateTable\x88\x01\x01B\x06\n" +
 	"\x04_tlsB\x14\n" +
-	"\x12_auto_create_table\"u\n" +
+	"\x12_auto_create_tableJ\x04\b\x01\x10\x02\"u\n" +
 	"\bS3Config\x12\x1a\n" +
 	"\bendpoint\x18\x01 \x01(\tR\bendpoint\x12\x16\n" +
 	"\x06region\x18\x02 \x01(\tR\x06region\x12\x16\n" +

@@ -62,7 +62,7 @@ func newStorage(streamSettings *internet.MemoryStreamConfig, config *Config) (*s
 	case "google-drive", "Google Drive":
 		owner.backend, err = newDriveStorage(streamSettings, config)
 	case "sql":
-		owner.backend, err = newSQLStorage(config)
+		owner.backend, err = newSQLStorage(streamSettings, config)
 	case "local":
 		owner.backend, err = newLocalStorage(config.RemoteFolder)
 	case "template":

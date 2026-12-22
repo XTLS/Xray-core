@@ -1011,7 +1011,6 @@ type XDriveConfig struct {
 }
 
 type XDriveSQLConfig struct {
-	Driver          string `json:"driver"`
 	Endpoint        string `json:"endpoint"`
 	Name            string `json:"name"`
 	TLS             *bool  `json:"tls"`
@@ -1098,7 +1097,6 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 	if c.Service == "sql" {
 		d := c.SQL
 		config.Sql = &xdrive.SQLConfig{
-			Driver:          d.Driver,
 			Endpoint:        d.Endpoint,
 			Name:            d.Name,
 			Tls:             d.TLS,

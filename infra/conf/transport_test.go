@@ -323,7 +323,7 @@ func TestXDriveSQLConfig(t *testing.T) {
 	var config XDriveConfig
 	if err := json.Unmarshal([]byte(`{
 		"service":"sql", "remoteFolder":"test", "secrets":["user","pass"],
-		"sql":{"driver":"mysql","endpoint":"localhost","name":"test","autoCreateTable":false}
+		"sql":{"endpoint":"postgres://localhost","name":"test","autoCreateTable":false}
 	}`), &config); err != nil {
 		t.Fatal(err)
 	}
@@ -332,13 +332,13 @@ func TestXDriveSQLConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := built.(*xdrive.Config).Sql
-	if db.GetDriver() != "mysql" || db.GetName() != "test" || db.AutoCreateTable == nil || db.GetAutoCreateTable() {
+	if db.GetEndpoint() != "postgres://localhost" || db.GetName() != "test" || db.AutoCreateTable == nil || db.GetAutoCreateTable() {
 		t.Fatal("database settings lost during build")
 	}
-	for _, driver := range []string{"", "unknown"} {
-		config.SQL.Driver = driver
+	for _, endpoint := range []string{"", "unknown://localhost"} {
+		config.SQL.Endpoint = endpoint
 		if _, err := config.Build(); err == nil {
-			t.Fatalf("accepted unsupported driver %q", driver)
+			t.Fatalf("accepted unsupported endpoint %q", endpoint)
 		}
 	}
 }

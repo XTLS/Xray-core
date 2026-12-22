@@ -2,26 +2,132 @@ package xdrive
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"errors"
+	"net"
+	"net/url"
+	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
+	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/transport/internet"
+	xtls "github.com/xtls/xray-core/transport/internet/tls"
 )
 
-type sqlDialect struct {
-	address             func(string) (string, error)
-	open                func(*SQLConfig, []string) (*sql.DB, error)
-	missingTable        func(error) bool
-	createTable, upsert string
+// Accept only an authority. Credentials, database and transport policy are
+// configured separately and never parsed as driver options.
+func sqlEndpoint(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || strings.ContainsAny(raw, "?#%") || strings.HasSuffix(u.Host, ":") {
+		return nil, errors.New("sql endpoint must be postgres://host[:port] or mysql://host[:port]")
+	}
+	port := u.Port()
+	switch u.Scheme {
+	case "postgres":
+		if port == "" {
+			port = "5432"
+		}
+	case "mysql":
+		if port == "" {
+			port = "3306"
+		}
+	default:
+		return nil, errors.New("unsupported sql endpoint scheme")
+	}
+	p, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || p == 0 || (strings.ContainsAny(u.Host, "[]") && net.ParseIP(u.Hostname()) == nil) || (strings.Contains(u.Hostname(), ":") && !strings.HasPrefix(u.Host, "[")) {
+		return nil, errors.New("invalid sql endpoint")
+	}
+	u.Host = net.JoinHostPort(u.Hostname(), strconv.FormatUint(p, 10))
+	return u, nil
 }
 
-var sqlDrivers = map[string]sqlDialect{"mysql": mysqlDialect}
+func openSQL(stream *internet.MemoryStreamConfig, u *url.URL, n *SQLConfig, secrets []string) (*sql.DB, error) {
+	dest, err := xnet.ParseDestination("tcp:" + u.Host)
+	if err != nil {
+		return nil, err
+	}
+	if stream == nil {
+		stream = &internet.MemoryStreamConfig{}
+	}
+	mask := stream.FinalMask
+	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return mask.DialTCP(ctx, dest)
+	}
+	// Both drivers upgrade the TCP connection inside their own protocol.
+	var secure *tls.Config
+	if n.GetTls() {
+		secure = &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12}
+		if cfg := xtls.ConfigFromStreamSettings(stream); cfg != nil {
+			secure = cfg.GetTLSConfig(xtls.WithDestination(dest))
+			secure.NextProtos = nil
+		}
+	}
+	if u.Scheme == "postgres" {
+		// pgx reads a service file before applying connection settings. Do
+		// not load one or consult .pgpass for a self-contained Xray profile.
+		if os.Getenv("PGSERVICE") != "" {
+			return nil, errors.New("unset PGSERVICE for XDRIVE SQL")
+		}
+		cfg, err := pgx.ParseConfig("host=localhost port=5432 user=unused password=unused sslmode=disable target_session_attrs=any")
+		if err != nil {
+			return nil, err
+		}
+		cfg.RuntimeParams = map[string]string{}
+		cfg.Host, cfg.Port = u.Hostname(), uint16(dest.Port)
+		cfg.User, cfg.Password, cfg.Database = secrets[0], secrets[1], n.Name
+		cfg.TLSConfig, cfg.Fallbacks = secure, nil
+		cfg.ConnectTimeout = 5 * time.Second
+		cfg.DialFunc = dial
+		// Leave DNS resolution to Xray, just as for MySQL.
+		cfg.LookupFunc = func(_ context.Context, host string) ([]string, error) { return []string{host}, nil }
+		return stdlib.OpenDB(*cfg), nil
+	}
+	cfg := mysql.NewConfig()
+	cfg.Net, cfg.Addr, cfg.DBName = "tcp", u.Host, n.Name
+	cfg.User, cfg.Passwd = secrets[0], secrets[1]
+	cfg.DialFunc, cfg.TLS = dial, secure
+	cfg.Timeout = 5 * time.Second
+	cfg.ReadTimeout, cfg.WriteTimeout = 10*time.Second, 10*time.Second
+	cfg.Logger = &mysql.NopLogger{}
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return sql.OpenDB(connector), nil
+}
+
+// Only fixed internal templates use '?' markers, never literals or user SQL.
+// Number them once per prepared statement, not on every execution.
+func postgresParams(q string) string {
+	var b strings.Builder
+	for i := 1; ; i++ {
+		before, after, ok := strings.Cut(q, "?")
+		b.WriteString(before)
+		if !ok {
+			return b.String()
+		}
+		b.WriteByte('$')
+		b.WriteString(strconv.Itoa(i))
+		q = after
+	}
+}
 
 type sqlPool struct {
 	db         *sql.DB
-	dialect    sqlDialect
+	postgres   bool
 	mu         sync.RWMutex
 	statements map[string]*sql.Stmt
 }
@@ -39,7 +145,11 @@ func (p *sqlPool) prepare(ctx context.Context, query string) (*sql.Stmt, error) 
 	if stmt != nil {
 		return stmt, nil
 	}
-	stmt, err := p.db.PrepareContext(ctx, query)
+	text := query
+	if p.postgres {
+		text = postgresParams(query)
+	}
+	stmt, err := p.db.PrepareContext(ctx, text)
 	if err != nil {
 		return nil, err
 	}
@@ -70,6 +180,8 @@ func (p *sqlPool) close() error {
 }
 
 func (p *sqlPool) exec(ctx context.Context, q string, args ...any) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	stmt, err := p.prepare(ctx, q)
 	if err != nil {
 		return err
@@ -100,9 +212,8 @@ type sqlStorage struct {
 
 func sqlOptions(c *Config) *SQLConfig {
 	m := c.Sql
-	driver, ok := sqlDrivers[m.GetDriver()]
-	if !ok {
-		return m
+	if m == nil {
+		return nil
 	}
 	n := &SQLConfig{MaxOpenConns: m.GetMaxOpenConns(), MaxIdleConns: m.GetMaxIdleConns()}
 	n.AutoCreateTable = new(m.AutoCreateTable == nil || m.GetAutoCreateTable())
@@ -126,28 +237,30 @@ func sqlOptions(c *Config) *SQLConfig {
 	if n.MaxIdleConns == 0 {
 		n.MaxIdleConns = min(4, n.MaxOpenConns)
 	}
-	n.Driver = m.Driver
+
 	n.Name = m.Name
-	n.Endpoint, _ = driver.address(m.Endpoint)
+	n.Endpoint = m.Endpoint
+	if u, err := sqlEndpoint(m.Endpoint); err == nil {
+		n.Endpoint = u.String()
+	}
 	n.Tls = new(m.Tls == nil || m.GetTls())
 	return n
 }
 
 func ValidateSQLConfig(c *Config) error {
-	driver, ok := sqlDrivers[c.Sql.GetDriver()]
-	if !ok {
-		return errors.New("unsupported or missing xdrive sql driver")
+	if c == nil || c.Sql == nil {
+		return errors.New("missing sql configuration")
 	}
 	if len(c.Secrets) != 2 || c.Secrets[0] == "" || c.Secrets[1] == "" || strings.ContainsRune(c.Secrets[0], 0) || strings.ContainsRune(c.Secrets[1], 0) {
 		return errors.New("sql needs a username and password in secrets")
 	}
-	if len(c.RemoteFolder) == 0 || len(c.RemoteFolder) > 128 {
-		return errors.New("sql needs a 1-128 byte remoteFolder")
+	if len(c.RemoteFolder) == 0 || len(c.RemoteFolder) > 128 || !utf8.ValidString(c.RemoteFolder) || strings.ContainsRune(c.RemoteFolder, 0) {
+		return errors.New("sql needs a 1-128 byte UTF-8 remoteFolder without NUL")
 	}
 	if strings.TrimSpace(c.Sql.GetName()) == "" || strings.ContainsRune(c.Sql.GetName(), 0) {
 		return errors.New("sql needs a database")
 	}
-	if _, err := driver.address(c.Sql.GetEndpoint()); err != nil {
+	if _, err := sqlEndpoint(c.Sql.GetEndpoint()); err != nil {
 		return err
 	}
 	n := sqlOptions(c)
@@ -163,17 +276,17 @@ func ValidateSQLConfig(c *Config) error {
 	return nil
 }
 
-func newSQLStorage(c *Config) (backend, error) {
+func newSQLStorage(stream *internet.MemoryStreamConfig, c *Config) (backend, error) {
 	if err := ValidateSQLConfig(c); err != nil {
 		return nil, err
 	}
 	n := sqlOptions(c)
-	driver := sqlDrivers[n.Driver]
-	db, err := driver.open(n, c.Secrets)
+	u, _ := sqlEndpoint(n.Endpoint)
+	db, err := openSQL(stream, u, n, c.Secrets)
 	if err != nil {
 		return nil, err
 	}
-	pool := &sqlPool{db: db, dialect: driver, statements: make(map[string]*sql.Stmt)}
+	pool := &sqlPool{db: db, postgres: u.Scheme == "postgres", statements: make(map[string]*sql.Stmt)}
 	db.SetMaxOpenConns(int(n.MaxOpenConns))
 	db.SetMaxIdleConns(int(n.MaxIdleConns))
 	db.SetConnMaxIdleTime(time.Minute)
@@ -212,10 +325,43 @@ func (s *sqlStorage) invalidate(path string) {
 }
 
 func (s *sqlStorage) createMissingTable(ctx context.Context, cause error) error {
-	if !s.options.GetAutoCreateTable() || !s.dialect.missingTable(cause) {
+	if !s.options.GetAutoCreateTable() {
 		return cause
 	}
-	_, err := s.db.ExecContext(ctx, s.dialect.createTable)
+	ddl := `CREATE TABLE IF NOT EXISTS xdrive_objects (
+    folder VARCHAR(128) COLLATE "C" NOT NULL,
+    dir VARCHAR(128) COLLATE "C" NOT NULL,
+    name VARCHAR(128) COLLATE "C" NOT NULL,
+    payload BYTEA NOT NULL,
+    PRIMARY KEY (folder, dir, name)
+)`
+	if s.postgres {
+		var e *pgconn.PgError
+		if !errors.As(cause, &e) || e.Code != "42P01" {
+			return cause
+		}
+	} else {
+		var e *mysql.MySQLError
+		if !errors.As(cause, &e) || e.Number != 1146 {
+			return cause
+		}
+		ddl = `CREATE TABLE IF NOT EXISTS xdrive_objects (
+    folder VARBINARY(128) NOT NULL,
+    dir VARBINARY(128) NOT NULL,
+    name VARBINARY(128) NOT NULL,
+    payload LONGBLOB NOT NULL,
+    PRIMARY KEY (folder, dir, name)
+)`
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err := s.db.ExecContext(ctx, ddl)
+	// Two peers can race in PostgreSQL's catalog even with IF NOT EXISTS.
+	// Retry the original operation once; it still fails if the table is absent.
+	var pg *pgconn.PgError
+	if s.postgres && errors.As(err, &pg) && (pg.Code == "42P07" || (pg.Code == "23505" && pg.ConstraintName == "pg_type_typname_nsp_index")) {
+		return nil
+	}
 	return err
 }
 
@@ -225,7 +371,11 @@ func (s *sqlStorage) Put(ctx context.Context, path string, data []byte) error {
 	if data == nil {
 		data = []byte{}
 	}
-	q := s.dialect.upsert
+	const insert = "INSERT INTO xdrive_objects (folder,dir,name,payload) VALUES (?,?,?,?)"
+	q := insert + " ON CONFLICT (folder,dir,name) DO UPDATE SET payload=EXCLUDED.payload"
+	if !s.postgres {
+		q = insert + " ON DUPLICATE KEY UPDATE payload=VALUES(payload)"
+	}
 	err := s.exec(ctx, q, s.folder, dir, name, data)
 	if err != nil && dir == sessionsDir {
 		if err = s.createMissingTable(ctx, err); err == nil {
@@ -254,6 +404,8 @@ func (s *sqlStorage) Get(ctx context.Context, path string) ([]byte, error) {
 			return data, nil
 		}
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	var data []byte
 	stmt, err := s.prepare(ctx, `SELECT CASE WHEN OCTET_LENGTH(payload) <= ? THEN payload END FROM xdrive_objects WHERE folder=? AND dir=? AND name=?`)
 	if err != nil {
@@ -345,16 +497,16 @@ func (s *sqlStorage) List(ctx context.Context, prefix string) ([]Entry, error) {
 		return entries, nil
 	}
 	if !s.owner && strings.HasPrefix(prefix, streamsDir+"/") {
-		return s.listSegments(ctx, prefix, "")
+		return s.listSegments(ctx, prefix)
 	}
 	return s.query(ctx, `SELECT name FROM xdrive_objects WHERE folder=? AND dir=?`, s.folder, prefix)
 }
 
-func (s *sqlStorage) listSegments(ctx context.Context, prefix, lower string) ([]Entry, error) {
-	const from = " FROM xdrive_objects WHERE folder=? AND dir=? AND name>=?"
+func (s *sqlStorage) listSegments(ctx context.Context, prefix string) ([]Entry, error) {
+	const from = " FROM xdrive_objects WHERE folder=? AND dir=?"
 	count := s.options.PrefetchCount
 	if count == 0 {
-		return s.query(ctx, "SELECT name"+from, s.folder, prefix, lower)
+		return s.query(ctx, "SELECT name"+from, s.folder, prefix)
 	}
 	s.mu.Lock()
 	start := s.hint
@@ -371,8 +523,10 @@ func (s *sqlStorage) listSegments(ctx context.Context, prefix, lower string) ([]
 		args = append(args, name)
 	}
 	s.mu.Unlock()
-	args = append(args, s.options.PrefetchBytes/count, s.folder, prefix, lower)
+	args = append(args, int64(s.options.PrefetchBytes/count), s.folder, prefix)
 	q := "SELECT name, CASE WHEN name IN (?" + strings.Repeat(",?", int(count)-1) + ") AND OCTET_LENGTH(payload) <= ? THEN payload END" + from
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	rows, err := s.rows(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -411,6 +565,8 @@ func (s *sqlStorage) listSegments(ctx context.Context, prefix, lower string) ([]
 }
 
 func (s *sqlStorage) query(ctx context.Context, q string, args ...any) ([]Entry, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	rows, err := s.rows(ctx, q, args...)
 	if err != nil && s.owner {
 		if err = s.createMissingTable(ctx, err); err == nil {
