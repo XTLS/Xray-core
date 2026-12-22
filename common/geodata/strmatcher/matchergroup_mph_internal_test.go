@@ -48,39 +48,39 @@ func bitsOnes(i int) int {
 	return n
 }
 
-func TestMphValueMatcherCombiner(t *testing.T) {
-	build := func(matchers ...Matcher) *MphValueMatcher {
-		m := NewMphValueMatcher()
-		for _, x := range matchers {
-			m.Add(x, 0)
-		}
-		if err := m.Build(); err != nil {
-			t.Fatal(err)
-		}
-		return m
-	}
+func TestMphValueMatcherMixedRules(t *testing.T) {
 	regex, err := Regex.New(`^a\d+\.net$`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	rules := [][]Matcher{
+		{DomainMatcher("example.com"), FullMatcher("full.org"), DomainMatcher(".dot.io")},
+		{FullMatcher("ab.com"), DomainMatcher("ba.com")},
+		{regex, SubstrMatcher("keyword")},
+		{},
+		{DomainMatcher("com"), DomainMatcher("a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s")},
+	}
+	s := NewMphValueMatcher()
+	var separate []*MphValueMatcher
+	for i, rule := range rules {
+		group := NewMphValueMatcher()
+		for _, m := range rule {
+			s.Add(m, uint32(10+i))
+			group.Add(m, uint32(10+i))
+		}
+		if err := group.Build(); err != nil {
+			t.Fatal(err)
+		}
+		separate = append(separate, group)
+	}
 	saved := mphMultipliers
 	t.Cleanup(func() { mphMultipliers = saved })
-	mphMultipliers[0] = 1 // anagrams collide, so this one falls back to its own hash pass
-	collided := build(FullMatcher("ab.com"), DomainMatcher("ba.com"))
-	mphMultipliers = saved
-	if collided.mph.mul == mphMultipliers[0] {
+	mphMultipliers[0] = 1 // ab.com and ba.com collide
+	if err := s.Build(); err != nil {
+		t.Fatal(err)
+	}
+	if s.mph.mul == mphMultipliers[0] {
 		t.Fatal("collided matcher uses the first multiplier")
-	}
-	matchers := []*MphValueMatcher{
-		build(DomainMatcher("example.com"), FullMatcher("full.org"), DomainMatcher(".dot.io")),
-		collided,
-		build(regex, SubstrMatcher("keyword")),
-		build(),
-		build(DomainMatcher("com"), DomainMatcher("a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s")),
-	}
-	var s MphValueMatcherCombiner
-	for i, m := range matchers {
-		s.Add(m, uint32(10+i))
 	}
 	inputs := []string{
 		"", ".", "..", "com", "example.com", "www.example.com", "xexample.com", "example.com.", "full.org", "x.full.org",
@@ -90,12 +90,12 @@ func TestMphValueMatcherCombiner(t *testing.T) {
 	}
 	for _, input := range inputs {
 		var want []uint32
-		for i, m := range matchers {
-			if m.MatchAny(input) {
-				want = append(want, uint32(10+i))
-			}
+		for _, group := range separate {
+			want = append(want, group.Match(input)...)
 		}
-		if got := s.Match(input); !slices.Equal(got, want) {
+		got := s.Match(input)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
 			t.Errorf("Match(%q) = %v, want %v", input, got, want)
 		}
 		if got := s.MatchAny(input); got != (len(want) > 0) {
