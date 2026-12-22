@@ -55,15 +55,14 @@ Neither override changes the TLS name. For example, dialing `192.0.2.1` with
 `postgres://db.example.org` still verifies `db.example.org`.
 
 Set `streamSettings.security` to `"tls"` on each peer. Without it the
-database connection is plaintext. Remove the old `sql.tls` setting; it is
-rejected to avoid silent downgrades. TLS uses the stream trust settings and
+database connection is plaintext. TLS uses the stream trust settings and
 does not fall back to plaintext. An explicit `tlsSettings.serverName`
 overrides the endpoint hostname. A literal endpoint IP without a name
 override is checked against the certificate IP SAN and sends no SNI.
 
-MySQL upgrades within its protocol. PostgreSQL uses SSLRequest by default.
-For PostgreSQL 17+ direct TLS set `tlsSettings.alpn` to `["postgresql"]`;
-the server must negotiate that protocol. HTTP ALPN values are not sent.
+MySQL upgrades within its protocol. Encrypted PostgreSQL connections require
+PostgreSQL 17+ with direct TLS. XDRIVE sets ALPN to `postgresql` automatically
+and rejects the connection if the server does not negotiate it.
 The dial timeout is five seconds and each SQL operation has a ten-second deadline.
 
 Restrict network access to peers. Use authenticated end-to-end encryption
@@ -172,36 +171,9 @@ does not change the WAL's best-effort discard queue or session cleanup.
 
 ### Choosing a profile
 
-Historical measurements below predate the switch to prepared statements.
-
-Local MySQL 8.0.46 (ROW binlog), eight concurrent reads, 20 ms simulated
-additional database RTT. Median time in milliseconds for one WAL poll with
-no history, seven samples after two warmups, known next segment, 4 MiB budget:
-
-| Payload | Off | 4 candidates | 8 candidates | 16 candidates |
-| --- | ---: | ---: | ---: | ---: |
-| 8 x 128 KiB | 48.01 | 49.34 | 25.00 | 24.00 |
-| 8 x 512 KiB | 48.05 | 51.10 | 25.55 | 50.69 |
-
-For 8 x 512 KiB with eight candidates, budgets of 1, 4 and 8 MiB took
-49.92, 25.86 and 26.50 ms respectively. A 1 KiB single-segment poll
-dropped from 45.73 to 23.08 ms. Prefetch trades SQL evaluation and
-memory for fewer round trips; it can be slower for long directories on
-low-latency links. Disable it when the trade-off is unfavorable.
-
-For 128 uplink deletes (4 KiB each, eight workers), median over five
-runs after warmup, measured with the isolated server's Com_delete counter:
-
-| Batch limit | Loopback statements / ms | Added 20 ms RTT statements / ms |
-| --- | ---: | ---: |
-| 1 | 128 / 5.34 | 128 / 360.85 |
-| 4 | 51 / 4.40 | 58 / 367.74 |
-| 8 | 47 / 4.40 | 48 / 370.37 |
-
-These are component measurements, not end-to-end proxy timings. The
-defaults favor fewer database requests, not minimum remote cleanup time.
-Batch sizes depend on scheduling. The benchmark waits for all deletes
-and does not count drops from the WAL's bounded queue.
+Prefetch trades memory and SQL evaluation for fewer round trips. It can
+be slower for long directories on low-latency links. Batching deletes
+reduces statement counts but does not guarantee faster cleanup.
 
 Keep segments well below both driver and server packet limits, allowing for
 binary protocol overhead. Larger segments reduce write counts for bulk transfers;
@@ -244,7 +216,5 @@ CREATE if the table is absent. Run
 `go test ./transport/internet/xdrive -run TestSQL` from the repository root.
 Repeat with each database endpoint. To test a front, set
 `XRAY_XDRIVE_SQL_ADDRESS` to `host:port`. Optional
-`XRAY_XDRIVE_SQL_SERVER_NAME` overrides the TLS name. Use
-`XRAY_XDRIVE_SQL_DIRECT_TLS=1` to test PostgreSQL 17+ direct TLS.
-Each integration test uses a random
-folder and removes it on completion.
+`XRAY_XDRIVE_SQL_SERVER_NAME` overrides the TLS name.
+Each integration test uses a random folder and removes it on completion.

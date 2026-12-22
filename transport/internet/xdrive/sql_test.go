@@ -55,9 +55,6 @@ func testSQL(t testing.TB) *sqlStorage {
 	}
 	m := &SQLConfig{Endpoint: endpoint, Name: os.Getenv("XRAY_XDRIVE_SQL_DATABASE")}
 	secure := &tls.Config{UseSystemCa: true, ServerName: os.Getenv("XRAY_XDRIVE_SQL_SERVER_NAME")}
-	if os.Getenv("XRAY_XDRIVE_SQL_DIRECT_TLS") == "1" {
-		secure.NextProtocol = []string{"postgresql"}
-	}
 	stream := &internet.MemoryStreamConfig{SecuritySettings: secure}
 	if addr := os.Getenv("XRAY_XDRIVE_SQL_ADDRESS"); addr != "" {
 		dest, err := net.ParseDestination("tcp:" + addr)

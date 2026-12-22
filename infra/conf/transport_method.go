@@ -1022,22 +1022,6 @@ type XDriveSQLConfig struct {
 	MaxIdleConns    uint32 `json:"maxIdleConns"`
 }
 
-// Reject old TLS settings rather than silently connecting in plaintext.
-func (c *XDriveSQLConfig) UnmarshalJSON(data []byte) error {
-	type plain XDriveSQLConfig
-	v := struct {
-		*plain
-		TLS json.RawMessage `json:"tls"`
-	}{plain: (*plain)(c)}
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
-	}
-	if v.TLS != nil {
-		return errors.PrintRemovedFeatureError("sql.tls", "streamSettings.security")
-	}
-	return nil
-}
-
 type XDriveS3Config struct {
 	Endpoint  string `json:"endpoint"`
 	Region    string `json:"region"`

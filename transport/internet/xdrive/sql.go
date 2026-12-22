@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"errors"
-	"io"
 	"net"
 	"net/url"
 	"runtime"
@@ -67,35 +66,6 @@ func (d postgresDialer) DialTimeout(network, addr string, timeout time.Duration)
 	return d(ctx, network, addr)
 }
 
-func postgresTLS(ctx context.Context, conn net.Conn, cfg *tls.Config) (net.Conn, error) {
-	if deadline, ok := ctx.Deadline(); ok {
-		if err := conn.SetDeadline(deadline); err != nil {
-			return nil, err
-		}
-	}
-	if len(cfg.NextProtos) == 0 {
-		// PostgreSQL SSLRequest: length 8, request code 80877103.
-		if _, err := conn.Write([]byte{0, 0, 0, 8, 4, 210, 22, 47}); err != nil {
-			return nil, err
-		}
-		var response [1]byte
-		if _, err := io.ReadFull(conn, response[:]); err != nil {
-			return nil, err
-		}
-		if response[0] != 'S' {
-			return nil, errors.New("PostgreSQL refused TLS")
-		}
-	}
-	client := tls.Client(conn, cfg)
-	if err := client.HandshakeContext(ctx); err != nil {
-		return nil, err
-	}
-	if len(cfg.NextProtos) != 0 && client.ConnectionState().NegotiatedProtocol != "postgresql" {
-		return nil, errors.New("PostgreSQL direct TLS requires postgresql ALPN")
-	}
-	return client, client.SetDeadline(time.Time{})
-}
-
 func openSQL(stream *internet.MemoryStreamConfig, u *url.URL, n *SQLConfig, secrets []string) (*sql.DB, error) {
 	dest, err := xnet.ParseDestination("tcp:" + u.Host)
 	if err != nil {
@@ -111,18 +81,24 @@ func openSQL(stream *internet.MemoryStreamConfig, u *url.URL, n *SQLConfig, secr
 	var secure *tls.Config
 	if cfg := xtls.ConfigFromStreamSettings(stream); cfg != nil {
 		secure = cfg.GetTLSConfig(xtls.WithDestination(dest))
-		// Only an explicit PostgreSQL ALPN selects direct TLS (PostgreSQL 17+).
-		if u.Scheme != "postgres" || len(secure.NextProtos) != 1 || secure.NextProtos[0] != "postgresql" {
+		if u.Scheme == "postgres" {
+			secure.NextProtos = []string{"postgresql"}
+		} else {
 			secure.NextProtos = nil
 		}
 	}
 	connect := serviceDial(context.Background(), stream, func(ctx context.Context, conn net.Conn, _ xnet.Destination) (net.Conn, error) {
 		if u.Scheme == "postgres" && secure != nil {
-			client, err := postgresTLS(ctx, conn, secure)
-			if err != nil {
+			client := tls.Client(conn, secure)
+			if err := client.HandshakeContext(ctx); err != nil {
 				conn.Close()
+				return nil, err
 			}
-			return client, err
+			if client.ConnectionState().NegotiatedProtocol != "postgresql" {
+				conn.Close()
+				return nil, errors.New("PostgreSQL direct TLS requires postgresql ALPN")
+			}
+			return client, nil
 		}
 		return conn, nil
 	})
