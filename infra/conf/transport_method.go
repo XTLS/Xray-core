@@ -1013,7 +1013,6 @@ type XDriveConfig struct {
 type XDriveSQLConfig struct {
 	Endpoint        string `json:"endpoint"`
 	Name            string `json:"name"`
-	TLS             *bool  `json:"tls"`
 	AutoCreateTable *bool  `json:"autoCreateTable"`
 	DeleteBatchSize uint32 `json:"deleteBatchSize"`
 	PrefetchCount   uint32 `json:"prefetchCount"`
@@ -1021,6 +1020,22 @@ type XDriveSQLConfig struct {
 	DisablePrefetch bool   `json:"disablePrefetch"`
 	MaxOpenConns    uint32 `json:"maxOpenConns"`
 	MaxIdleConns    uint32 `json:"maxIdleConns"`
+}
+
+// Reject old TLS settings rather than silently connecting in plaintext.
+func (c *XDriveSQLConfig) UnmarshalJSON(data []byte) error {
+	type plain XDriveSQLConfig
+	v := struct {
+		*plain
+		TLS json.RawMessage `json:"tls"`
+	}{plain: (*plain)(c)}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if v.TLS != nil {
+		return errors.PrintRemovedFeatureError("sql.tls", "streamSettings.security")
+	}
+	return nil
 }
 
 type XDriveS3Config struct {
@@ -1099,7 +1114,6 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 		config.Sql = &xdrive.SQLConfig{
 			Endpoint:        d.Endpoint,
 			Name:            d.Name,
-			Tls:             d.TLS,
 			AutoCreateTable: d.AutoCreateTable,
 			DeleteBatchSize: d.DeleteBatchSize,
 			PrefetchCount:   d.PrefetchCount,

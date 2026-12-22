@@ -5,9 +5,9 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"errors"
+	"io"
 	"net"
 	"net/url"
-	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -16,9 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/lib/pq"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
 	xtls "github.com/xtls/xray-core/transport/internet/tls"
@@ -52,6 +50,52 @@ func sqlEndpoint(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// lib/pq uses DialContext when available and requires both legacy methods.
+type postgresDialer func(context.Context, string, string) (net.Conn, error)
+
+func (d postgresDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return d(ctx, network, addr)
+}
+
+func (d postgresDialer) Dial(network, addr string) (net.Conn, error) {
+	return d(context.Background(), network, addr)
+}
+
+func (d postgresDialer) DialTimeout(network, addr string, timeout time.Duration) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return d(ctx, network, addr)
+}
+
+func postgresTLS(ctx context.Context, conn net.Conn, cfg *tls.Config) (net.Conn, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			return nil, err
+		}
+	}
+	if len(cfg.NextProtos) == 0 {
+		// PostgreSQL SSLRequest: length 8, request code 80877103.
+		if _, err := conn.Write([]byte{0, 0, 0, 8, 4, 210, 22, 47}); err != nil {
+			return nil, err
+		}
+		var response [1]byte
+		if _, err := io.ReadFull(conn, response[:]); err != nil {
+			return nil, err
+		}
+		if response[0] != 'S' {
+			return nil, errors.New("PostgreSQL refused TLS")
+		}
+	}
+	client := tls.Client(conn, cfg)
+	if err := client.HandshakeContext(ctx); err != nil {
+		return nil, err
+	}
+	if len(cfg.NextProtos) != 0 && client.ConnectionState().NegotiatedProtocol != "postgresql" {
+		return nil, errors.New("PostgreSQL direct TLS requires postgresql ALPN")
+	}
+	return client, client.SetDeadline(time.Time{})
+}
+
 func openSQL(stream *internet.MemoryStreamConfig, u *url.URL, n *SQLConfig, secrets []string) (*sql.DB, error) {
 	dest, err := xnet.ParseDestination("tcp:" + u.Host)
 	if err != nil {
@@ -59,38 +103,47 @@ func openSQL(stream *internet.MemoryStreamConfig, u *url.URL, n *SQLConfig, secr
 	}
 	if stream == nil {
 		stream = &internet.MemoryStreamConfig{}
+	} else if front := stream.Destination; front != nil && front.Address == xnet.AnyIP && front.Port == 0 {
+		// VLESS represents an omitted outbound address and port as 0.0.0.0:0.
+		stream = new(*stream)
+		stream.Destination = nil
 	}
-	mask := stream.FinalMask
+	var secure *tls.Config
+	if cfg := xtls.ConfigFromStreamSettings(stream); cfg != nil {
+		secure = cfg.GetTLSConfig(xtls.WithDestination(dest))
+		// Only an explicit PostgreSQL ALPN selects direct TLS (PostgreSQL 17+).
+		if u.Scheme != "postgres" || len(secure.NextProtos) != 1 || secure.NextProtos[0] != "postgresql" {
+			secure.NextProtos = nil
+		}
+	}
+	connect := serviceDial(context.Background(), stream, func(ctx context.Context, conn net.Conn, _ xnet.Destination) (net.Conn, error) {
+		if u.Scheme == "postgres" && secure != nil {
+			client, err := postgresTLS(ctx, conn, secure)
+			if err != nil {
+				conn.Close()
+			}
+			return client, err
+		}
+		return conn, nil
+	})
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		return mask.DialTCP(ctx, dest)
-	}
-	// Both drivers upgrade the TCP connection inside their own protocol.
-	var secure *tls.Config
-	if tlsCfg := xtls.ConfigFromStreamSettings(stream); tlsCfg != nil {
-		secure = tlsCfg.GetTLSConfig(xtls.WithDestination(dest))
-		secure.NextProtos = nil
+		return connect(ctx, "tcp", u.Host)
 	}
 	if u.Scheme == "postgres" {
-		// pgx reads a service file before applying connection settings. Do
-		// not load one or consult .pgpass for a self-contained Xray profile.
-		if os.Getenv("PGSERVICE") != "" {
-			return nil, errors.New("unset PGSERVICE for XDRIVE SQL")
-		}
-		cfg, err := pgx.ParseConfig("host=localhost port=5432 user=unused password=unused sslmode=disable target_session_attrs=any")
+		// The dialer completes TLS before pq sends credentials. No DSN or
+		// environment overrides, global TLS registry or plaintext retry.
+		connector, err := pq.NewConnectorConfig(pq.Config{
+			Host: u.Hostname(), Port: uint16(dest.Port), Database: n.Name,
+			User: secrets[0], Password: secrets[1], ConnectTimeout: 5 * time.Second,
+			SSLMode: pq.SSLModeDisable,
+		})
 		if err != nil {
 			return nil, err
 		}
-		cfg.RuntimeParams = map[string]string{}
-		cfg.Host, cfg.Port = u.Hostname(), uint16(dest.Port)
-		cfg.User, cfg.Password, cfg.Database = secrets[0], secrets[1], n.Name
-		cfg.TLSConfig, cfg.Fallbacks = secure, nil
-		cfg.ConnectTimeout = 5 * time.Second
-		cfg.DialFunc = dial
-		// Leave DNS resolution to Xray, just as for MySQL.
-		cfg.LookupFunc = func(_ context.Context, host string) ([]string, error) { return []string{host}, nil }
-		return stdlib.OpenDB(*cfg), nil
+		connector.Dialer(postgresDialer(dial))
+		return sql.OpenDB(connector), nil
 	}
 	cfg := mysql.NewConfig()
 	cfg.Net, cfg.Addr, cfg.DBName = "tcp", u.Host, n.Name
@@ -240,7 +293,6 @@ func sqlOptions(c *Config) *SQLConfig {
 	if u, err := sqlEndpoint(m.Endpoint); err == nil {
 		n.Endpoint = u.String()
 	}
-	n.Tls = new(m.Tls == nil || m.GetTls())
 	return n
 }
 
@@ -333,7 +385,7 @@ func (s *sqlStorage) createMissingTable(ctx context.Context, cause error) error 
     PRIMARY KEY (folder, dir, name)
 )`
 	if s.postgres {
-		var e *pgconn.PgError
+		var e *pq.Error
 		if !errors.As(cause, &e) || e.Code != "42P01" {
 			return cause
 		}
@@ -355,8 +407,8 @@ func (s *sqlStorage) createMissingTable(ctx context.Context, cause error) error 
 	_, err := s.db.ExecContext(ctx, ddl)
 	// Two peers can race in PostgreSQL's catalog even with IF NOT EXISTS.
 	// Retry the original operation once; it still fails if the table is absent.
-	var pg *pgconn.PgError
-	if s.postgres && errors.As(err, &pg) && (pg.Code == "42P07" || (pg.Code == "23505" && pg.ConstraintName == "pg_type_typname_nsp_index")) {
+	var pg *pq.Error
+	if s.postgres && errors.As(err, &pg) && (pg.Code == "42P07" || (pg.Code == "23505" && pg.Constraint == "pg_type_typname_nsp_index")) {
 		return nil
 	}
 	return err

@@ -24,10 +24,9 @@ message Config {
 }
 
 message SQLConfig {
-  reserved 1;
+  reserved 1, 4;
   string endpoint = 2;
   string name = 3;
-  optional bool tls = 4;
   uint32 max_open_conns = 5;
   uint32 max_idle_conns = 6;
   uint32 prefetch_count = 7;

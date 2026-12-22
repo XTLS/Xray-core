@@ -22,6 +22,7 @@ must identify the same storage on the same writable primary.
 ```json
 {
   "network": "xdrive",
+  "security": "tls",
   "xdriveSettings": {
     "service": "sql",
     "remoteFolder": "link-a",
@@ -44,13 +45,27 @@ Use `postgres://db.example.org` (default TCP 5432) or
 `mysql://db.example.org` (default TCP 3306). A non-default port can be
 specified, e.g. `mysql://[2001:db8::1]:3307`. Do not include credentials,
 a database path, query parameters or a fragment in the endpoint.
-The connection uses Xray socket settings, a five-second dial timeout and
-a ten-second deadline per SQL operation. Unset `PGSERVICE` for PostgreSQL;
-XDRIVE uses explicit credentials instead of a service or password file.
-TLS is negotiated by the
-database driver, verifies the endpoint by default and does not fall back
-to plaintext. With SQL TLS enabled, stream TLS settings can supply the
-trust roots and server name. Use `"tls": false` only in isolated tests.
+
+### Dial address and TLS
+
+XDRIVE dials `streamSettings.address` when set. Otherwise an outbound
+uses its destination address if present. With neither, it dials the SQL
+endpoint. A nonzero port on the selected front overrides the endpoint port.
+Neither override changes the TLS name. For example, dialing `192.0.2.1` with
+`postgres://db.example.org` still verifies `db.example.org`.
+
+Set `streamSettings.security` to `"tls"` on each peer. Without it the
+database connection is plaintext. Remove the old `sql.tls` setting; it is
+rejected to avoid silent downgrades. TLS uses the stream trust settings and
+does not fall back to plaintext. An explicit `tlsSettings.serverName`
+overrides the endpoint hostname. A literal endpoint IP without a name
+override is checked against the certificate IP SAN and sends no SNI.
+
+MySQL upgrades within its protocol. PostgreSQL uses SSLRequest by default.
+For PostgreSQL 17+ direct TLS set `tlsSettings.alpn` to `["postgresql"]`;
+the server must negotiate that protocol. HTTP ALPN values are not sent.
+The dial timeout is five seconds and each SQL operation has a ten-second deadline.
+
 Restrict network access to peers. Use authenticated end-to-end encryption
 above XDRIVE: database TLS does not protect stored objects from the operator. Logs and backups can retain deleted data.
 
@@ -100,6 +115,7 @@ CREATE TABLE xdrive_objects (
 ```json
 {
   "network": "xdrive",
+  "security": "tls",
   "xdriveSettings": {
     "service": "sql",
     "remoteFolder": "link-a",
@@ -113,7 +129,6 @@ CREATE TABLE xdrive_objects (
     "sql": {
       "endpoint": "postgres://db.example.org",
       "name": "xdrive",
-      "tls": true,
       "autoCreateTable": true,
       "maxOpenConns": 6,
       "maxIdleConns": 4,
@@ -131,7 +146,6 @@ numeric values use these defaults:
 
 | Field | Default | Meaning |
 | --- | ---: | --- |
-| sql.tls | true | Verify the database server certificate |
 | sql.autoCreateTable | true | Create the fixed object table if missing |
 | sql.maxOpenConns | 8 | Connections per pool, at most 128 |
 | sql.maxIdleConns | min(4, maxOpenConns) | Idle connections, at most maxOpenConns |
@@ -225,8 +239,12 @@ the Xray server and the final destination or guarantee lower transfer costs.
 
 Set `XRAY_XDRIVE_SQL_ENDPOINT`, `XRAY_XDRIVE_SQL_DATABASE`,
 `XRAY_XDRIVE_SQL_USER` and `XRAY_XDRIVE_SQL_PASSWORD` for an isolated
-test database with trusted TLS. The account needs server permissions and
+test database with TLS trusted by the system. The account needs server permissions and
 CREATE if the table is absent. Run
 `go test ./transport/internet/xdrive -run TestSQL` from the repository root.
-Repeat with each database endpoint. Each integration test uses a random
+Repeat with each database endpoint. To test a front, set
+`XRAY_XDRIVE_SQL_ADDRESS` to `host:port`. Optional
+`XRAY_XDRIVE_SQL_SERVER_NAME` overrides the TLS name. Use
+`XRAY_XDRIVE_SQL_DIRECT_TLS=1` to test PostgreSQL 17+ direct TLS.
+Each integration test uses a random
 folder and removes it on completion.

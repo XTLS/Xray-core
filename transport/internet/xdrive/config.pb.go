@@ -182,7 +182,6 @@ type SQLConfig struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Endpoint        string                 `protobuf:"bytes,2,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
 	Name            string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
-	Tls             *bool                  `protobuf:"varint,4,opt,name=tls,proto3,oneof" json:"tls,omitempty"`
 	MaxOpenConns    uint32                 `protobuf:"varint,5,opt,name=max_open_conns,json=maxOpenConns,proto3" json:"max_open_conns,omitempty"`
 	MaxIdleConns    uint32                 `protobuf:"varint,6,opt,name=max_idle_conns,json=maxIdleConns,proto3" json:"max_idle_conns,omitempty"`
 	PrefetchCount   uint32                 `protobuf:"varint,7,opt,name=prefetch_count,json=prefetchCount,proto3" json:"prefetch_count,omitempty"`
@@ -236,13 +235,6 @@ func (x *SQLConfig) GetName() string {
 		return x.Name
 	}
 	return ""
-}
-
-func (x *SQLConfig) GetTls() bool {
-	if x != nil && x.Tls != nil {
-		return *x.Tls
-	}
-	return false
 }
 
 func (x *SQLConfig) GetMaxOpenConns() uint32 {
@@ -383,11 +375,10 @@ const file_transport_internet_xdrive_config_proto_rawDesc = "" +
 	"\btemplate\x18\f \x01(\tR\btemplate\x12A\n" +
 	"\x04xmux\x18\r \x01(\v2-.xray.transport.internet.splithttp.XmuxConfigR\x04xmux\x128\n" +
 	"\x02s3\x18\x0e \x01(\v2(.xray.transport.internet.xdrive.S3ConfigR\x02s3\x12;\n" +
-	"\x03sql\x18\x0f \x01(\v2).xray.transport.internet.xdrive.SQLConfigR\x03sql\"\x98\x03\n" +
+	"\x03sql\x18\x0f \x01(\v2).xray.transport.internet.xdrive.SQLConfigR\x03sql\"\xff\x02\n" +
 	"\tSQLConfig\x12\x1a\n" +
 	"\bendpoint\x18\x02 \x01(\tR\bendpoint\x12\x12\n" +
-	"\x04name\x18\x03 \x01(\tR\x04name\x12\x15\n" +
-	"\x03tls\x18\x04 \x01(\bH\x00R\x03tls\x88\x01\x01\x12$\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12$\n" +
 	"\x0emax_open_conns\x18\x05 \x01(\rR\fmaxOpenConns\x12$\n" +
 	"\x0emax_idle_conns\x18\x06 \x01(\rR\fmaxIdleConns\x12%\n" +
 	"\x0eprefetch_count\x18\a \x01(\rR\rprefetchCount\x12%\n" +
@@ -395,9 +386,8 @@ const file_transport_internet_xdrive_config_proto_rawDesc = "" +
 	"\x10disable_prefetch\x18\t \x01(\bR\x0fdisablePrefetch\x12*\n" +
 	"\x11delete_batch_size\x18\n" +
 	" \x01(\rR\x0fdeleteBatchSize\x12/\n" +
-	"\x11auto_create_table\x18\v \x01(\bH\x01R\x0fautoCreateTable\x88\x01\x01B\x06\n" +
-	"\x04_tlsB\x14\n" +
-	"\x12_auto_create_tableJ\x04\b\x01\x10\x02\"u\n" +
+	"\x11auto_create_table\x18\v \x01(\bH\x00R\x0fautoCreateTable\x88\x01\x01B\x14\n" +
+	"\x12_auto_create_tableJ\x04\b\x01\x10\x02J\x04\b\x04\x10\x05\"u\n" +
 	"\bS3Config\x12\x1a\n" +
 	"\bendpoint\x18\x01 \x01(\tR\bendpoint\x12\x16\n" +
 	"\x06region\x18\x02 \x01(\tR\x06region\x12\x16\n" +

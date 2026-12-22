@@ -6,6 +6,10 @@ import (
 	"os"
 	"sync"
 	"testing"
+
+	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
 func TestSQLConfig(t *testing.T) {
@@ -15,17 +19,16 @@ func TestSQLConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if n := sqlOptions(c); !n.GetTls() || !n.GetAutoCreateTable() {
-		t.Fatal("unsafe defaults")
+	if n := sqlOptions(c); !n.GetAutoCreateTable() {
+		t.Fatal("expected automatic table creation")
 	}
 	key := shareKey(nil, c)
 	c.Sql.Endpoint = "mysql://localhost:3306"
 	if shareKey(nil, c) != key {
 		t.Fatal("explicit default port changed the pool key")
 	}
-	c.Sql.Tls = new(false)
 	c.Sql.AutoCreateTable = new(false)
-	if n := sqlOptions(c); n.GetTls() || n.GetAutoCreateTable() || shareKey(nil, c) == key {
+	if n := sqlOptions(c); n.GetAutoCreateTable() || shareKey(nil, c) == key {
 		t.Fatal("explicit overrides ignored")
 	}
 	for raw, want := range map[string]string{"mysql://localhost": "localhost:3306", "postgres://[::1]": "[::1]:5432", "postgres://localhost:5433": "localhost:5433", "mysql://127.0.0.1:3307": "127.0.0.1:3307"} {
@@ -51,7 +54,19 @@ func testSQL(t testing.TB) *sqlStorage {
 		t.Skip("set XRAY_XDRIVE_SQL_ENDPOINT to use an isolated test schema")
 	}
 	m := &SQLConfig{Endpoint: endpoint, Name: os.Getenv("XRAY_XDRIVE_SQL_DATABASE")}
-	store, err := newSQLStorage(nil, &Config{Service: "sql", RemoteFolder: newSessionID(), Secrets: []string{os.Getenv("XRAY_XDRIVE_SQL_USER"), os.Getenv("XRAY_XDRIVE_SQL_PASSWORD")}, Sql: m})
+	secure := &tls.Config{UseSystemCa: true, ServerName: os.Getenv("XRAY_XDRIVE_SQL_SERVER_NAME")}
+	if os.Getenv("XRAY_XDRIVE_SQL_DIRECT_TLS") == "1" {
+		secure.NextProtocol = []string{"postgresql"}
+	}
+	stream := &internet.MemoryStreamConfig{SecuritySettings: secure}
+	if addr := os.Getenv("XRAY_XDRIVE_SQL_ADDRESS"); addr != "" {
+		dest, err := net.ParseDestination("tcp:" + addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream.Destination = &dest
+	}
+	store, err := newSQLStorage(stream, &Config{Service: "sql", RemoteFolder: newSessionID(), Secrets: []string{os.Getenv("XRAY_XDRIVE_SQL_USER"), os.Getenv("XRAY_XDRIVE_SQL_PASSWORD")}, Sql: m})
 	if err != nil {
 		t.Fatal(err)
 	}

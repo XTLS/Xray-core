@@ -320,6 +320,9 @@ func TestXDriveStreamConfig(t *testing.T) {
 }
 
 func TestXDriveSQLConfig(t *testing.T) {
+	if err := json.Unmarshal([]byte(`{"sql":{"tls":true}}`), new(XDriveConfig)); err == nil || !strings.Contains(err.Error(), "streamSettings.security") {
+		t.Fatalf("expected migration error for sql.tls, got %v", err)
+	}
 	var config XDriveConfig
 	if err := json.Unmarshal([]byte(`{
 		"service":"sql", "remoteFolder":"test", "secrets":["user","pass"],
