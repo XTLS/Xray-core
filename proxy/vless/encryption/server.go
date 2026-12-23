@@ -218,6 +218,11 @@ func (i *ServerInstance) Handshake(conn net.Conn, fallback *[]byte) (*CommonConn
 				_, err = DecodeHeader(noises)
 			}
 			conn.Write(noises) // make client do new handshake
+			// Read what the client sent with the ticket: closing with it unread resets the connection,
+			// and a client on Windows then loses the noises. The client closes once it has read them.
+			timer := time.AfterFunc(time.Second, func() { conn.Close() })
+			defer timer.Stop()
+			io.Copy(io.Discard, conn)
 			return nil, errors.New("expired ticket")
 		}
 		if _, loaded := s.NfsKeys.LoadOrStore([32]byte(nfsKey), true); loaded { // prevents bad client also
