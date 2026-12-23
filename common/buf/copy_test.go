@@ -59,12 +59,28 @@ func (TestReader) Read(b []byte) (int, error) {
 	return len(b), nil
 }
 
+type benchmarkReader struct {
+	remaining int
+}
+
+func (r *benchmarkReader) Read(b []byte) (int, error) {
+	if r.remaining == 0 {
+		return 0, io.EOF
+	}
+	if len(b) > r.remaining {
+		b = b[:r.remaining]
+	}
+	r.remaining -= len(b)
+	return len(b), nil
+}
+
 func BenchmarkCopy(b *testing.B) {
-	reader := buf.NewReader(io.LimitReader(TestReader{}, 10240))
 	writer := buf.Discard
+	b.SetBytes(10240)
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
+		reader := buf.NewReader(&benchmarkReader{remaining: 10240})
 		_ = buf.Copy(reader, writer)
 	}
 }

@@ -1,0 +1,11 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/xtls/xray-core/common/buf
+cpu: Apple M5
+BenchmarkCopy-10    	10275386	        98.83 ns/op	103615.38 MB/s	     232 B/op	      10 allocs/op
+BenchmarkCopy-10    	12207092	       100.5 ns/op	101846.31 MB/s	     232 B/op	      10 allocs/op
+BenchmarkCopy-10    	12197869	        98.97 ns/op	103461.57 MB/s	     232 B/op	      10 allocs/op
+BenchmarkCopy-10    	11934049	        98.15 ns/op	104326.26 MB/s	     232 B/op	      10 allocs/op
+BenchmarkCopy-10    	12230217	       100.6 ns/op	101747.94 MB/s	     232 B/op	      10 allocs/op
+PASS
+ok  	github.com/xtls/xray-core/common/buf	6.593s
