@@ -19,11 +19,30 @@ type ConnectionID struct {
 	Conv   uint16
 }
 
+// session feeds one connection from its own goroutine. Input waits while the connection
+// is sending, and the listener's only reader must not wait with it.
+type session struct {
+	*Connection
+	input chan []Segment
+	done  chan struct{}
+}
+
+func (s *session) run() {
+	for {
+		select {
+		case segments := <-s.input:
+			s.Input(segments)
+		case <-s.done:
+			return
+		}
+	}
+}
+
 // Listener defines a server listening for connections
 type Listener struct {
 	sync.Mutex
 	ctx       context.Context
-	sessions  map[ConnectionID]*Connection
+	sessions  map[ConnectionID]*session
 	conn      net.PacketConn
 	tlsConfig *gotls.Config
 	config    *Config
@@ -44,7 +63,7 @@ func NewListener(ctx context.Context, address net.Address, port net.Port, stream
 	l := &Listener{
 		ctx:      ctx,
 		reader:   &KCPPacketReader{},
-		sessions: make(map[ConnectionID]*Connection),
+		sessions: make(map[ConnectionID]*session),
 		config:   kcpSettings,
 		addConn:  addConn,
 	}
@@ -104,12 +123,11 @@ func (l *Listener) OnReceive(payload *buf.Buffer, src net.Destination) {
 	}
 
 	l.Lock()
-	defer l.Unlock()
-
-	conn, found := l.sessions[id]
+	s, found := l.sessions[id]
 
 	if !found {
 		if cmd == CommandTerminate {
+			l.Unlock()
 			return
 		}
 		remoteAddr := &net.UDPAddr{
@@ -123,7 +141,7 @@ func (l *Listener) OnReceive(payload *buf.Buffer, src net.Destination) {
 			listener: l,
 		}
 		localAddr := l.conn.LocalAddr()
-		conn = NewConnection(ConnMetadata{
+		conn := NewConnection(ConnMetadata{
 			LocalAddr:    localAddr,
 			RemoteAddr:   remoteAddr,
 			Conversation: conv,
@@ -134,14 +152,27 @@ func (l *Listener) OnReceive(payload *buf.Buffer, src net.Destination) {
 		}
 
 		l.addConn(l.ctx, netConn)
-		l.sessions[id] = conn
+		s = &session{Connection: conn, input: make(chan []Segment, 128), done: make(chan struct{})}
+		l.sessions[id] = s
+		go s.run()
 	}
-	conn.Input(segments)
+	l.Unlock()
+
+	select {
+	case s.input <- segments:
+	default: // full, the peer sends them again
+		for _, seg := range segments {
+			seg.Release()
+		}
+	}
 }
 
 func (l *Listener) Remove(id ConnectionID) {
 	l.Lock()
-	delete(l.sessions, id)
+	if s, found := l.sessions[id]; found {
+		close(s.done)
+		delete(l.sessions, id)
+	}
 	l.Unlock()
 }
 
