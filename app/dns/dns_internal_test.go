@@ -3,6 +3,7 @@ package dns
 import (
 	"context"
 	"testing"
+	"time"
 
 	feature_dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/net"
@@ -55,5 +56,42 @@ func TestMayUseSystemResolver(t *testing.T) {
 				t.Errorf("MayUseSystemResolver() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// contextCheckingServer returns a fixed answer only if the lookup context is
+// still live, so the timeout regression can be tested without system DNS.
+type contextCheckingServer struct{ fakeServer }
+
+func (contextCheckingServer) QueryIP(ctx context.Context, _ string, _ feature_dns.IPOption) ([]net.IP, uint32, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	return []net.IP{{127, 0, 0, 1}}, feature_dns.DefaultTTL, nil
+}
+
+func TestImplicitLocalDNSClientTimeout(t *testing.T) {
+	server, err := New(context.Background(), &Config{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	if len(server.clients) != 1 {
+		t.Fatalf("got %d DNS clients, want 1", len(server.clients))
+	}
+	client := server.clients[0]
+	if _, ok := client.server.(*LocalNameServer); !ok {
+		t.Fatalf("got %T, want a local name server", client.server)
+	}
+	if got := client.timeoutMs; got != 4*time.Second {
+		t.Errorf("default timeout = %v, want 4s", got)
+	}
+	client.server = contextCheckingServer{}
+	ips, _, err := server.LookupIP(context.Background(), "xray-test.invalid", feature_dns.IPOption{IPv4Enable: true})
+	if err != nil {
+		t.Fatalf("lookup through implicit local DNS client failed: %v", err)
+	}
+	if len(ips) != 1 || !ips[0].Equal(net.IP{127, 0, 0, 1}) {
+		t.Fatalf("got IPs %v, want [127.0.0.1]", ips)
 	}
 }
