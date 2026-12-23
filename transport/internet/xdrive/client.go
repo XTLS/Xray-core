@@ -18,6 +18,7 @@ import (
 	"github.com/apernet/quic-go/http3"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/utils"
@@ -30,7 +31,37 @@ import (
 var (
 	errStalled       = errors.New("the request made no progress")
 	errSessionClosed = errors.New("the session is closed")
+	errHTTP1         = errors.New("the server does not speak h2")
 )
+
+// chromiumH2 speaks h2 like Chromium, and goes to net/http when the server picks HTTP/1 in ALPN.
+type chromiumH2 struct {
+	h2      *http2.Transport
+	h1      *http.Transport
+	h1Hosts *sync.Map
+}
+
+func (t *chromiumH2) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.h2.RoundTrip(r)
+	if err != errHTTP1 {
+		return resp, err
+	}
+	t.h1Hosts.Store(r.URL.Host, true)
+	if r.GetBody != nil { // A retry of h2 may have read the body already, it only retries a read one with GetBody.
+		body, err := r.GetBody()
+		if err != nil {
+			return nil, err
+		}
+		r = r.Clone(r.Context())
+		r.Body = body
+	}
+	return t.h1.RoundTrip(r)
+}
+
+func (t *chromiumH2) CloseIdleConnections() {
+	t.h2.CloseIdleConnections()
+	t.h1.CloseIdleConnections()
+}
 
 type serviceTransport struct {
 	ctx             context.Context // Owns the sockets opened by this transport.
@@ -90,9 +121,6 @@ func (t *serviceTransport) roundTrip(r *http.Request, release func()) (*http.Res
 			return nil, errStalled
 		}
 		return nil, err
-	}
-	if next == t.secure && t.parallel != nil && resp.ProtoMajor == 1 {
-		t.h1Hosts.Store(r.URL.Host, true)
 	}
 	wholeGET := r.Method == http.MethodGet && r.Header.Get("Range") == "" && resp.StatusCode == http.StatusOK
 	alive(resp.StatusCode != http.StatusPartialContent && !wholeGET) // Only a tagged span has a shorter watchdog to retain.
@@ -251,9 +279,19 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 		}
 		t.parallel = plain.Clone()
 		t.parallel.DialTLSContext, t.parallel.ForceAttemptHTTP2, t.parallel.HTTP2 = dialTCP(true), true, h2
-		primary := t.parallel.Clone()
-		primary.MaxConnsPerHost = 1
-		t.secure = primary
+		dialTLS := dialTCP(true)
+		t.secure = &chromiumH2{h1: t.parallel, h1Hosts: h1Hosts, h2: &http2.Transport{
+			HTTP2: h2, Browser: http2.Chromium, IdleConnTimeout: net.ConnIdleTimeout,
+			StrictMaxConcurrentStreams: true, // One connection, like MaxConnsPerHost 1 in net/http.
+			DialTLSContext: func(ctx context.Context, network, addr string, _ *gotls.Config) (net.Conn, error) {
+				conn, err := dialTLS(ctx, network, addr)
+				if err == nil && conn.(tls.Interface).NegotiatedProtocol() != http2.NextProtoTLS {
+					conn.Close() // One more handshake for such a host, then h1Hosts sends it to net/http.
+					return nil, errHTTP1
+				}
+				return conn, err
+			},
+		}}
 		return &http.Client{Transport: t}
 	}
 	quicParams := cmp.Or(streamSettings.QuicParams, &internet.QuicParams{}) // Empty BBR profile selects standard.

@@ -2,6 +2,7 @@ package tls
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/http2"
 )
 
 func TestECHDial(t *testing.T) {
@@ -62,5 +64,24 @@ func TestECHDialFail(t *testing.T) {
 	tlsConfig := config.GetTLSConfig()
 	if !slices.Equal(tlsConfig.EncryptedClientHelloConfigList, []byte{1, 1, 4, 5, 1, 4}) {
 		t.Error("ECH config should be invalid when query failed", " but got ", tlsConfig.EncryptedClientHelloConfigList)
+	}
+}
+
+func TestECHDNSQueryChromium(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	common.Must(err)
+	defer ln.Close()
+	go dnsQuery("h2c://"+ln.Addr().String()+"/dns-query", "example.com", nil) // h2c, so the frames come in the clear
+	conn, err := ln.Accept()
+	common.Must(err)
+	defer conn.Close()
+	if _, err := io.ReadFull(conn, make([]byte, len(http2.ClientPreface))); err != nil {
+		t.Fatal(err)
+	}
+	f, err := http2.NewFramer(nil, conn).ReadFrame()
+	if s, ok := f.(*http2.SettingsFrame); !ok {
+		t.Fatal(f, err)
+	} else if v, _ := s.Value(http2.SettingInitialWindowSize); v != 6<<20 {
+		t.Fatalf("INITIAL_WINDOW_SIZE %d, want 6 MiB like Chromium", v)
 	}
 }
