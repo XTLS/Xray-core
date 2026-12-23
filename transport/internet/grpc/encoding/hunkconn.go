@@ -119,7 +119,9 @@ func (h *HunkReaderWriter) Write(buf []byte) (int, error) {
 
 func (h *HunkReaderWriter) Close() error {
 	if h.cancel != nil {
+		// CloseSend would race with a concurrent SendMsg.
 		h.cancel()
+		return h.done.Close()
 	}
 	if sc, match := h.hc.(StreamCloser); match {
 		return sc.CloseSend()
