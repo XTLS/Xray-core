@@ -119,8 +119,7 @@
   - [v2rayN](https://github.com/2dust/v2rayN)
   - [GenyConnect](https://github.com/genyleap/GenyConnect)
   - [INCY](https://apps.apple.com/en/app/incy/id6756943388)
-- macOS arm64
-  - [V2Mac](https://github.com/LordVersA/v2mac)
+  - [V2Mac](https://github.com/v2macapp/v2mac)
 - Linux
   - [v2rayA](https://github.com/v2rayA/v2rayA)
   - [v2rayN](https://github.com/2dust/v2rayN)
