@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -607,5 +608,50 @@ func Test_ServerMaxHeaderBytes(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
 		t.Fatalf("oversized header status = %d, want 431", resp.StatusCode)
+	}
+}
+
+func Test_PacketUpLimitsPostsInFlight(t *testing.T) {
+	const postSize = 64 * 1024
+	ct, ctHash := cert.MustGenerate(nil, cert.CommonName("localhost"))
+	certificate := tls.ParseCertificate(ct)
+	certificate.OneTimeLoading = true
+	config := func(tlsConfig *tls.Config) *internet.MemoryStreamConfig {
+		return &internet.MemoryStreamConfig{
+			ProtocolName: "xhttp",
+			ProtocolSettings: &Config{
+				Mode:               "packet-up",
+				ScMaxBufferedPosts: 4,
+				ScMaxEachPostBytes: &RangeConfig{From: postSize, To: postSize},
+			},
+			SecurityType:     "tls",
+			SecuritySettings: tlsConfig,
+		}
+	}
+	listenPort := tcp.PickPort()
+	listen, err := ListenXH(context.Background(), net.LocalHostIP, listenPort,
+		config(&tls.Config{Certificate: []*tls.Certificate{certificate}}),
+		func(context.Context, stat.Connection) {})
+	common.Must(err)
+	defer listen.Close()
+
+	conn, err := Dial(context.Background(), net.TCPDestination(net.LocalHostIP, listenPort),
+		config(&tls.Config{PinnedPeerCertSha256: [][]byte{ctHash[:]}}))
+	common.Must(err)
+	defer conn.Close()
+
+	var sent atomic.Int64
+	go func() {
+		for {
+			n, err := conn.Write(make([]byte, postSize))
+			sent.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(2 * time.Second)
+	if n := sent.Load(); n > 16*postSize {
+		t.Error("nobody reads, but ", n, " bytes were accepted")
 	}
 }

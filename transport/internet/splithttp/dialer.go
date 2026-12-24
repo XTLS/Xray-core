@@ -487,6 +487,8 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 		maxUploadSize,
 	}
 
+	inFlight := make(chan struct{}, transportConfiguration.GetNormalizedScMaxBufferedPosts())
+
 	go func() {
 		var seq int64
 		var lastWrite time.Time
@@ -540,7 +542,9 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 					}
 				}
 
+				inFlight <- struct{}{}
 				go func(hClient DialerClient) {
+					defer func() { <-inFlight }()
 					err := hClient.PostPacket(
 						ctx,
 						requestURL.String(),
