@@ -10,34 +10,19 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
-	"github.com/xtls/xray-core/common/session"
 )
 
 const (
 	UDPSize = 4096
 )
 
-type MaskDialer struct {
-	OwnerCtx context.Context
-	Source   net.Addr
-	DialTCP  func(context.Context, net.Destination) (net.Conn, error)
-	DialUDP  func(context.Context, net.Destination) (net.PacketConn, net.Addr, error)
-}
-
-func (d *MaskDialer) Owner() context.Context {
-	if d == nil {
-		return nil
-	}
-	return d.OwnerCtx
-}
-
 type TCPMask interface {
-	WrapConnClient(context.Context, net.Conn, *net.Destination, *MaskDialer) (net.Conn, error)
+	WrapConnClient(context.Context, net.Conn, *net.Destination, *FinalMask) (net.Conn, error)
 	WrapConnServer(context.Context, net.Conn) (net.Conn, error)
 }
 
 type UDPMask interface {
-	WrapPacketConnClient(context.Context, net.PacketConn, *net.Destination, *MaskDialer) (net.PacketConn, error)
+	WrapPacketConnClient(context.Context, net.PacketConn, *net.Destination, *FinalMask) (net.PacketConn, error)
 	WrapPacketConnServer(context.Context, net.PacketConn) (net.PacketConn, error)
 }
 
@@ -109,7 +94,21 @@ func (fm FinalMask) HasMasks() bool {
 	return len(fm.tcpMasks) > 0 || len(fm.udpMasks) > 0
 }
 
-func (fm FinalMask) dialBaseUDPPacket(ctx context.Context, dest net.Destination) (net.PacketConn, net.Addr, error) {
+// Owner returns nil for masks used directly without a FinalMask.
+func (fm *FinalMask) Owner() context.Context {
+	if fm == nil {
+		return nil
+	}
+	return fm.OwnerCtx
+}
+
+// DialBaseTCP dials with the configured socket options without reapplying the mask chain.
+func (fm FinalMask) DialBaseTCP(ctx context.Context, dest net.Destination) (net.Conn, error) {
+	return DialSystem(ctx, dest, fm.SocketSettings)
+}
+
+// DialBaseUDP returns the underlying packet connection and peer address without applying masks.
+func (fm FinalMask) DialBaseUDP(ctx context.Context, dest net.Destination) (net.PacketConn, net.Addr, error) {
 	conn, err := DialSystem(ctx, dest, fm.SocketSettings)
 	if err != nil {
 		return nil, nil, err
@@ -118,27 +117,13 @@ func (fm FinalMask) dialBaseUDPPacket(ctx context.Context, dest net.Destination)
 	return pktConn, addr, nil
 }
 
-func (fm FinalMask) maskDialer() *MaskDialer {
-	return &MaskDialer{
-		OwnerCtx: fm.OwnerCtx,
-		DialTCP: func(ctx context.Context, dest net.Destination) (net.Conn, error) {
-			return DialSystem(ctx, dest, fm.SocketSettings)
-		},
-		DialUDP: fm.dialBaseUDPPacket,
-	}
-}
-
-func (fm FinalMask) DialTCP(ctx context.Context, dest net.Destination) (net.Conn, error) {
-	conn, err := DialSystem(ctx, dest, fm.SocketSettings)
+func (fm *FinalMask) DialTCP(ctx context.Context, dest net.Destination) (net.Conn, error) {
+	conn, err := fm.DialBaseTCP(ctx, dest)
 	if err != nil || len(fm.tcpMasks) == 0 {
 		return conn, err
 	}
-	dialer := fm.maskDialer()
-	if inbound := session.InboundFromContext(ctx); inbound != nil && inbound.Source.IsValid() {
-		dialer.Source = inbound.Source.RawNetAddr()
-	}
 	for _, mask := range fm.tcpMasks {
-		wrapped, err := mask.WrapConnClient(ctx, conn, &dest, dialer)
+		wrapped, err := mask.WrapConnClient(ctx, conn, &dest, fm)
 		if err != nil {
 			_ = conn.Close()
 			return nil, err
@@ -187,7 +172,7 @@ func (fm FinalMask) WrapTCPListener(ctx context.Context, listener net.Listener) 
 	return listener, nil
 }
 
-func (fm FinalMask) DialUDP(ctx context.Context, dest net.Destination) (net.Conn, error) {
+func (fm *FinalMask) DialUDP(ctx context.Context, dest net.Destination) (net.Conn, error) {
 	if len(fm.udpMasks) == 0 {
 		return DialSystem(ctx, dest, fm.SocketSettings)
 	}
@@ -201,17 +186,16 @@ func (fm FinalMask) DialUDP(ctx context.Context, dest net.Destination) (net.Conn
 	var addr net.Addr
 	var err error
 	if _, ok := fm.udpMasks[0].(interface{ HandleDial() }); !ok {
-		conn, addr, err = fm.dialBaseUDPPacket(ctx, dest)
+		conn, addr, err = fm.DialBaseUDP(ctx, dest)
 		if err != nil {
 			return nil, err
 		}
 	}
-	dialer := fm.maskDialer()
 	conn, err = wrapUDPMasks(ctx, conn, fm.udpMasks, func(mask UDPMask, c net.PacketConn) (net.PacketConn, error) {
 		if c == nil && isUDPHeaderMask(mask) {
-			return mask.WrapPacketConnClient(ctx, nil, nil, nil)
+			return mask.WrapPacketConnClient(ctx, nil, nil, fm)
 		}
-		return mask.WrapPacketConnClient(ctx, c, &dest, dialer)
+		return mask.WrapPacketConnClient(ctx, c, &dest, fm)
 	})
 	if err != nil {
 		return nil, err

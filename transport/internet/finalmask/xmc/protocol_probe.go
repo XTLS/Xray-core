@@ -52,15 +52,15 @@ var protocolProbeCache = struct {
 // client does when it refreshes a server in its list, so the peer sees nothing
 // unusual. It only works when the destination speaks plain Minecraft: for a
 // destination behind another transport, set protocol_version instead.
-func probeProtocolVersion(ctx context.Context, dest *xnet.Destination, hostname string, dialer *internet.MaskDialer) (Varint, string, error) {
+func probeProtocolVersion(ctx context.Context, dest *xnet.Destination, hostname string, fm *internet.FinalMask) (Varint, string, error) {
 	if dest == nil {
 		return 0, "", fmt.Errorf("status probe: no destination")
 	}
-	if dialer == nil || dialer.DialTCP == nil {
+	if fm == nil {
 		return 0, "", fmt.Errorf("status probe: no TCP dialer")
 	}
 
-	conn, err := dialer.DialTCP(ctx, *dest)
+	conn, err := fm.DialBaseTCP(ctx, *dest)
 	if err != nil {
 		return 0, "", fmt.Errorf("status probe: dial: %w", err)
 	}
@@ -113,7 +113,7 @@ func probeProtocolVersion(ctx context.Context, dest *xnet.Destination, hostname 
 
 // detectProtocolVersion returns the peer's protocol version, reusing a recent
 // probe for the same destination.
-func detectProtocolVersion(ctx context.Context, dest *xnet.Destination, hostname string, dialer *internet.MaskDialer) (Varint, string, error) {
+func detectProtocolVersion(ctx context.Context, dest *xnet.Destination, hostname string, fm *internet.FinalMask) (Varint, string, error) {
 	key := protocolProbeKey(dest)
 	now := time.Now()
 
@@ -124,7 +124,7 @@ func detectProtocolVersion(ctx context.Context, dest *xnet.Destination, hostname
 	}
 	protocolProbeCache.mu.Unlock()
 
-	number, name, err := probeProtocolVersion(ctx, dest, hostname, dialer)
+	number, name, err := probeProtocolVersion(ctx, dest, hostname, fm)
 	if err != nil {
 		return 0, "", err
 	}

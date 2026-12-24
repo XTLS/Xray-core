@@ -9,7 +9,7 @@ import (
 
 // Sudoku in finalmask mode is a pure appearance transform with no standalone handshake.
 // TCP always keeps classic sudoku on uplink and uses packed downlink optimization on server writes.
-func (c *Config) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Destination, dialer *internet.MaskDialer) (net.Conn, error) {
+func (c *Config) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Destination, _ *internet.FinalMask) (net.Conn, error) {
 	return newPackedDirectionalConn(conn, c, true)
 }
 
@@ -37,7 +37,7 @@ func newPackedDirectionalConn(raw net.Conn, config *Config, readPacked bool) (ne
 	return newWrappedConn(raw, reader, writer), nil
 }
 
-func (c *Config) WrapPacketConnClient(_ context.Context, conn net.PacketConn, dest *net.Destination, dialer *internet.MaskDialer) (net.PacketConn, error) {
+func (c *Config) WrapPacketConnClient(_ context.Context, conn net.PacketConn, dest *net.Destination, _ *internet.FinalMask) (net.PacketConn, error) {
 	return NewUDPConn(conn, c)
 }
 

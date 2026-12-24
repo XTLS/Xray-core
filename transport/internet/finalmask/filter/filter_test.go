@@ -299,7 +299,7 @@ func (c *testPacketConn) Close() error { c.closed = true; return nil }
 
 type recordMask struct{ seen []net.Conn }
 
-func (m *recordMask) WrapConnClient(_ context.Context, c net.Conn, _ *xnet.Destination, _ *internet.MaskDialer) (net.Conn, error) {
+func (m *recordMask) WrapConnClient(_ context.Context, c net.Conn, _ *xnet.Destination, _ *internet.FinalMask) (net.Conn, error) {
 	return c, nil
 }
 

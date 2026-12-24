@@ -14,7 +14,7 @@ type UDPResolver struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	dest   net.Destination
-	dialer *internet.MaskDialer
+	fm     *internet.FinalMask
 
 	conn    net.PacketConn
 	udpAddr *net.UDPAddr
@@ -25,17 +25,17 @@ type UDPResolver struct {
 	mu        sync.Mutex
 }
 
-func NewUDPResolver(ctx context.Context, config *ResolverProto, dialer *internet.MaskDialer) (Resolver, error) {
+func NewUDPResolver(ctx context.Context, config *ResolverProto, fm *internet.FinalMask) (Resolver, error) {
 	dest, err := net.ParseDestination("udp:" + config.Addr)
 	if err != nil {
 		return nil, err
 	}
-	connCtx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), dialer.Owner())
+	connCtx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), fm.OwnerCtx)
 	r := &UDPResolver{
 		ctx:    connCtx,
 		cancel: cancel,
 		dest:   dest,
-		dialer: dialer,
+		fm:     fm,
 		readCh: make(chan []byte),
 	}
 	if err := r.dial(ctx); err != nil {
@@ -52,7 +52,7 @@ func (r *UDPResolver) dial(ctx context.Context) error {
 	if r.conn != nil {
 		return nil
 	}
-	conn, remoteAddr, err := r.dialer.DialUDP(ctx, r.dest)
+	conn, remoteAddr, err := r.fm.DialBaseUDP(ctx, r.dest)
 	if err != nil {
 		return err
 	}

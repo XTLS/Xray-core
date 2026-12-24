@@ -1,165 +1,148 @@
 package turn
 
 import (
+	"context"
 	"net"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/pion/stun/v4"
+	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
+// Each dial owns its Pion relay. Read datagrams directly from it so sessions
+// talking to the same peer never share replies.
 type conn struct {
-	a    *allocation
-	peer *peer
-	q    chan []byte
-
-	mu    sync.Mutex
-	peers map[*peer]struct{}
-	rdead time.Time
-	wdead time.Time
-
-	once   sync.Once
+	net.PacketConn
+	ctrl   *control
+	peer   *net.UDPAddr
 	closed atomic.Bool
-	done   chan struct{}
+
+	// Pion manages permissions unless noChannelBind is set.
+	permissions *sync.Map // netip.Addr -> *permission
 }
 
-func (a *allocation) newConn(addr *net.UDPAddr) *conn {
-	p := a.peerFor(addr)
-	c := &conn{
-		a:     a,
-		peer:  p,
-		q:     make(chan []byte, 256),
-		done:  make(chan struct{}),
-		peers: map[*peer]struct{}{p: {}},
+func (c *Config) dialUDP(ctx context.Context, fm *internet.FinalMask, s endpoint, server *Server, peer *net.UDPAddr) (*conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.dialTimeout())
+	defer cancel()
+	ctrl, err := c.openControl(ctx, fm, s, server, relayFamily(peer.IP))
+	if err != nil {
+		return nil, err
 	}
-	p.mu.Lock()
-	p.conns[c] = struct{}{}
-	p.lastUsed = time.Now()
-	p.mu.Unlock()
-	return c
-}
-
-func (c *conn) push(payload []byte) {
-	if c.closed.Load() {
-		return
-	}
-	b := make([]byte, len(payload))
-	copy(b, payload)
-	select {
-	case c.q <- b:
-	default:
-	}
-}
-
-func (c *conn) attach(p *peer) {
-	c.mu.Lock()
-	if _, ok := c.peers[p]; ok {
-		c.mu.Unlock()
-		return
-	}
-	c.peers[p] = struct{}{}
-	c.mu.Unlock()
-	p.mu.Lock()
-	p.conns[c] = struct{}{}
-	p.mu.Unlock()
-}
-
-func (c *conn) ReadFrom(p []byte) (int, net.Addr, error) {
-	if c.closed.Load() {
-		return 0, nil, errClosed
-	}
-	c.mu.Lock()
-	deadline := c.rdead
-	c.mu.Unlock()
-	var timeout <-chan time.Time
-	if !deadline.IsZero() {
-		d := time.Until(deadline)
-		if d <= 0 {
-			return 0, nil, readTimeout()
+	abort := context.AfterFunc(ctx, ctrl.shutdown)
+	relay, err := ctrl.client.AllocateWithContext(ctx)
+	if !abort() || err != nil {
+		ctrl.shutdown()
+		if relay != nil {
+			_ = relay.Close()
 		}
-		timer := time.NewTimer(d)
-		defer timer.Stop()
-		timeout = timer.C
-	}
-	select {
-	case b := <-c.q:
-		n := copy(p, b)
-		if n < len(b) {
-			return 0, nil, errShortPacket
+		if err == nil {
+			err = ctx.Err()
 		}
-		return n, c.peer.addr, nil
-	case <-timeout:
-		return 0, nil, readTimeout()
-	case <-c.done:
-		return 0, nil, errClosed
-	case <-c.a.done:
-		return 0, nil, errClosed
+		return nil, err
 	}
-}
 
-func (c *conn) WriteTo(p []byte, addr net.Addr) (int, error) {
-	if c.closed.Load() {
-		return 0, errClosed
+	conn := &conn{PacketConn: relay, ctrl: ctrl, peer: peer}
+	if c.DisableChannelBind {
+		conn.permissions = new(sync.Map)
+		go conn.refreshPermissions()
 	}
-	target := c.peer
-	if ua, ok := addr.(*net.UDPAddr); ok && ua != nil && ua.IP != nil && !ua.IP.IsUnspecified() {
-		if ua.Port != target.addr.Port || !ua.IP.Equal(target.addr.IP) {
-			target = c.a.peerFor(ua)
-			c.attach(target)
-		}
-	}
-	return c.a.send(target, p)
+	go ctrl.watch(fm.OwnerCtx, conn)
+	return conn, nil
 }
 
 func (c *conn) Close() error {
-	c.once.Do(func() {
-		c.closed.Store(true)
-		close(c.done)
-		c.mu.Lock()
-		for p := range c.peers {
-			p.mu.Lock()
-			delete(p.conns, c)
-			p.mu.Unlock()
-		}
-		c.mu.Unlock()
-		c.a.release()
-	})
-	return nil
-}
-
-func (c *conn) LocalAddr() net.Addr {
-	if c.a.relayed != nil {
-		return c.a.relayed
+	if c.closed.CompareAndSwap(false, true) {
+		c.ctrl.close(c.PacketConn)
 	}
-	return c.peer.addr
-}
-
-func (c *conn) SetDeadline(t time.Time) error {
-	c.mu.Lock()
-	c.rdead = t
-	c.wdead = t
-	c.mu.Unlock()
 	return nil
 }
 
-func (c *conn) SetReadDeadline(t time.Time) error {
-	c.mu.Lock()
-	c.rdead = t
-	c.mu.Unlock()
+func (c *conn) WriteTo(b []byte, addr net.Addr) (int, error) {
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	if len(b) == 0 {
+		return 0, nil
+	}
+	if len(b) > maxPacketSize {
+		return 0, errors.New("turn: packet too large")
+	}
+	target, _ := addr.(*net.UDPAddr)
+	if target == nil || len(target.IP) == 0 || target.IP.IsUnspecified() {
+		target = c.peer
+	}
+	if c.permissions == nil {
+		return c.PacketConn.WriteTo(b, target)
+	}
+	return c.sendIndication(b, target)
+}
+
+type permission struct {
+	mu        sync.Mutex
+	addr      *net.UDPAddr
+	refreshAt time.Time
+}
+
+// Pion WriteTo automatically binds a channel. For noChannelBind use its
+// permission API and send the datagram as a Send indication instead.
+func (c *conn) sendIndication(b []byte, target *net.UDPAddr) (int, error) {
+	ip := target.AddrPort().Addr().Unmap()
+	p, ok := c.permissions.Load(ip)
+	if !ok {
+		p, _ = c.permissions.LoadOrStore(ip, &permission{addr: net.UDPAddrFromAddrPort(target.AddrPort())})
+	}
+	if err := c.ensurePermission(p.(*permission)); err != nil {
+		return 0, err
+	}
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	m, err := stun.Build(stun.TransactionID, stun.NewType(stun.MethodSend, stun.ClassIndication))
+	if err != nil {
+		return 0, err
+	}
+	peer := stun.XORMappedAddress{IP: target.IP, Port: target.Port}
+	if err := peer.AddToAs(m, stun.AttrXORPeerAddress); err != nil {
+		return 0, err
+	}
+	m.Add(stun.AttrData, b)
+	if _, err := c.ctrl.client.WriteTo(m.Raw, c.ctrl.client.TURNServerAddr()); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+func (c *conn) ensurePermission(p *permission) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if time.Now().Before(p.refreshAt) {
+		return nil
+	}
+	if err := c.ctrl.client.CreatePermission(p.addr); err != nil {
+		// Pion updates its nonce on 438. Retry with the new nonce.
+		if retry := c.ctrl.client.CreatePermission(p.addr); retry != nil {
+			return retry
+		}
+	}
+	p.refreshAt = time.Now().Add(3 * time.Minute)
 	return nil
 }
 
-func (c *conn) SetWriteDeadline(t time.Time) error {
-	c.mu.Lock()
-	c.wdead = t
-	c.mu.Unlock()
-	return nil
+func (c *conn) refreshPermissions() {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-c.ctrl.serverDone:
+			return
+		case <-t.C:
+			c.permissions.Range(func(_, value any) bool {
+				_ = c.ensurePermission(value.(*permission))
+				return !c.closed.Load()
+			})
+		}
+	}
 }
-
-func readTimeout() error {
-	return &net.OpError{Op: "read", Net: "udp", Err: os.ErrDeadlineExceeded}
-}
-
-var _ xnet.PacketConn = (*conn)(nil)

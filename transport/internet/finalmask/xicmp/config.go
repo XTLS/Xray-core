@@ -12,11 +12,11 @@ func (c *Config) HandleDial() {}
 
 func (c *Config) HandleListen() {}
 
-func (c *Config) WrapPacketConnClient(_ context.Context, conn net.PacketConn, dest *net.Destination, dialer *internet.MaskDialer) (net.PacketConn, error) {
+func (c *Config) WrapPacketConnClient(_ context.Context, conn net.PacketConn, dest *net.Destination, fm *internet.FinalMask) (net.PacketConn, error) {
 	if dest.Address.Family().IsDomain() && len(c.IPs) == 0 {
 		return nil, errors.New("empty ip addresses")
 	}
-	return NewConnClient(dialer.Owner(), c, dest)
+	return NewConnClient(fm.Owner(), c, dest)
 }
 
 func (c *Config) WrapPacketConnServer(ctx context.Context, conn net.PacketConn) (net.PacketConn, error) {

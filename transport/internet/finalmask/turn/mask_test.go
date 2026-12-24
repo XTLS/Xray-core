@@ -6,12 +6,12 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
 )
 
 func TestMaskDial(t *testing.T) {
-	server, stop := startServer(t, testUser, testPass)
+	server, stop := startServer(t, nil)
 	defer stop()
 	dest, stopEcho := startEcho(t)
 	defer stopEcho()
@@ -22,7 +22,7 @@ func TestMaskDial(t *testing.T) {
 	require.NoError(t, err)
 	defer conn.Close()
 
-	wrapped, ok := conn.(*xnet.PacketConnWrapper)
+	wrapped, ok := conn.(*net.PacketConnWrapper)
 	require.True(t, ok)
 	require.NotNil(t, wrapped.Dest)
 

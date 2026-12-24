@@ -1,174 +1,188 @@
 package turn
 
 import (
+	"context"
 	"encoding/binary"
-	"net"
-	"strconv"
+	"io"
+	"net/url"
 	"strings"
 
-	"github.com/pion/stun/v3"
+	"github.com/pion/stun/v4"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
-const (
-	transportUDP = 17
-
-	channelMin = 0x4000
-	channelMax = 0x7FFF
-
-	maxPacketSize = 65507 - 64
-)
-
-type attrSetter func(*stun.Message) error
-
-func (f attrSetter) AddTo(m *stun.Message) error { return f(m) }
-
-func u32Attr(t stun.AttrType, v uint32) stun.Setter {
-	return attrSetter(func(m *stun.Message) error {
-		var b [4]byte
-		binary.BigEndian.PutUint32(b[:], v)
-		m.Add(t, b[:])
-		return nil
-	})
+type endpoint struct {
+	host      string
+	port      net.Port
+	tcp       bool
+	secure    bool
+	tlsConfig *tls.Config
 }
 
-func peerAttr(ip net.IP, port int) stun.Setter {
-	return attrSetter(func(m *stun.Message) error {
-		return stun.XORMappedAddress{IP: ip, Port: port}.AddToAs(m, stun.AttrXORPeerAddress)
-	})
+func (s endpoint) address() string {
+	return net.JoinHostPort(s.host, s.port.String())
 }
 
-func dataAttr(p []byte) stun.Setter {
-	return attrSetter(func(m *stun.Message) error {
-		m.Add(stun.AttrData, p)
-		return nil
-	})
-}
-
-func lifetimeAttr(secs uint32) stun.Setter {
-	return u32Attr(stun.AttrLifetime, secs)
-}
-
-func channelAttr(ch uint16) stun.Setter {
-	return u32Attr(stun.AttrChannelNumber, uint32(ch)<<16)
-}
-
-func requestedTransport() stun.Setter {
-	return u32Attr(stun.AttrRequestedTransport, transportUDP<<24)
-}
-
-func parsePeer(m *stun.Message) (*net.UDPAddr, bool) {
-	var a stun.XORMappedAddress
-	if err := a.GetFromAs(m, stun.AttrXORPeerAddress); err != nil || a.IP == nil {
-		return nil, false
+// ParseServer normalizes the TURN server address and preserves its transport.
+func ParseServer(raw string) (string, error) {
+	s, err := (&Server{Server: raw}).endpoint()
+	if err != nil {
+		return "", err
 	}
-	return &net.UDPAddr{IP: a.IP, Port: a.Port}, true
-}
-
-func parseRelayed(m *stun.Message) (*net.UDPAddr, bool) {
-	var a stun.XORMappedAddress
-	if err := a.GetFromAs(m, stun.AttrXORRelayedAddress); err != nil || a.IP == nil {
-		return nil, false
+	switch {
+	case s.secure && !s.tcp:
+		return "turns:" + s.address() + "?transport=udp", nil
+	case s.secure:
+		return "turns:" + s.address(), nil
+	case s.tcp:
+		return "turn:" + s.address() + "?transport=tcp", nil
+	default:
+		return s.address(), nil
 	}
-	return &net.UDPAddr{IP: a.IP, Port: a.Port}, true
 }
 
-func parseLifetime(m *stun.Message) (uint32, bool) {
-	v, err := m.Get(stun.AttrLifetime)
-	if err != nil || len(v) != 4 {
-		return 0, false
+func (server *Server) endpoint() (endpoint, error) {
+	s := endpoint{port: 3478, tlsConfig: server.GetTlsConfig()}
+	addr, query, _ := strings.Cut(strings.TrimSpace(server.GetServer()), "?")
+	lower := strings.ToLower(addr)
+	switch {
+	case strings.HasPrefix(lower, "turns:"):
+		addr = strings.TrimPrefix(addr[len("turns:"):], "//")
+		s.secure, s.tcp = true, true
+		s.port = 5349
+	case strings.HasPrefix(lower, "turn:"):
+		addr = strings.TrimPrefix(addr[len("turn:"):], "//")
 	}
-	return binary.BigEndian.Uint32(v), true
-}
-
-func errorCode(m *stun.Message) (stun.ErrorCode, string) {
-	var e stun.ErrorCodeAttribute
-	if err := e.GetFrom(m); err != nil {
-		return 0, m.Type.String()
+	if query != "" {
+		q, err := url.ParseQuery(query)
+		if err != nil || len(q) != 1 || len(q["transport"]) != 1 {
+			return s, errors.New("invalid TURN query")
+		}
+		switch strings.ToLower(q.Get("transport")) {
+		case "tcp":
+			s.tcp = true
+		case "udp":
+			s.tcp = false
+		default:
+			return s, errors.New("invalid TURN transport")
+		}
 	}
-	return e.Code, string(e.Reason)
+	if strings.ContainsAny(addr, "/@# \t\r\n") {
+		return s, errors.New("invalid TURN server address")
+	}
+	if host, port, err := net.SplitHostPort(addr); err == nil {
+		n, err := net.PortFromString(port)
+		if err != nil || n == 0 {
+			return s, errors.New("invalid TURN server port: ", port)
+		}
+		s.host, s.port = host, n
+	} else {
+		s.host = addr
+		if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
+			s.host = addr[1 : len(addr)-1]
+		}
+	}
+	if s.host == "" || strings.ContainsAny(s.host, "[]") || (strings.Contains(s.host, ":") && net.ParseIP(s.host) == nil) {
+		return s, errors.New("invalid TURN server host: ", s.host)
+	}
+	return s, nil
 }
 
-func responseError(op string, m *stun.Message) error {
-	code, reason := errorCode(m)
-	return errors.New("turn: ", op, " rejected: ", int(code), " ", reason)
+func (s endpoint) dial(ctx context.Context, fm *internet.FinalMask) (net.PacketConn, net.Addr, error) {
+	host := net.ParseAddress(s.host)
+	if !s.tcp {
+		conn, addr, err := fm.DialBaseUDP(ctx, net.UDPDestination(host, s.port))
+		if err != nil || !s.secure {
+			return conn, addr, err
+		}
+		return s.wrapDTLS(ctx, conn, addr)
+	}
+	conn, err := s.dialStream(ctx, fm, net.TCPDestination(host, s.port))
+	if err != nil {
+		return nil, nil, err
+	}
+	return &streamConn{Conn: conn}, conn.RemoteAddr(), nil
 }
 
-func isChannelData(b []byte) bool {
-	return len(b) >= 4 && b[0]&0xC0 == 0x40
-}
+// Pion v5.1.5's STUNConn waits for nine bytes even for complete eight-byte
+// ChannelData frames. Read exactly one padded frame, including short datagrams.
+type streamConn struct{ net.Conn }
 
-func parseChannel(b []byte) (uint16, []byte, bool) {
+func (c *streamConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	if len(b) < 4 {
-		return 0, nil, false
+		return 0, nil, io.ErrShortBuffer
 	}
-	ch := binary.BigEndian.Uint16(b[0:2])
-	if ch < channelMin || ch > channelMax {
-		return 0, nil, false
+	if _, err := io.ReadFull(c, b[:4]); err != nil {
+		return 0, nil, err
 	}
 	n := int(binary.BigEndian.Uint16(b[2:4]))
-	if 4+n > len(b) {
-		return 0, nil, false
+	switch b[0] >> 6 {
+	case 0:
+		n += 20
+	case 1:
+		n = 4 + ((n + 3) &^ 3)
+	default:
+		return 0, nil, errors.New("invalid TURN frame")
 	}
-	return ch, b[4 : 4+n], true
+	if n > len(b) {
+		return 0, nil, io.ErrShortBuffer
+	}
+	if _, err := io.ReadFull(c, b[4:n]); err != nil {
+		return 0, nil, err
+	}
+	return n, c.RemoteAddr(), nil
 }
 
-func encodeChannel(ch uint16, payload []byte) []byte {
-	n := 4 + len(payload)
-	pad := (4 - n&3) & 3
-	b := make([]byte, n+pad)
-	binary.BigEndian.PutUint16(b[0:2], ch)
-	binary.BigEndian.PutUint16(b[2:4], uint16(len(payload)))
-	copy(b[4:], payload)
-	return b
+func (c *streamConn) WriteTo(b []byte, _ net.Addr) (int, error) {
+	return c.Write(b)
 }
 
-// ParseServer normalizes a TURN server address, dropping the "turn:" URI scheme
-// and defaulting the port to 3478.
-func ParseServer(s string) (string, error) {
-	v := strings.TrimSpace(s)
-	if v == "" {
-		return "", errors.New("empty server")
+// Pion refreshes the lifetime granted by the server but doesn't expose a
+// requested lifetime. Add it before MESSAGE-INTEGRITY on Allocate only.
+type lifetimeConn struct {
+	net.PacketConn
+	server  *Server
+	seconds uint32
+}
+
+func (c *lifetimeConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+	if len(b) < 20 || binary.BigEndian.Uint16(b) != stun.NewType(stun.MethodAllocate, stun.ClassRequest).Value() {
+		return c.PacketConn.WriteTo(b, addr)
 	}
-	low := strings.ToLower(v)
-	switch {
-	case strings.HasPrefix(low, "turns:"):
-		return "", errors.New("TURN over TLS is not supported")
-	case strings.HasPrefix(low, "stun:"), strings.HasPrefix(low, "stuns:"):
-		return "", errors.New("a STUN server cannot allocate a relay")
-	case strings.HasPrefix(low, "turn://"):
-		v = v[len("turn://"):]
-	case strings.HasPrefix(low, "turn:"):
-		v = v[len("turn:"):]
-	case strings.Contains(low, "://"):
-		return "", errors.New("unsupported scheme")
+	m := &stun.Message{Raw: b}
+	if err := m.Decode(); err != nil {
+		return 0, err
 	}
-	if i := strings.IndexByte(v, '?'); i >= 0 {
-		for _, kv := range strings.Split(v[i+1:], "&") {
-			k, val, ok := strings.Cut(kv, "=")
-			if ok && k == "transport" && !strings.EqualFold(val, "udp") {
-				return "", errors.New(`only "transport=udp" is supported`)
-			}
-		}
-		v = v[:i]
-	}
-	if strings.ContainsAny(v, "/@") {
-		return "", errors.New("unexpected server address")
-	}
-	host, port, err := net.SplitHostPort(v)
+	req, err := stun.Build(m.Type, stun.NewTransactionIDSetter(m.TransactionID))
 	if err != nil {
-		host, port = v, "3478"
+		return 0, err
 	}
-	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
-	if host == "" {
-		return "", errors.New("empty server host")
+	for _, attr := range m.Attributes {
+		switch attr.Type {
+		case stun.AttrMessageIntegrity, stun.AttrFingerprint, stun.AttrLifetime:
+			continue
+		}
+		req.Add(attr.Type, attr.Value)
 	}
-	if ip := net.ParseIP(host); ip == nil && strings.Contains(host, ":") {
-		return "", errors.New("invalid server address: ", host)
+	req.Add(stun.AttrLifetime, binary.BigEndian.AppendUint32(nil, c.seconds))
+	if m.Contains(stun.AttrMessageIntegrity) {
+		realm, err := m.Get(stun.AttrRealm)
+		if err != nil {
+			return 0, err
+		}
+		key := stun.NewLongTermIntegrity(c.server.Username, string(realm), c.server.Password)
+		if err := key.AddTo(req); err != nil {
+			return 0, err
+		}
 	}
-	p, err := strconv.Atoi(port)
-	if err != nil || p <= 0 || p > 65535 {
-		return "", errors.New("invalid server port: ", port)
+	if err := stun.Fingerprint.AddTo(req); err != nil {
+		return 0, err
 	}
-	return net.JoinHostPort(host, strconv.Itoa(p)), nil
+	if _, err := c.PacketConn.WriteTo(req.Raw, addr); err != nil {
+		return 0, err
+	}
+	return len(b), nil
 }

@@ -6,16 +6,19 @@ option go_package = "github.com/xtls/xray-core/transport/internet/finalmask/turn
 option java_package = "com.xray.transport.internet.finalmask.turn";
 option java_multiple_files = true;
 
+import "transport/internet/tls/config.proto";
+
 message Server {
   string server = 1;
   string username = 2;
   string password = 3;
+  xray.transport.internet.tls.Config tls_config = 4;
 }
 
 message Config {
   repeated Server servers = 1;
   int64 timeout = 2;
   int64 lifetime = 3;
-  int64 idle = 4;
+  reserved 4;
   bool disable_channel_bind = 5;
 }

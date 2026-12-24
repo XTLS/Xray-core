@@ -7,7 +7,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet"
 )
 
-func (c *Config) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Destination, dialer *internet.MaskDialer) (net.Conn, error) {
+func (c *Config) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Destination, _ *internet.FinalMask) (net.Conn, error) {
 	return NewConnClient(c, conn, false)
 }
 

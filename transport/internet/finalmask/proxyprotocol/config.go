@@ -6,10 +6,11 @@ import (
 	"github.com/pires/go-proxyproto"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/transport/internet"
 )
 
-func (c *Config) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Destination, dialer *internet.MaskDialer) (net.Conn, error) {
+func (c *Config) WrapConnClient(ctx context.Context, conn net.Conn, _ *net.Destination, _ *internet.FinalMask) (net.Conn, error) {
 	version := c.Version
 	if version == 0 {
 		version = 2
@@ -18,8 +19,10 @@ func (c *Config) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Dest
 		return nil, errors.New("PROXY protocol version must be 1 or 2")
 	}
 	source := conn.LocalAddr()
-	if dialer != nil && dialer.Source != nil {
-		source = dialer.Source
+	if inbound := session.InboundFromContext(ctx); inbound != nil && inbound.Source.IsValid() {
+		if addr := inbound.Source.RawNetAddr(); addr != nil {
+			source = addr
+		}
 	}
 	header := proxyproto.HeaderProxyFromAddrs(byte(version), source, conn.RemoteAddr())
 	if _, err := header.WriteTo(conn); err != nil {

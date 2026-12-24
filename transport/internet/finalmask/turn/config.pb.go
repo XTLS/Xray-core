@@ -7,6 +7,7 @@
 package turn
 
 import (
+	tls "github.com/xtls/xray-core/transport/internet/tls"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -26,6 +27,7 @@ type Server struct {
 	Server        string                 `protobuf:"bytes,1,opt,name=server,proto3" json:"server,omitempty"`
 	Username      string                 `protobuf:"bytes,2,opt,name=username,proto3" json:"username,omitempty"`
 	Password      string                 `protobuf:"bytes,3,opt,name=password,proto3" json:"password,omitempty"`
+	TlsConfig     *tls.Config            `protobuf:"bytes,4,opt,name=tls_config,json=tlsConfig,proto3" json:"tls_config,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -81,12 +83,18 @@ func (x *Server) GetPassword() string {
 	return ""
 }
 
+func (x *Server) GetTlsConfig() *tls.Config {
+	if x != nil {
+		return x.TlsConfig
+	}
+	return nil
+}
+
 type Config struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	Servers            []*Server              `protobuf:"bytes,1,rep,name=servers,proto3" json:"servers,omitempty"`
 	Timeout            int64                  `protobuf:"varint,2,opt,name=timeout,proto3" json:"timeout,omitempty"`
 	Lifetime           int64                  `protobuf:"varint,3,opt,name=lifetime,proto3" json:"lifetime,omitempty"`
-	Idle               int64                  `protobuf:"varint,4,opt,name=idle,proto3" json:"idle,omitempty"`
 	DisableChannelBind bool                   `protobuf:"varint,5,opt,name=disable_channel_bind,json=disableChannelBind,proto3" json:"disable_channel_bind,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
@@ -143,13 +151,6 @@ func (x *Config) GetLifetime() int64 {
 	return 0
 }
 
-func (x *Config) GetIdle() int64 {
-	if x != nil {
-		return x.Idle
-	}
-	return 0
-}
-
 func (x *Config) GetDisableChannelBind() bool {
 	if x != nil {
 		return x.DisableChannelBind
@@ -161,17 +162,18 @@ var File_transport_internet_finalmask_turn_config_proto protoreflect.FileDescrip
 
 const file_transport_internet_finalmask_turn_config_proto_rawDesc = "" +
 	"\n" +
-	".transport/internet/finalmask/turn/config.proto\x12&xray.transport.internet.finalmask.turn\"X\n" +
+	".transport/internet/finalmask/turn/config.proto\x12&xray.transport.internet.finalmask.turn\x1a#transport/internet/tls/config.proto\"\x9c\x01\n" +
 	"\x06Server\x12\x16\n" +
 	"\x06server\x18\x01 \x01(\tR\x06server\x12\x1a\n" +
 	"\busername\x18\x02 \x01(\tR\busername\x12\x1a\n" +
-	"\bpassword\x18\x03 \x01(\tR\bpassword\"\xce\x01\n" +
+	"\bpassword\x18\x03 \x01(\tR\bpassword\x12B\n" +
+	"\n" +
+	"tls_config\x18\x04 \x01(\v2#.xray.transport.internet.tls.ConfigR\ttlsConfig\"\xc0\x01\n" +
 	"\x06Config\x12H\n" +
 	"\aservers\x18\x01 \x03(\v2..xray.transport.internet.finalmask.turn.ServerR\aservers\x12\x18\n" +
 	"\atimeout\x18\x02 \x01(\x03R\atimeout\x12\x1a\n" +
-	"\blifetime\x18\x03 \x01(\x03R\blifetime\x12\x12\n" +
-	"\x04idle\x18\x04 \x01(\x03R\x04idle\x120\n" +
-	"\x14disable_channel_bind\x18\x05 \x01(\bR\x12disableChannelBindB\x94\x01\n" +
+	"\blifetime\x18\x03 \x01(\x03R\blifetime\x120\n" +
+	"\x14disable_channel_bind\x18\x05 \x01(\bR\x12disableChannelBindJ\x04\b\x04\x10\x05B\x94\x01\n" +
 	"*com.xray.transport.internet.finalmask.turnP\x01Z;github.com/xtls/xray-core/transport/internet/finalmask/turn\xaa\x02&Xray.Transport.Internet.Finalmask.Turnb\x06proto3"
 
 var (
@@ -188,16 +190,18 @@ func file_transport_internet_finalmask_turn_config_proto_rawDescGZIP() []byte {
 
 var file_transport_internet_finalmask_turn_config_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_transport_internet_finalmask_turn_config_proto_goTypes = []any{
-	(*Server)(nil), // 0: xray.transport.internet.finalmask.turn.Server
-	(*Config)(nil), // 1: xray.transport.internet.finalmask.turn.Config
+	(*Server)(nil),     // 0: xray.transport.internet.finalmask.turn.Server
+	(*Config)(nil),     // 1: xray.transport.internet.finalmask.turn.Config
+	(*tls.Config)(nil), // 2: xray.transport.internet.tls.Config
 }
 var file_transport_internet_finalmask_turn_config_proto_depIdxs = []int32{
-	0, // 0: xray.transport.internet.finalmask.turn.Config.servers:type_name -> xray.transport.internet.finalmask.turn.Server
-	1, // [1:1] is the sub-list for method output_type
-	1, // [1:1] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	2, // 0: xray.transport.internet.finalmask.turn.Server.tls_config:type_name -> xray.transport.internet.tls.Config
+	0, // 1: xray.transport.internet.finalmask.turn.Config.servers:type_name -> xray.transport.internet.finalmask.turn.Server
+	2, // [2:2] is the sub-list for method output_type
+	2, // [2:2] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_transport_internet_finalmask_turn_config_proto_init() }

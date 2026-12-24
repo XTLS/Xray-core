@@ -55,7 +55,7 @@ func (c *Config) gameVersion() (protocolVersion, error) {
 // while rather than on every dial. A peer that does not answer status (or is
 // behind another transport) falls back to the newest row, which is what a
 // client of the newest release sends.
-func (c *Config) clientProtocol(ctx context.Context, dest *net.Destination, dialer *internet.MaskDialer) (protocolVersion, error) {
+func (c *Config) clientProtocol(ctx context.Context, dest *net.Destination, fm *internet.FinalMask) (protocolVersion, error) {
 	if err := ValidateProtocolVersion(c.ProtocolVersion); err != nil {
 		return protocolVersion{}, err
 	}
@@ -63,7 +63,7 @@ func (c *Config) clientProtocol(ctx context.Context, dest *net.Destination, dial
 		return c.gameVersion()
 	}
 
-	number, name, err := detectProtocolVersion(ctx, dest, c.Hostname, dialer)
+	number, name, err := detectProtocolVersion(ctx, dest, c.Hostname, fm)
 	if err != nil {
 		if ctx.Err() != nil {
 			return protocolVersion{}, ctx.Err()
@@ -78,7 +78,7 @@ func (c *Config) clientProtocol(ctx context.Context, dest *net.Destination, dial
 	return version, nil
 }
 
-func (c *Config) WrapConnClient(ctx context.Context, conn net.Conn, dest *net.Destination, dialer *internet.MaskDialer) (net.Conn, error) {
+func (c *Config) WrapConnClient(ctx context.Context, conn net.Conn, dest *net.Destination, fm *internet.FinalMask) (net.Conn, error) {
 	profiles, err := profilesFromConfig(c.Profiles)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
@@ -91,7 +91,7 @@ func (c *Config) WrapConnClient(ctx context.Context, conn net.Conn, dest *net.De
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}
-	protocol, err := c.clientProtocol(ctx, dest, dialer)
+	protocol, err := c.clientProtocol(ctx, dest, fm)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}
@@ -112,7 +112,7 @@ func (c *Config) WrapConnClient(ctx context.Context, conn net.Conn, dest *net.De
 		rsaPublicKey = c.RsaPublicKey
 	}
 
-	cc, err := newClientConn(ctx, dialer.Owner(), conn, protocol, profiles, c.Password, rsaPublicKey, c.Hostname, paddingSchedule, auth, dataChannel, paddingChannel)
+	cc, err := newClientConn(ctx, fm.Owner(), conn, protocol, profiles, c.Password, rsaPublicKey, c.Hostname, paddingSchedule, auth, dataChannel, paddingChannel)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}

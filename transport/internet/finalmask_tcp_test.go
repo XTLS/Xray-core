@@ -22,14 +22,14 @@ func mustSendRecvTcp(
 ) {
 	t.Helper()
 
-	waitCh := make(chan error)
+	waitCh := make(chan error, 1)
 
 	go func() {
 		_, err := from.Write(msg)
 		if err != nil {
-			t.Fatal(err)
+			_ = from.Close()
 		}
-		close(waitCh)
+		waitCh <- err
 	}()
 
 	buf := make([]byte, 1024)
@@ -46,7 +46,9 @@ func mustSendRecvTcp(
 		t.Fatalf("unexpected data %q", buf[:n])
 	}
 
-	<-waitCh
+	if err := <-waitCh; err != nil {
+		t.Fatal(err)
+	}
 }
 
 type layerMaskTcp struct {
@@ -57,7 +59,7 @@ type layerMaskTcp struct {
 type failingWrapMask struct{}
 
 func (failingWrapMask) TCP() {}
-func (f failingWrapMask) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Destination, dialer *internet.MaskDialer) (net.Conn, error) {
+func (f failingWrapMask) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Destination, _ *internet.FinalMask) (net.Conn, error) {
 	return conn, nil
 }
 

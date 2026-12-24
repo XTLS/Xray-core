@@ -1,6 +1,7 @@
 package turn
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -8,14 +9,15 @@ import (
 )
 
 func TestDisableChannelBind(t *testing.T) {
-	server, stop := startServer(t, testUser, testPass)
+	var bound atomic.Bool
+	server, stop := startServer(t, &bound)
 	defer stop()
 	dest, stopEcho := startEcho(t)
 	defer stopEcho()
 
 	cfg := newConfig(server)
 	cfg.DisableChannelBind = true
-	pc := dialOne(t, cfg, testDialer(mustAddr(t, server)), &dest)
+	pc := dialOne(t, cfg, &dest)
 	defer pc.Close()
 
 	for i := 0; i < 6; i++ {
@@ -28,19 +30,11 @@ func TestDisableChannelBind(t *testing.T) {
 		require.Equal(t, "indication", string(buf[:n]))
 	}
 
-	e := entryOf(cfg)
-	e.mu.Lock()
-	a := e.alloc
-	e.mu.Unlock()
-	p := a.peerFor(pc.(*conn).peer.addr)
-	p.mu.Lock()
-	ch := p.ch
-	p.mu.Unlock()
-	require.Zero(t, ch)
+	require.False(t, bound.Load())
 }
 
 func TestServerFailover(t *testing.T) {
-	server, stop := startServer(t, testUser, testPass)
+	server, stop := startServer(t, nil)
 	defer stop()
 	dest, stopEcho := startEcho(t)
 	defer stopEcho()
@@ -51,9 +45,8 @@ func TestServerFailover(t *testing.T) {
 			{Server: server, Username: testUser, Password: testPass},
 		},
 		Timeout: 700,
-		Idle:    1,
 	}
-	pc := dialOne(t, cfg, testDialer(mustAddr(t, server)), &dest)
+	pc := dialOne(t, cfg, &dest)
 	defer pc.Close()
 
 	_, err := pc.WriteTo([]byte("failover"), nil)

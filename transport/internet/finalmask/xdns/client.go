@@ -54,7 +54,7 @@ type xdnsClient struct {
 	closeOnce sync.Once
 }
 
-func NewClient(ctx context.Context, c *Config, dialer *internet.MaskDialer) (net.PacketConn, error) {
+func NewClient(ctx context.Context, c *Config, fm *internet.FinalMask) (net.PacketConn, error) {
 	if len(c.Domains) == 0 {
 		return nil, errors.New("empty domains")
 	}
@@ -81,7 +81,7 @@ func NewClient(ctx context.Context, c *Config, dialer *internet.MaskDialer) (net
 	}
 	resolvers := make([]Resolver, 0, len(c.Resolvers))
 	for i := range c.Resolvers {
-		resolver, err := NewResolver(ctx, c.Resolvers[i], dialer)
+		resolver, err := NewResolver(ctx, c.Resolvers[i], fm)
 		if err != nil {
 			for _, resolver := range resolvers {
 				resolver.Close()

@@ -1547,14 +1547,14 @@ type Turn struct {
 	Servers       []*TurnServer `json:"servers"`
 	Timeout       int64         `json:"timeout"`
 	Lifetime      int64         `json:"lifetime"`
-	Idle          int64         `json:"idle"`
 	NoChannelBind bool          `json:"noChannelBind"`
 }
 
 type TurnServer struct {
-	Server   string `json:"server"`
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Server    string     `json:"server"`
+	Username  string     `json:"username"`
+	Password  string     `json:"password"`
+	TlsConfig *TLSConfig `json:"tlsConfig"`
 }
 
 func (c *Turn) Build() (proto.Message, error) {
@@ -1566,20 +1566,27 @@ func (c *Turn) Build() (proto.Message, error) {
 		if s == nil {
 			return nil, errors.New(`empty entry in "servers"`)
 		}
-		v, err := turn.ParseServer(s.Server)
-		if err != nil {
-			return nil, errors.New(`invalid "servers" entry: `, s.Server).Base(err)
-		}
 		if s.Username == "" || s.Password == "" {
 			return nil, errors.New(`"username" and "password" are required for `, s.Server)
 		}
-		servers = append(servers, &turn.Server{Server: v, Username: s.Username, Password: s.Password})
+		addr, err := turn.ParseServer(s.Server)
+		if err != nil {
+			return nil, errors.New(`invalid "servers" entry: `, s.Server).Base(err)
+		}
+		server := &turn.Server{Server: addr, Username: s.Username, Password: s.Password}
+		if s.TlsConfig != nil {
+			tc, err := s.TlsConfig.Build()
+			if err != nil {
+				return nil, err
+			}
+			server.TlsConfig = tc.(*tls.Config)
+		}
+		servers = append(servers, server)
 	}
 	return &turn.Config{
 		Servers:            servers,
 		Timeout:            c.Timeout,
 		Lifetime:           c.Lifetime,
-		Idle:               c.Idle,
 		DisableChannelBind: c.NoChannelBind,
 	}, nil
 }

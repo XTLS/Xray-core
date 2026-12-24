@@ -13,11 +13,17 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/common/http2"
-	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol/tls/cert"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
+
+type dohDialTargets chan string
+
+func (d dohDialTargets) Dial(network, address string) (gonet.Conn, error) {
+	d <- network + ":" + address
+	return nil, io.EOF
+}
 
 func TestDOHResolverChromium(t *testing.T) {
 	ct, ctHash := cert.MustGenerate(nil, cert.CommonName("localhost"))
@@ -38,9 +44,7 @@ func TestDOHResolverChromium(t *testing.T) {
 			Addr:      "https://" + ln.Addr().String() + "/dns-query",
 			Worker:    1,
 			TlsConfig: &tls.Config{PinnedPeerCertSha256: [][]byte{ctHash[:]}, NextProtocol: []string{"h2", "http/1.1"}},
-		}, &internet.MaskDialer{OwnerCtx: context.Background(), DialTCP: func(ctx context.Context, dest net.Destination) (net.Conn, error) {
-			return gonet.Dial("tcp", dest.NetAddr())
-		}})
+		}, &internet.FinalMask{OwnerCtx: t.Context()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -67,22 +71,21 @@ func TestDOHResolverChromium(t *testing.T) {
 	}
 
 	t.Run("address", func(t *testing.T) {
+		dests := make(dohDialTargets, 1)
+		internet.UseAlternativeSystemDialer(internet.WithAdapter(dests))
+		defer internet.UseAlternativeSystemDialer(nil)
 		for url, want := range map[string]string{
 			"https://пример.рф/dns-query":   "tcp:xn--e1afmkfd.xn--p1ai:443",
 			"https://[::1]:8443/dns-query":  "tcp:[::1]:8443",
 			"https://dns.example/dns-query": "tcp:dns.example:443",
 		} {
-			dests := make(chan net.Destination, 1)
 			r, err := NewDOHResolver(context.Background(), &ResolverProto{Addr: url, Worker: 1, TlsConfig: &tls.Config{}},
-				&internet.MaskDialer{OwnerCtx: context.Background(), DialTCP: func(ctx context.Context, dest net.Destination) (net.Conn, error) {
-					dests <- dest
-					return nil, io.EOF
-				}})
+				&internet.FinalMask{OwnerCtx: t.Context()})
 			if err != nil {
 				t.Fatal(err)
 			}
 			r.Send([]byte("query"))
-			if dest := <-dests; dest.String() != want {
+			if dest := <-dests; dest != want {
 				t.Errorf("%s: dialed %s, want %s", url, dest, want)
 			}
 			r.Close()

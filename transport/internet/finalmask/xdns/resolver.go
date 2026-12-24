@@ -15,14 +15,14 @@ type Resolver interface {
 	Close()
 }
 
-func NewResolver(ctx context.Context, config *ResolverProto, dialer *internet.MaskDialer) (Resolver, error) {
+func NewResolver(ctx context.Context, config *ResolverProto, fm *internet.FinalMask) (Resolver, error) {
 	switch config.Type {
 	case "tcp":
-		return NewTCPResolver(ctx, config, dialer)
+		return NewTCPResolver(ctx, config, fm)
 	case "udp":
-		return NewUDPResolver(ctx, config, dialer)
+		return NewUDPResolver(ctx, config, fm)
 	case "https":
-		return NewDOHResolver(ctx, config, dialer)
+		return NewDOHResolver(ctx, config, fm)
 	default:
 		return nil, errors.New("unknown type")
 	}

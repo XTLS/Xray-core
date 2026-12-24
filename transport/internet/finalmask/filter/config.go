@@ -40,7 +40,7 @@ func (c *Config) Listen(inner net.Listener) (net.Listener, error) {
 	return &listener{Listener: inner, filter: f}, nil
 }
 
-func (c *Config) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Destination, dialer *internet.MaskDialer) (net.Conn, error) {
+func (c *Config) WrapConnClient(_ context.Context, conn net.Conn, dest *net.Destination, _ *internet.FinalMask) (net.Conn, error) {
 	return conn, nil
 }
 
@@ -49,7 +49,7 @@ func (c *Config) WrapConnServer(_ context.Context, conn net.Conn) (net.Conn, err
 	return conn, nil
 }
 
-func (c *Config) WrapPacketConnClient(_ context.Context, conn net.PacketConn, dest *net.Destination, dialer *internet.MaskDialer) (net.PacketConn, error) {
+func (c *Config) WrapPacketConnClient(_ context.Context, conn net.PacketConn, dest *net.Destination, _ *internet.FinalMask) (net.PacketConn, error) {
 	return conn, nil
 }
 

@@ -40,7 +40,7 @@ type DOHResolver struct {
 	mu        sync.Mutex
 }
 
-func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *internet.MaskDialer) (Resolver, error) {
+func NewDOHResolver(ctx context.Context, config *ResolverProto, fm *internet.FinalMask) (Resolver, error) {
 	if config.Worker < 1 {
 		return nil, errors.New("invalid worker")
 	}
@@ -48,7 +48,7 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *internet
 		return nil, errors.New("empty tls config")
 	}
 	// Detach the long-lived resolver lifecycle from the initial dial ctx; Close() cancels it.
-	ctx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), dialer.Owner())
+	ctx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), fm.OwnerCtx)
 	var tr http.RoundTripper
 	var setaddr func(addr net.Addr)
 	switch {
@@ -75,7 +75,7 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *internet
 				if err != nil {
 					return nil, err
 				}
-				conn, remoteAddr, err := dialer.DialUDP(ctx, dest)
+				conn, remoteAddr, err := fm.DialBaseUDP(ctx, dest)
 				if err != nil {
 					return nil, err
 				}
@@ -114,7 +114,7 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *internet
 			if err != nil {
 				return nil, err
 			}
-			rawConn, err := dialer.DialTCP(dialCtx, dest)
+			rawConn, err := fm.DialBaseTCP(dialCtx, dest)
 			if err != nil {
 				return nil, err
 			}

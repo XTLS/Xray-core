@@ -34,7 +34,7 @@ type packet struct {
 type udpHopConn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
-	dialer *internet.MaskDialer
+	fm     *internet.FinalMask
 	local  bool
 	remote bool
 
@@ -56,7 +56,7 @@ type udpHopConn struct {
 	mu        sync.RWMutex
 }
 
-func NewUDPHopConn(ctx context.Context, c *Config, dest *net.Destination, dialer *internet.MaskDialer) (net.PacketConn, error) {
+func NewUDPHopConn(ctx context.Context, c *Config, dest *net.Destination, fm *internet.FinalMask) (net.PacketConn, error) {
 	if c.IntervalMin < 5 || c.IntervalMax < 5 {
 		return nil, errors.New("invalid interval")
 	}
@@ -73,16 +73,16 @@ func NewUDPHopConn(ctx context.Context, c *Config, dest *net.Destination, dialer
 			dest.Port = net.Port(remotePorts[mrand.Intn(len(remotePorts))])
 		}
 	}
-	cur, remoteAddr, err := dialer.DialUDP(ctx, *dest)
+	cur, remoteAddr, err := fm.DialBaseUDP(ctx, *dest)
 	if err != nil {
 		return nil, err
 	}
 	addr := remoteAddr.(*net.UDPAddr)
-	connCtx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), dialer.Owner())
+	connCtx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), fm.OwnerCtx)
 	client := &udpHopConn{
 		ctx:    connCtx,
 		cancel: cancel,
-		dialer: dialer,
+		fm:     fm,
 		local:  c.Local,
 		remote: c.Remote,
 
@@ -132,7 +132,7 @@ func (c *udpHopConn) hop() {
 		}
 	}
 	if c.local {
-		conn, _, err := c.dialer.DialUDP(c.ctx, net.UDPDestination(net.IPAddress(c.addr.IP), net.Port(c.addr.Port)))
+		conn, _, err := c.fm.DialBaseUDP(c.ctx, net.UDPDestination(net.IPAddress(c.addr.IP), net.Port(c.addr.Port)))
 		if err != nil {
 			c.addr.IP = oldIP
 			c.addr.Port = oldPort
