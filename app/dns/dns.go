@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/xtls/xray-core/app/dns/types"
+	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
@@ -92,11 +92,23 @@ func New(ctx context.Context, config *Config, dispatcher routing.Dispatcher, fak
 		defaultTag = generateRandomTag()
 	}
 
-	clients := make([]*Client, 0, len(config.NameServer))
+	// if no name servers are specified, use the local DNS server as the default.
+	nameServers := config.NameServer
+	if len(nameServers) == 0 {
+		nameServers = []*NameServer{{
+			Id: "localhost",
+			Address: &net.Endpoint{
+				Network: net.Network_UDP,
+				Address: net.NewIPOrDomain(net.DomainAddress("localhost")),
+			},
+		}}
+	}
+
+	clients := make([]*Client, 0, len(nameServers))
 	matcherInfos := make([]*DomainMatcherInfo, 0)
 	effectiveRules := make([]*geodata.DomainRule, 0)
 
-	for _, ns := range config.NameServer {
+	for _, ns := range nameServers {
 		clientIdx := len(clients)
 		updateRules := func(isLocalNameServer bool) {
 			// Prioritize local domains with specific TLDs or those without any dot for the local DNS
@@ -163,11 +175,6 @@ func New(ctx context.Context, config *Config, dispatcher routing.Dispatcher, fak
 		if err != nil {
 			return nil, err
 		}
-	}
-
-	// If there is no DNS client in config, add a `localhost` DNS client
-	if len(clients) == 0 {
-		clients = append(clients, NewLocalDNSClient(ipOption))
 	}
 
 	var script *scriptEngine
