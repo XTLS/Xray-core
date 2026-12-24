@@ -277,7 +277,11 @@ func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, wri
 				response.Close = true
 				result = nil
 			}
-			defer response.Body.Close()
+			// Closing the body can first read it to the end, and response.Write closes it even when
+			// writing to the client failed: an endless response would then keep the outbound busy forever.
+			// Make Close a no-op, so that the error reaches the Interrupts below at once. Nothing is lost:
+			// the connection to the origin is never reused.
+			response.Body = io.NopCloser(response.Body)
 		} else {
 			errors.LogWarningInner(ctx, err, "failed to read response from ", request.Host)
 			response = &http.Response{
