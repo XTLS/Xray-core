@@ -20,12 +20,12 @@ func Execute() {
 		PrintUsage(os.Stderr, RootCommand)
 		return
 	}
-	cmdName := args[0] // for error messages
 	if args[0] == "help" {
 		Help(os.Stdout, args[1:])
 		return
 	}
 
+	var used []string
 BigCmdLoop:
 	for bigCmd := RootCommand; ; {
 		for _, cmd := range bigCmd.Commands {
@@ -34,6 +34,7 @@ BigCmdLoop:
 			}
 			if len(cmd.Commands) > 0 {
 				// test sub commands
+				used = append(used, cmd.Name())
 				bigCmd = cmd
 				args = args[1:]
 				if len(args) == 0 {
@@ -43,10 +44,9 @@ BigCmdLoop:
 				}
 				if args[0] == "help" {
 					// Accept 'go mod help' and 'go mod help foo' for 'go help mod' and 'go help mod foo'.
-					Help(os.Stdout, append(strings.Split(cmdName, " "), args[1:]...))
+					Help(os.Stdout, append(used, args[1:]...))
 					return
 				}
-				cmdName += " " + args[0]
 				continue BigCmdLoop
 			}
 			if !cmd.Runnable() {
@@ -61,16 +61,16 @@ BigCmdLoop:
 			}
 
 			buildCommandText(cmd)
-			CommandEnv.CommandName = cmdName
+			CommandEnv.CommandName = strings.Join(append(used, cmd.Name()), " ")
 			cmd.Run(cmd, args)
 			Exit()
 			return
 		}
 		helpArg := ""
-		if i := strings.LastIndex(cmdName, " "); i >= 0 {
-			helpArg = " " + cmdName[:i]
+		if len(used) > 0 {
+			helpArg = " " + strings.Join(used, " ")
 		}
-		fmt.Fprintf(os.Stderr, "%s %s: unknown command\nRun '%s help%s' for usage.\n", CommandEnv.Exec, cmdName, CommandEnv.Exec, helpArg)
+		fmt.Fprintf(os.Stderr, "%s %s: unknown command\nRun '%s help%s' for usage.\n", CommandEnv.Exec, formatArgs(append(used, args[0])), CommandEnv.Exec, helpArg)
 		SetExitStatus(2)
 		Exit()
 	}

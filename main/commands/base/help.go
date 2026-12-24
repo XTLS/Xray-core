@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"text/template"
 	"unicode"
@@ -33,7 +34,7 @@ Args:
 		if i > 0 {
 			helpSuccess += " " + strings.Join(args[:i], " ")
 		}
-		fmt.Fprintf(os.Stderr, "%s help %s: unknown help topic. Run '%s'.\n", CommandEnv.Exec, strings.Join(args, " "), helpSuccess)
+		fmt.Fprintf(os.Stderr, "%s help %s: unknown help topic. Run '%s'.\n", CommandEnv.Exec, formatArgs(args), helpSuccess)
 		SetExitStatus(2) // failed at 'xray help cmd'
 		Exit()
 	}
@@ -44,6 +45,23 @@ Args:
 		buildCommandText(cmd)
 		tmpl(os.Stdout, helpTemplate, makeTmplData(cmd))
 	}
+}
+
+func formatArg(arg string) string {
+	if arg == "" || !utf8.ValidString(arg) || strings.IndexFunc(arg, func(r rune) bool {
+		return unicode.IsSpace(r) || !unicode.IsPrint(r) || r == '"'
+	}) >= 0 {
+		return strconv.Quote(arg)
+	}
+	return arg
+}
+
+func formatArgs(args []string) string {
+	formatted := make([]string, len(args))
+	for i, arg := range args {
+		formatted[i] = formatArg(arg)
+	}
+	return strings.Join(formatted, " ")
 }
 
 var usageTemplate = `{{.Long | trim}}
