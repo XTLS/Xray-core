@@ -23,9 +23,13 @@ func TestCustomLogHandler(t *testing.T) {
 		loggedValue = append(loggedValue, msg.String())
 	})
 
-	log.RegisterHandlerCreator(log.LogType_Console, func(lt log.LogType, options log.HandlerCreatorOptions) (clog.Handler, error) {
-		return mockHandler, nil
+	prevCreator := log.HandlerCreators[log.LogType_Console]
+	t.Cleanup(func() {
+		log.HandlerCreators[log.LogType_Console] = prevCreator
 	})
+	log.HandlerCreators[log.LogType_Console] = func(lt log.LogType, options log.HandlerCreatorOptions) (clog.Handler, error) {
+		return mockHandler, nil
+	}
 
 	logger, err := log.New(context.Background(), &log.Config{
 		ErrorLogLevel: clog.Severity_Debug,

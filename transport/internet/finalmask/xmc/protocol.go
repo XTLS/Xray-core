@@ -8,13 +8,24 @@ import (
 )
 
 const (
-	maxPacketDataLength = 32 * 1024
+	// Clientbound custom payloads are allowed up to 1 MiB by vanilla, and a
+	// vanilla configuration state can send large registry data packets. This is
+	// only an upper bound for decoding; the XMC payload stream keeps its own,
+	// much smaller, chunk size.
+	maxPacketDataLength = 1024 * 1024
 	maxPacketBodyLength = maxPacketDataLength + 5
 )
 
 type field interface {
 	readFrom(r io.Reader) error
 	writeTo(w io.Writer) error
+}
+
+// readField is the read half of field. A value that is only ever decoded does
+// not need a writer, so login-only readers such as playerName implement this
+// instead of the full pair.
+type readField interface {
+	readFrom(r io.Reader) error
 }
 
 type mcPacket struct {
@@ -81,7 +92,7 @@ func readFrame(r io.Reader, maxLength int) ([]byte, int, error) {
 	return frame, prefixLength + len(frame), nil
 }
 
-func (p *mcPacket) readFields(fields ...field) error {
+func (p *mcPacket) readFields(fields ...readField) error {
 	r := bytes.NewReader(p.data)
 	for _, field := range fields {
 		err := field.readFrom(r)
@@ -230,6 +241,29 @@ func (v *UnsignedShort) writeTo(w io.Writer) error {
 	_, err := w.Write(buf)
 	if err != nil {
 		return fmt.Errorf("write unsigned short: %w", err)
+	}
+	return nil
+}
+
+// Int is a big-endian 32-bit integer, which is how vanilla encodes packet ids
+// that are not counting up from zero (Ping, Pong). It is not a Varint: using the
+// wrong one decodes as a valid-looking packet and fails later with a decoder
+// exception on the peer.
+type Int int32
+
+func (v *Int) readFrom(r io.Reader) error {
+	var buf [4]byte
+	if _, err := io.ReadFull(r, buf[:]); err != nil {
+		return fmt.Errorf("read int: %w", err)
+	}
+	*v = Int(int32(buf[0])<<24 | int32(buf[1])<<16 | int32(buf[2])<<8 | int32(buf[3]))
+	return nil
+}
+
+func (v *Int) writeTo(w io.Writer) error {
+	buf := []byte{byte(*v >> 24), byte(*v >> 16), byte(*v >> 8), byte(*v)}
+	if _, err := w.Write(buf); err != nil {
+		return fmt.Errorf("write int: %w", err)
 	}
 	return nil
 }
@@ -439,6 +473,6 @@ func writeFull(w io.Writer, p []byte) error {
 	return nil
 }
 
-func writeDisconnectPacket(w io.Writer, reason string) error {
-	return writePacket(w, 0x00, new(String(reason)))
+func writeDisconnectPacket(w io.Writer, packetID int, reason string) error {
+	return writePacket(w, packetID, new(String(reason)))
 }

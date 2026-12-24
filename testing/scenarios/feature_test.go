@@ -11,8 +11,6 @@ import (
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/log"
 	"github.com/xtls/xray-core/app/proxyman"
-	_ "github.com/xtls/xray-core/app/proxyman/inbound"
-	_ "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/common"
 	clog "github.com/xtls/xray-core/common/log"
@@ -21,7 +19,6 @@ import (
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/uuid"
 	core "github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/proxy/blackhole"
 	"github.com/xtls/xray-core/proxy/dokodemo"
 	"github.com/xtls/xray-core/proxy/freedom"
 	v2http "github.com/xtls/xray-core/proxy/http"
@@ -36,6 +33,7 @@ import (
 )
 
 func TestPassiveConnection(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 		SendFirst:    []byte("send first"),
@@ -44,7 +42,7 @@ func TestPassiveConnection(t *testing.T) {
 	common.Must(err)
 	defer tcpServer.Close()
 
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -62,7 +60,7 @@ func TestPassiveConnection(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},
@@ -93,6 +91,7 @@ func TestPassiveConnection(t *testing.T) {
 }
 
 func TestDialerProxy(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -101,7 +100,7 @@ func TestDialerProxy(t *testing.T) {
 	defer tcpServer.Close()
 
 	serverUserID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -123,14 +122,14 @@ func TestDialerProxy(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},
 	}
 
 	proxyUserID := protocol.NewID(uuid.New())
-	proxyPort := tcp.PickPort()
+	proxyPort := pickPort(t)
 	proxyConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -152,13 +151,13 @@ func TestDialerProxy(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -221,6 +220,7 @@ func TestDialerProxy(t *testing.T) {
 }
 
 func TestDialerProxyOverKCP(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -229,7 +229,7 @@ func TestDialerProxyOverKCP(t *testing.T) {
 	defer tcpServer.Close()
 
 	serverUserID := protocol.NewID(uuid.New())
-	serverPort := udp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -254,14 +254,14 @@ func TestDialerProxyOverKCP(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},
 	}
 
 	proxyUserID := protocol.NewID(uuid.New())
-	proxyPort := tcp.PickPort()
+	proxyPort := pickPort(t)
 	proxyConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -283,7 +283,7 @@ func TestDialerProxyOverKCP(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 				SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{
 					StreamSettings: &internet.StreamConfig{
@@ -294,7 +294,7 @@ func TestDialerProxyOverKCP(t *testing.T) {
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -358,6 +358,7 @@ func TestDialerProxyOverKCP(t *testing.T) {
 }
 
 func TestBlackhole(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -372,8 +373,8 @@ func TestBlackhole(t *testing.T) {
 	common.Must(err)
 	defer tcpServer2.Close()
 
-	serverPort := tcp.PickPort()
-	serverPort2 := tcp.PickPort()
+	serverPort := pickPort(t)
+	serverPort2 := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -402,11 +403,11 @@ func TestBlackhole(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				Tag:           "direct",
-				ProxySettings: serial.ToTypedMessage(&freedom.Config{FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}}}),
+				ProxySettings: serial.ToTypedMessage(&freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}}}),
 			},
 			{
 				Tag:           "blocked",
-				ProxySettings: serial.ToTypedMessage(&blackhole.Config{}),
+				ProxySettings: serial.ToTypedMessage(&freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Block, Delay: &freedom.Range{}}}}),
 			},
 		},
 		App: []*serial.TypedMessage{
@@ -435,6 +436,7 @@ func TestBlackhole(t *testing.T) {
 }
 
 func TestForward(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -442,7 +444,7 @@ func TestForward(t *testing.T) {
 	common.Must(err)
 	defer tcpServer.Close()
 
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -492,6 +494,7 @@ func TestForward(t *testing.T) {
 }
 
 func TestUDPConnection(t *testing.T) {
+	t.Parallel()
 	udpServer := udp.Server{
 		MsgProcessor: xor,
 	}
@@ -499,7 +502,7 @@ func TestUDPConnection(t *testing.T) {
 	common.Must(err)
 	defer udpServer.Close()
 
-	clientPort := udp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -517,7 +520,7 @@ func TestUDPConnection(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},
@@ -531,16 +534,15 @@ func TestUDPConnection(t *testing.T) {
 		t.Error(err)
 	}
 
-	time.Sleep(20 * time.Second)
-
 	if err := testUDPConn(clientPort, 1024, time.Second*5)(); err != nil {
 		t.Error(err)
 	}
 }
 
 func TestDomainSniffing(t *testing.T) {
-	sniffingPort := tcp.PickPort()
-	httpPort := tcp.PickPort()
+	t.Parallel()
+	sniffingPort := pickPort(t)
+	httpPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -582,7 +584,7 @@ func TestDomainSniffing(t *testing.T) {
 			},
 			{
 				Tag:           "direct",
-				ProxySettings: serial.ToTypedMessage(&freedom.Config{FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}}}),
+				ProxySettings: serial.ToTypedMessage(&freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}}}),
 			},
 		},
 		App: []*serial.TypedMessage{
@@ -633,6 +635,7 @@ func TestDomainSniffing(t *testing.T) {
 }
 
 func TestDialXray(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -641,7 +644,7 @@ func TestDialXray(t *testing.T) {
 	defer tcpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -669,7 +672,7 @@ func TestDialXray(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},

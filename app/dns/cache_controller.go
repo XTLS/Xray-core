@@ -7,11 +7,11 @@ import (
 	"sync"
 	"time"
 
+	dns_feature "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/signal/pubsub"
 	"github.com/xtls/xray-core/common/task"
-	dns_feature "github.com/xtls/xray-core/features/dns"
 
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sync/singleflight"
@@ -55,6 +55,11 @@ func NewCacheController(name string, disableCache bool, serveStale bool, serveEx
 		Execute:  c.CacheCleanup,
 	}
 	return c
+}
+
+// Close implements common.Closable.
+func (c *CacheController) Close() error {
+	return c.cacheCleanup.Close()
 }
 
 // CacheCleanup clears expired items from cache
@@ -124,14 +129,17 @@ func (c *CacheController) writeAndShrink(expiredKeys []string) {
 		if rec == nil {
 			continue
 		}
-		if rec.A != nil && rec.A.Expire.Before(now) {
-			rec.A = nil
+		a, aaaa := rec.A, rec.AAAA
+		if a != nil && a.Expire.Before(now) {
+			a = nil
 		}
-		if rec.AAAA != nil && rec.AAAA.Expire.Before(now) {
-			rec.AAAA = nil
+		if aaaa != nil && aaaa.Expire.Before(now) {
+			aaaa = nil
 		}
-		if rec.A == nil && rec.AAAA == nil {
+		if a == nil && aaaa == nil {
 			delete(c.ips, domain)
+		} else if a != rec.A || aaaa != rec.AAAA {
+			c.ips[domain] = &record{A: a, AAAA: aaaa}
 		}
 	}
 

@@ -3,26 +3,21 @@ package core
 import (
 	"bytes"
 	"context"
+	"io"
+	"time"
 
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport/internet/udp"
+	"github.com/xtls/xray-core/common/protocol/udp"
+	"github.com/xtls/xray-core/common/signal/done"
+	xruntime "github.com/xtls/xray-core/core/runtime"
 )
 
-// CreateObject creates a new object based on the given Xray instance and config. The Xray instance may be nil.
-func CreateObject(v *Instance, config interface{}) (interface{}, error) {
-	ctx := v.ctx
-	if v != nil {
-		ctx = toContext(v.ctx, v)
-	}
-	return common.CreateObject(ctx, config)
-}
-
 // StartInstance starts a new Xray instance with given serialized config.
-// By default Xray only support config in protobuf format, i.e., configFormat = "protobuf". Caller need to load other packages to add JSON support.
+// Supported formats include protobuf, JSON, TOML, and YAML.
 //
 // xray:api:stable
 func StartInstance(configFormat string, configBytes []byte) (*Instance, error) {
@@ -47,14 +42,14 @@ func StartInstance(configFormat string, configBytes []byte) (*Instance, error) {
 //
 // xray:api:stable
 func Dial(ctx context.Context, v *Instance, dest net.Destination) (net.Conn, error) {
-	ctx = toContext(ctx, v)
+	ctx = xruntime.ContextWithInstance(ctx, v)
 
-	dispatcher := v.GetFeature(routing.DispatcherType())
+	dispatcher := v.Dispatcher
 	if dispatcher == nil {
 		return nil, errors.New("routing.Dispatcher is not registered in Xray core")
 	}
 
-	r, err := dispatcher.(routing.Dispatcher).Dispatch(ctx, dest)
+	r, err := dispatcher.Dispatch(ctx, dest)
 	if err != nil {
 		return nil, err
 	}
@@ -74,11 +69,100 @@ func Dial(ctx context.Context, v *Instance, dest net.Destination) (net.Conn, err
 //
 // xray:api:beta
 func DialUDP(ctx context.Context, v *Instance) (net.PacketConn, error) {
-	ctx = toContext(ctx, v)
+	ctx = xruntime.ContextWithInstance(ctx, v)
 
-	dispatcher := v.GetFeature(routing.DispatcherType())
+	dispatcher := v.Dispatcher
 	if dispatcher == nil {
 		return nil, errors.New("routing.Dispatcher is not registered in Xray core")
 	}
-	return udp.DialDispatcher(ctx, dispatcher.(routing.Dispatcher))
+	return newUDPPacketConn(ctx, dispatcher), nil
 }
+
+type udpPacketConn struct {
+	dispatcher *routing.UDPDispatcher
+	cache      chan *udp.Packet
+	done       *done.Instance
+	ctx        context.Context
+	stop       func() bool
+}
+
+func newUDPPacketConn(ctx context.Context, dispatcher routing.Dispatcher) net.PacketConn {
+	c := &udpPacketConn{
+		cache: make(chan *udp.Packet, 16),
+		done:  done.New(),
+		ctx:   ctx,
+	}
+	c.dispatcher = routing.NewUDPDispatcher(dispatcher, c.callback)
+	c.stop = context.AfterFunc(ctx, func() { _ = c.Close() })
+	return c
+}
+
+func (c *udpPacketConn) callback(_ context.Context, packet *udp.Packet) {
+	select {
+	case <-c.done.Wait():
+		packet.Payload.Release()
+	case c.cache <- packet:
+	default:
+		packet.Payload.Release()
+	}
+}
+
+func (c *udpPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	var packet *udp.Packet
+	select {
+	case <-c.done.Wait():
+		select {
+		case packet = <-c.cache:
+		default:
+			return 0, nil, io.EOF
+		}
+	case packet = <-c.cache:
+	}
+	defer packet.Payload.Release()
+	return copy(p, packet.Payload.Bytes()), &net.UDPAddr{
+		IP:   packet.Source.Address.IP(),
+		Port: int(packet.Source.Port),
+	}, nil
+}
+
+func (c *udpPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	if c.done.Done() {
+		return 0, io.ErrClosedPipe
+	}
+	buffer := buf.New()
+	raw := buffer.Extend(buf.Size)
+	n := copy(raw, p)
+	buffer.Resize(0, int32(n))
+
+	destination := net.DestinationFromAddr(addr)
+	buffer.UDP = &destination
+	if err := c.dispatcher.Dispatch(c.ctx, destination, buffer); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+func (c *udpPacketConn) Close() error {
+	c.stop()
+	err := c.done.Close()
+	_ = c.dispatcher.Close()
+	for {
+		select {
+		case packet := <-c.cache:
+			packet.Payload.Release()
+		default:
+			return err
+		}
+	}
+}
+
+func (c *udpPacketConn) LocalAddr() net.Addr {
+	return &net.UDPAddr{
+		IP:   []byte{0, 0, 0, 0},
+		Port: 0,
+	}
+}
+
+func (c *udpPacketConn) SetDeadline(time.Time) error      { return nil }
+func (c *udpPacketConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *udpPacketConn) SetWriteDeadline(time.Time) error { return nil }

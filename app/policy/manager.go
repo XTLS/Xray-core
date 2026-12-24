@@ -2,12 +2,10 @@ package policy
 
 import (
 	"context"
-
-	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/features/policy"
+	"time"
 )
 
-// Instance is an instance of Policy manager.
+// Instance provides policy settings. Its zero value uses the built-in defaults.
 type Instance struct {
 	levels map[uint32]*Policy
 	system *SystemPolicy
@@ -30,23 +28,22 @@ func New(ctx context.Context, config *Config) (*Instance, error) {
 	return m, nil
 }
 
-// Type implements common.HasType.
-func (*Instance) Type() interface{} {
-	return policy.ManagerType()
-}
-
-// ForLevel implements policy.Manager.
-func (m *Instance) ForLevel(level uint32) policy.Session {
+// ForLevel returns the policy for the given user level.
+func (m *Instance) ForLevel(level uint32) Session {
 	if p, ok := m.levels[level]; ok {
 		return p.ToCorePolicy()
 	}
-	return policy.SessionDefault()
+	p := SessionDefault()
+	if m.levels == nil && level == 1 {
+		p.Timeouts.ConnectionIdle = 600 * time.Second
+	}
+	return p
 }
 
-// ForSystem implements policy.Manager.
-func (m *Instance) ForSystem() policy.System {
+// ForSystem returns the system policy.
+func (m *Instance) ForSystem() System {
 	if m.system == nil {
-		return policy.System{}
+		return System{}
 	}
 	return m.system.ToCorePolicy()
 }
@@ -59,10 +56,4 @@ func (m *Instance) Start() error {
 // Close implements common.Closable.Close().
 func (m *Instance) Close() error {
 	return nil
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return New(ctx, config.(*Config))
-	}))
 }

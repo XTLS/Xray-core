@@ -11,7 +11,6 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/proxy/blackhole"
 	"github.com/xtls/xray-core/proxy/dokodemo"
 	"github.com/xtls/xray-core/proxy/freedom"
 	"github.com/xtls/xray-core/proxy/http"
@@ -23,6 +22,7 @@ import (
 )
 
 func TestSocksBridgeTCP(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -30,7 +30,7 @@ func TestSocksBridgeTCP(t *testing.T) {
 	common.Must(err)
 	defer tcpServer.Close()
 
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -51,13 +51,13 @@ func TestSocksBridgeTCP(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -100,6 +100,7 @@ func TestSocksBridgeTCP(t *testing.T) {
 }
 
 func TestSocksWithHttpRequest(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -107,7 +108,7 @@ func TestSocksWithHttpRequest(t *testing.T) {
 	common.Must(err)
 	defer tcpServer.Close()
 
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -128,13 +129,13 @@ func TestSocksWithHttpRequest(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -177,6 +178,7 @@ func TestSocksWithHttpRequest(t *testing.T) {
 }
 
 func TestSocksBridageUDP(t *testing.T) {
+	t.Parallel()
 	udpServer := udp.Server{
 		MsgProcessor: xor,
 	}
@@ -185,7 +187,7 @@ func TestSocksBridageUDP(t *testing.T) {
 	defer udpServer.Close()
 
 	retry := 1
-	serverPort := tcp.PickPort()
+	serverPort := pickPortRange(t, 2)
 	for {
 		serverConfig := &core.Config{
 			Inbound: []*core.InboundHandlerConfig{
@@ -217,7 +219,7 @@ func TestSocksBridageUDP(t *testing.T) {
 			},
 			Outbound: []*core.OutboundHandlerConfig{
 				{
-					ProxySettings: serial.ToTypedMessage(&freedom.Config{FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}}}),
+					ProxySettings: serial.ToTypedMessage(&freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}}}),
 				},
 			},
 		}
@@ -234,10 +236,10 @@ func TestSocksBridageUDP(t *testing.T) {
 		if retry > 5 {
 			t.Fatal("All attempts failed to start server")
 		}
-		serverPort = tcp.PickPort()
+		serverPort = pickPortRange(t, 2)
 	}
 
-	clientPort := udp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -280,6 +282,7 @@ func TestSocksBridageUDP(t *testing.T) {
 }
 
 func TestSocksBridageUDPWithRouting(t *testing.T) {
+	t.Parallel()
 	udpServer := udp.Server{
 		MsgProcessor: xor,
 	}
@@ -288,7 +291,7 @@ func TestSocksBridageUDPWithRouting(t *testing.T) {
 	defer udpServer.Close()
 
 	retry := 1
-	serverPort := tcp.PickPort()
+	serverPort := pickPortRange(t, 2)
 	for {
 		serverConfig := &core.Config{
 			App: []*serial.TypedMessage{
@@ -331,11 +334,11 @@ func TestSocksBridageUDPWithRouting(t *testing.T) {
 			},
 			Outbound: []*core.OutboundHandlerConfig{
 				{
-					ProxySettings: serial.ToTypedMessage(&blackhole.Config{}),
+					ProxySettings: serial.ToTypedMessage(&freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Block, Delay: &freedom.Range{}}}}),
 				},
 				{
 					Tag:           "out",
-					ProxySettings: serial.ToTypedMessage(&freedom.Config{FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}}}),
+					ProxySettings: serial.ToTypedMessage(&freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}}}),
 				},
 			},
 		}
@@ -352,10 +355,10 @@ func TestSocksBridageUDPWithRouting(t *testing.T) {
 		if retry > 5 {
 			t.Fatal("All attempts failed to start server")
 		}
-		serverPort = tcp.PickPort()
+		serverPort = pickPortRange(t, 2)
 	}
 
-	clientPort := udp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -392,6 +395,7 @@ func TestSocksBridageUDPWithRouting(t *testing.T) {
 }
 
 func TestSocksConformanceMod(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -399,8 +403,8 @@ func TestSocksConformanceMod(t *testing.T) {
 	common.Must(err)
 	defer tcpServer.Close()
 
-	authPort := tcp.PickPort()
-	noAuthPort := tcp.PickPort()
+	authPort := pickPort(t)
+	noAuthPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -435,7 +439,7 @@ func TestSocksConformanceMod(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},

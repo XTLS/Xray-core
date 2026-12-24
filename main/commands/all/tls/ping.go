@@ -1,6 +1,7 @@
 package tls
 
 import (
+	"context"
 	gotls "crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 
 	utls "github.com/refraction-networking/utls"
@@ -76,22 +78,21 @@ func executePing(cmd *base.Command, args []string) {
 		if err != nil {
 			base.Fatalf("Failed to dial tcp: %s", err)
 		}
-		tlsConn := GeneraticUClient(tcpConn, &gotls.Config{
+		tlsConn, err := ChromeClient(context.Background(), tcpConn, &gotls.Config{
 			InsecureSkipVerify: true,
 			NextProtos:         []string{"h2", "http/1.1"},
 			MaxVersion:         gotls.VersionTLS13,
 			MinVersion:         gotls.VersionTLS12,
 		})
-		err = tlsConn.Handshake()
 		if err != nil {
 			fmt.Println("Handshake failure: ", err)
 		} else {
 			fmt.Println("Handshake succeeded")
-			printTLSConnDetail(tabWriter, tlsConn)
+			printTLSConnDetail(tabWriter, tlsConn.UConn)
 			printCertificates(tabWriter, tlsConn.ConnectionState().PeerCertificates)
 			tabWriter.Flush()
+			tlsConn.Close()
 		}
-		tlsConn.Close()
 	}
 
 	fmt.Println("-------------------")
@@ -101,22 +102,21 @@ func executePing(cmd *base.Command, args []string) {
 		if err != nil {
 			base.Fatalf("Failed to dial tcp: %s", err)
 		}
-		tlsConn := GeneraticUClient(tcpConn, &gotls.Config{
+		tlsConn, err := ChromeClient(context.Background(), tcpConn, &gotls.Config{
 			ServerName: domain,
 			NextProtos: []string{"h2", "http/1.1"},
 			MaxVersion: gotls.VersionTLS13,
 			MinVersion: gotls.VersionTLS12,
 		})
-		err = tlsConn.Handshake()
 		if err != nil {
 			fmt.Println("Handshake failure: ", err)
 		} else {
 			fmt.Println("Handshake succeeded")
-			printTLSConnDetail(tabWriter, tlsConn)
+			printTLSConnDetail(tabWriter, tlsConn.UConn)
 			printCertificates(tabWriter, tlsConn.ConnectionState().PeerCertificates)
 			tabWriter.Flush()
+			tlsConn.Close()
 		}
-		tlsConn.Close()
 	}
 
 	fmt.Println("-------------------")
@@ -159,7 +159,7 @@ func printTLSConnDetail(tabWriter *tabwriter.Writer, tlsConn *utls.UConn) {
 	fmt.Fprintf(tabWriter, "TLS Version:\t%s\n", tlsVersion)
 	curveID := utils.AccessField[utls.CurveID](tlsConn.Conn, "curveID")
 	if curveID != nil {
-		PostQuantum := (*curveID == utls.X25519MLKEM768)
+		PostQuantum := strings.Contains(strings.ToUpper(curveID.String()), "KEM")
 		fmt.Fprintf(tabWriter, "TLS Post-Quantum key exchange:\t%t (%s)\n", PostQuantum, curveID.String())
 	} else {
 		fmt.Fprintf(tabWriter, "TLS Post-Quantum key exchange:  false (RSA Exchange)\n")

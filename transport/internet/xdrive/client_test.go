@@ -3,99 +3,127 @@ package xdrive
 import (
 	"context"
 	gotls "crypto/tls"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/http2"
+	"github.com/xtls/xray-core/common/protocol/tls/cert"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
-func recordingTLSListener(t *testing.T, sni *string, mu *sync.Mutex) net.Listener {
-	t.Helper()
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+func TestServiceClientChromium(t *testing.T) {
+	ct, ctHash := cert.MustGenerate(nil, cert.CommonName("localhost"))
+	pair, err := gotls.X509KeyPair(ct.ToPEM())
 	if err != nil {
-		t.Fatalf("listen: %v", err)
+		t.Fatal(err)
 	}
-	go func() {
-		for {
-			conn, err := ln.Accept()
+	serverTLS := func(proto string) *gotls.Config {
+		return &gotls.Config{Certificates: []gotls.Certificate{pair}, NextProtos: []string{proto}}
+	}
+	client := func(h1Hosts *sync.Map) *http.Client {
+		clientSec := &tls.Config{PinnedPeerCertSha256: [][]byte{ctHash[:]}, NextProtocol: []string{"h2", "http/1.1"}}
+		settings := &internet.MemoryStreamConfig{ProtocolSettings: &Config{}, SecurityType: "tls", SecuritySettings: clientSec}
+		c := newServiceClient(context.Background(), h1Hosts, settings, 10*time.Second, 4)
+		t.Cleanup(func() { c.Transport.(*serviceTransport).Close() })
+		return c
+	}
+
+	t.Run("h2", func(t *testing.T) {
+		ln, err := gotls.Listen("tcp", "127.0.0.1:0", serverTLS("h2"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		got := make(chan *http2.SettingsFrame, 1)
+		go func() {
+			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			cfg := &gotls.Config{
-				GetConfigForClient: func(hello *gotls.ClientHelloInfo) (*gotls.Config, error) {
-					mu.Lock()
-					*sni = hello.ServerName
-					mu.Unlock()
-					return nil, nil
-				},
+			defer c.Close()
+			if _, err := io.ReadFull(c, make([]byte, len(http2.ClientPreface))); err != nil {
+				return
 			}
-			tconn := gotls.Server(conn, cfg)
-			tconn.HandshakeContext(context.Background())
-			tconn.Close()
+			f, _ := http2.NewFramer(nil, c).ReadFrame()
+			s, _ := f.(*http2.SettingsFrame)
+			got <- s
+		}()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://localhost:"+port(ln)+"/", nil)
+		go client(new(sync.Map)).Do(req)
+		select {
+		case s := <-got:
+			if s == nil {
+				t.Fatal("no SETTINGS")
+			}
+			if v, _ := s.Value(http2.SettingInitialWindowSize); v != 6291456 {
+				t.Errorf("INITIAL_WINDOW_SIZE %d, want 6291456", v)
+			}
+			if v, _ := s.Value(http2.SettingHeaderTableSize); v != 65536 {
+				t.Errorf("HEADER_TABLE_SIZE %d, want 65536", v)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timeout")
 		}
-	}()
-	t.Cleanup(func() { ln.Close() })
-	return ln
+	})
+
+	t.Run("http/1.1", func(t *testing.T) {
+		ln, err := gotls.Listen("tcp", "127.0.0.1:0", serverTLS("http/1.1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })}
+		go srv.Serve(ln)
+		defer srv.Close()
+		h1Hosts := new(sync.Map)
+		host := "localhost:" + port(ln)
+		resp, err := client(h1Hosts).Get("https://" + host + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.ProtoMajor != 1 || string(body) != "ok" {
+			t.Fatalf("%s %q", resp.Proto, body)
+		}
+		if _, ok := h1Hosts.Load(host); !ok {
+			t.Error("the host is not in h1Hosts")
+		}
+	})
 }
 
-func sniForSettings(t *testing.T, serverName string) string {
-	t.Helper()
-
-	var (
-		sni string
-		mu  sync.Mutex
-	)
-	ln := recordingTLSListener(t, &sni, &mu)
-	addr := ln.Addr().(*net.TCPAddr)
-
-	settings := &internet.MemoryStreamConfig{
-		ProtocolName: protocolName,
-		Destination: &xnet.Destination{
-			Address: xnet.ParseAddress(addr.IP.String()),
-			Port:    xnet.Port(addr.Port),
-			Network: xnet.Network_TCP,
-		},
-		SecuritySettings: &tls.Config{ServerName: serverName},
-	}
-
-	prev := driveFilesURL
-	driveFilesURL = "https://www.googleapis.com/drive/v3/files"
-	defer func() { driveFilesURL = prev }()
-
-	client := newServiceClient(settings, 5*time.Second, 8)
-	req, err := http.NewRequest(http.MethodGet, driveFilesURL, nil)
+func TestChromiumH2Fallback(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.Copy(w, r.Body) }))
+	defer srv.Close()
+	h1Hosts := new(sync.Map)
+	rt := &chromiumH2{h1: srv.Client().Transport.(*http.Transport), h1Hosts: h1Hosts, h2: &http2.Transport{
+		DialTLSContext: func(context.Context, string, string, *gotls.Config) (net.Conn, error) { return nil, errHTTP1 },
+	}}
+	req, _ := http.NewRequest(http.MethodPost, srv.URL, strings.NewReader("hello"))
+	io.ReadAll(req.Body) // As if a retry of h2 had sent it already.
+	resp, err := rt.RoundTrip(req)
 	if err != nil {
-		t.Fatalf("request: %v", err)
+		t.Fatal(err)
 	}
-	client.Do(req)
-
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		got := sni
-		mu.Unlock()
-		if got != "" {
-			return got
-		}
-		time.Sleep(5 * time.Millisecond)
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "hello" {
+		t.Errorf("the server got %q", body)
 	}
-	return ""
-}
-
-func TestServiceSNIDefaultsToHost(t *testing.T) {
-	if got := sniForSettings(t, ""); got != "www.googleapis.com" {
-		t.Fatalf("SNI defaulted to %q, want the host www.googleapis.com, not address", got)
+	if _, ok := h1Hosts.Load(srv.Listener.Addr().String()); !ok {
+		t.Error("the host is not in h1Hosts")
 	}
 }
 
-func TestServiceSNIOverride(t *testing.T) {
-	if got := sniForSettings(t, "www.google.com"); got != "www.google.com" {
-		t.Fatalf("explicit serverName gave SNI %q, want www.google.com", got)
-	}
+func port(ln net.Listener) string {
+	_, p, _ := net.SplitHostPort(ln.Addr().String())
+	return p
 }

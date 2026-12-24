@@ -6,11 +6,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/signal/done"
-	core "github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/outbound"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"google.golang.org/grpc"
 )
@@ -18,6 +17,7 @@ import (
 // Commander is a Xray feature that provides gRPC methods to external clients.
 type Commander struct {
 	sync.Mutex
+	ctx      context.Context
 	server   *grpc.Server
 	services []Service
 	ohm      outbound.Manager
@@ -25,53 +25,30 @@ type Commander struct {
 	listen   string
 }
 
-// NewCommander creates a new Commander based on the given config.
-func NewCommander(ctx context.Context, config *Config) (*Commander, error) {
-	c := &Commander{
-		tag:    config.Tag,
-		listen: config.Listen,
+// New creates a Commander with the configured gRPC services.
+func New(ctx context.Context, config *Config, services []Service) *Commander {
+	return &Commander{
+		ctx:      ctx,
+		tag:      config.Tag,
+		ohm:      runtime.MustFromContext(ctx).Outbound,
+		listen:   config.Listen,
+		services: services,
 	}
-
-	common.Must(core.RequireFeatures(ctx, func(om outbound.Manager) {
-		c.ohm = om
-	}))
-
-	for _, rawConfig := range config.Service {
-		config, err := rawConfig.GetInstance()
-		if err != nil {
-			return nil, err
-		}
-		rawService, err := common.CreateObject(ctx, config)
-		if err != nil {
-			return nil, err
-		}
-		service, ok := rawService.(Service)
-		if !ok {
-			return nil, errors.New("not a Service.")
-		}
-		c.services = append(c.services, service)
-	}
-
-	return c, nil
-}
-
-// Type implements common.HasType.
-func (c *Commander) Type() interface{} {
-	return (*Commander)(nil)
 }
 
 // Start implements common.Runnable.
 func (c *Commander) Start() error {
 	c.Lock()
-	c.server = grpc.NewServer()
+	server := grpc.NewServer()
+	c.server = server
 	for _, service := range c.services {
-		service.Register(c.server)
+		service.Register(server)
 	}
 	c.Unlock()
 
 	listen := func(listener net.Listener) {
-		if err := c.server.Serve(listener); err != nil {
-			errors.LogErrorInner(context.Background(), err, "failed to start grpc server")
+		if err := server.Serve(listener); err != nil {
+			errors.LogErrorInner(c.ctx, err, "failed to start grpc server")
 		}
 	}
 
@@ -83,17 +60,17 @@ func (c *Commander) Start() error {
 		} else {
 			tcpAddr, err := net.ResolveTCPAddr("tcp", c.listen)
 			if err != nil {
-				errors.LogErrorInner(context.Background(), err, "API server failed to parse listen address ", c.listen)
+				errors.LogErrorInner(c.ctx, err, "API server failed to parse listen address ", c.listen)
 				return err
 			}
 			addr = tcpAddr
 		}
-		l, err := internet.ListenSystem(context.Background(), addr, nil)
+		l, err := internet.ListenSystemTCP(c.ctx, addr, nil)
 		if err != nil {
-			errors.LogErrorInner(context.Background(), err, "API server failed to listen on ", c.listen)
+			errors.LogErrorInner(c.ctx, err, "API server failed to listen on ", c.listen)
 			return err
 		}
-		errors.LogInfo(context.Background(), "API server listening on ", l.Addr())
+		errors.LogInfo(c.ctx, "API server listening on ", l.Addr())
 		go listen(l)
 		return nil
 	}
@@ -105,11 +82,11 @@ func (c *Commander) Start() error {
 
 	go listen(listener)
 
-	if err := c.ohm.RemoveHandler(context.Background(), c.tag); err != nil {
-		errors.LogInfoInner(context.Background(), err, "failed to remove existing handler")
+	if err := c.ohm.RemoveHandler(c.ctx, c.tag); err != nil {
+		errors.LogInfoInner(c.ctx, err, "failed to remove existing handler")
 	}
 
-	return c.ohm.AddHandler(context.Background(), &Outbound{
+	return c.ohm.AddHandler(c.ctx, &Outbound{
 		tag:      c.tag,
 		listener: listener,
 	})
@@ -126,10 +103,4 @@ func (c *Commander) Close() error {
 	}
 
 	return nil
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, cfg interface{}) (interface{}, error) {
-		return NewCommander(ctx, cfg.(*Config))
-	}))
 }

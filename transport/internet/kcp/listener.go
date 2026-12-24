@@ -5,14 +5,12 @@ import (
 	gotls "crypto/tls"
 	"sync"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
-	"github.com/xtls/xray-core/transport/internet/udp"
 )
 
 type ConnectionID struct {
@@ -24,8 +22,9 @@ type ConnectionID struct {
 // Listener defines a server listening for connections
 type Listener struct {
 	sync.Mutex
+	ctx       context.Context
 	sessions  map[ConnectionID]*Connection
-	hub       *udp.Hub
+	conn      net.PacketConn
 	tlsConfig *gotls.Config
 	config    *Config
 	reader    PacketReader
@@ -35,7 +34,15 @@ type Listener struct {
 func NewListener(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (*Listener, error) {
 	kcpSettings := streamSettings.ProtocolSettings.(*Config)
 
+	if address.Family().IsDomain() && address.Domain() == "localhost" {
+		address = net.LocalHostIP
+	}
+	if address.Family().IsDomain() {
+		return nil, errors.New("domain address is not allowed for listening: ", address.Domain())
+	}
+
 	l := &Listener{
+		ctx:      ctx,
 		reader:   &KCPPacketReader{},
 		sessions: make(map[ConnectionID]*Connection),
 		config:   kcpSettings,
@@ -46,12 +53,17 @@ func NewListener(ctx context.Context, address net.Address, port net.Port, stream
 		l.tlsConfig = config.GetTLSConfig()
 	}
 
-	hub, err := udp.ListenUDP(ctx, address, port, streamSettings, udp.HubCapacity(1024))
+	addr := &net.UDPAddr{IP: address.IP(), Port: int(port)}
+	var fm internet.FinalMask
+	if streamSettings != nil {
+		fm = streamSettings.FinalMask
+	}
+	conn, err := fm.ListenUDP(ctx, addr)
 	if err != nil {
 		return nil, err
 	}
 	l.Lock()
-	l.hub = hub
+	l.conn = conn
 	l.Unlock()
 	errors.LogInfo(ctx, "listening on ", address, ":", port)
 
@@ -61,9 +73,15 @@ func NewListener(ctx context.Context, address net.Address, port net.Port, stream
 }
 
 func (l *Listener) handlePackets() {
-	receive := l.hub.Receive()
-	for payload := range receive {
-		l.OnReceive(payload.Payload, payload.Source)
+	for {
+		payload := buf.New()
+		n, addr, err := l.conn.ReadFrom(payload.Extend(buf.Size))
+		if err != nil {
+			payload.Release()
+			return
+		}
+		payload.Resize(0, int32(n))
+		l.OnReceive(payload, net.DestinationFromAddr(addr))
 	}
 }
 
@@ -72,7 +90,7 @@ func (l *Listener) OnReceive(payload *buf.Buffer, src net.Destination) {
 	payload.Release()
 
 	if len(segments) == 0 {
-		errors.LogInfo(context.Background(), "discarding invalid payload from ", src)
+		errors.LogInfo(l.ctx, "discarding invalid payload from ", src)
 		return
 	}
 
@@ -94,17 +112,17 @@ func (l *Listener) OnReceive(payload *buf.Buffer, src net.Destination) {
 		if cmd == CommandTerminate {
 			return
 		}
-		writer := &Writer{
-			id:       id,
-			hub:      l.hub,
-			dest:     src,
-			listener: l,
-		}
 		remoteAddr := &net.UDPAddr{
 			IP:   src.Address.IP(),
 			Port: int(src.Port),
 		}
-		localAddr := l.hub.Addr()
+		writer := &Writer{
+			id:       id,
+			conn:     l.conn,
+			dest:     remoteAddr,
+			listener: l,
+		}
+		localAddr := l.conn.LocalAddr()
 		conn = NewConnection(ConnMetadata{
 			LocalAddr:    localAddr,
 			RemoteAddr:   remoteAddr,
@@ -115,7 +133,7 @@ func (l *Listener) OnReceive(payload *buf.Buffer, src net.Destination) {
 			netConn = tls.Server(conn, l.tlsConfig)
 		}
 
-		l.addConn(netConn)
+		l.addConn(l.ctx, netConn)
 		l.sessions[id] = conn
 	}
 	conn.Input(segments)
@@ -129,7 +147,7 @@ func (l *Listener) Remove(id ConnectionID) {
 
 // Close stops listening on the UDP address. Already Accepted connections are not closed.
 func (l *Listener) Close() error {
-	l.hub.Close()
+	l.conn.Close()
 
 	l.Lock()
 	defer l.Unlock()
@@ -150,18 +168,18 @@ func (l *Listener) ActiveConnections() int {
 
 // Addr returns the listener's network address, The Addr returned is shared by all invocations of Addr, so do not modify it.
 func (l *Listener) Addr() net.Addr {
-	return l.hub.Addr()
+	return l.conn.LocalAddr()
 }
 
 type Writer struct {
 	id       ConnectionID
-	dest     net.Destination
-	hub      *udp.Hub
+	dest     *net.UDPAddr
+	conn     net.PacketConn
 	listener *Listener
 }
 
 func (w *Writer) Write(payload []byte) (int, error) {
-	return w.hub.WriteTo(payload, w.dest)
+	return w.conn.WriteTo(payload, w.dest)
 }
 
 func (w *Writer) Close() error {
@@ -171,8 +189,4 @@ func (w *Writer) Close() error {
 
 func ListenKCP(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (internet.Listener, error) {
 	return NewListener(ctx, address, port, streamSettings, addConn)
-}
-
-func init() {
-	common.Must(internet.RegisterTransportListener(ProtocolName, ListenKCP))
 }

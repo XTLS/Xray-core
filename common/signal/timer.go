@@ -70,8 +70,11 @@ func (t *ActivityTimer) SetTimeout(timeout time.Duration) {
 		Execute:  t.check,
 	}
 	common.CloseIfExists(t.checkTask)
+	select {
+	case <-t.updated:
+	default:
+	}
 	t.checkTask = newCheckTask
-	t.Update()
 	common.Must(newCheckTask.Start())
 }
 

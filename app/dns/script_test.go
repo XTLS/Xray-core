@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	featureDNS "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/net"
-	featureDNS "github.com/xtls/xray-core/features/dns"
 )
 
 type scriptNameServer struct {
@@ -94,7 +94,7 @@ end
 			}
 			defer engine.close()
 
-			ips, ttl, err := engine.query("good.example", option)
+			ips, ttl, err := engine.query(context.Background(), "good.example", option)
 			switch {
 			case tc.wantErr != nil:
 				if err != tc.wantErr {
@@ -116,7 +116,7 @@ end
 				}
 			}
 
-			ips, calls, err := engine.query("count.example", option)
+			ips, calls, err := engine.query(context.Background(), "count.example", option)
 			if err != nil || calls != tc.wantCalls || len(ips) != 1 || !ips[0].Equal(wantIP) {
 				t.Fatalf("next query = %v, calls %d, %v; want %v, calls %d", ips, calls, err, wantIP, tc.wantCalls)
 			}
@@ -128,7 +128,7 @@ func TestDNSScriptGeoIPFallback(t *testing.T) {
 	t.Setenv("xray.location.asset", filepath.Join("..", "..", "resources"))
 	script := `
 local servers = require("xray.dns").Servers
-local us_ips = require("xray.geodata").BuildIPMatcher("geoip:us")
+local ru_ips = require("xray.geodata").BuildIPMatcher("geoip:ru")
 
 local by_id = {}
 for _, server in ipairs(servers) do
@@ -138,7 +138,7 @@ assert(by_id.primary and by_id.fallback, "primary and fallback DNS servers are r
 
 function HandleDNSQuery(domain, ipv4, ipv6, fake)
     local ips, ttl, err = by_id.primary:Query(domain, ipv4, ipv6, fake)
-    if not err and us_ips:AnyMatch(ips) then
+    if not err and ru_ips:AnyMatch(ips) then
         return ips, ttl, nil
     end
     return by_id.fallback:Query(domain, ipv4, ipv6, fake)
@@ -152,7 +152,7 @@ end
 	primary := &scriptNameServer{
 		name: "primary",
 		answers: map[string]net.IP{
-			"us.example":    net.ParseIP("2001:4860:4860::8888"),
+			"ru.example":    net.ParseIP("2a02:6b8::feed:0ff"),
 			"other.example": net.ParseIP("127.0.0.1"),
 		},
 		ttl: 30,
@@ -171,8 +171,10 @@ end
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	server := &DNS{
-		ctx:      context.Background(),
+		ctx:      ctx,
+		cancel:   cancel,
 		hosts:    hosts,
 		ipOption: &option,
 		script:   engine,
@@ -191,10 +193,10 @@ end
 		ip     net.IP
 		ttl    uint32
 	}{
-		{"Us.Example.", net.ParseIP("2001:4860:4860::8888"), 30},
+		{"Ru.Example.", net.ParseIP("2a02:6b8::feed:0ff"), 30},
 		{"other.example", net.ParseIP("9.9.9.9"), 60},
 	} {
-		ips, ttl, err := server.LookupIP(tc.domain, option)
+		ips, ttl, err := server.LookupIP(context.Background(), tc.domain, option)
 		if err != nil {
 			t.Fatalf("LookupIP(%q): %v", tc.domain, err)
 		}
@@ -222,7 +224,7 @@ func TestDNSScriptRejectsInvalidStartup(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.script), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			server, err := New(context.Background(), &Config{Script: path})
+			server, err := New(context.Background(), &Config{Script: path}, nil, nil)
 			if tc.compileError {
 				if server != nil || err == nil || !strings.Contains(err.Error(), "failed to prepare DNS script") {
 					t.Fatalf("New = %v, %v; want nil server and script preparation error", server, err)
@@ -265,7 +267,7 @@ func TestDNSScriptProgramSnapshot(t *testing.T) {
 	if err := engine.start(&DNS{ctx: context.Background()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := engine.query("example.com", featureDNS.IPOption{}); err == nil || !strings.Contains(err.Error(), "compiled") {
+	if _, _, err := engine.query(context.Background(), "example.com", featureDNS.IPOption{}); err == nil || !strings.Contains(err.Error(), "compiled") {
 		t.Fatalf("query error = %v, want compiled", err)
 	}
 }
@@ -300,8 +302,10 @@ end
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	server := &DNS{
-		ctx:      context.Background(),
+		ctx:      ctx,
+		cancel:   cancel,
 		hosts:    hosts,
 		ipOption: &option,
 		script:   engine,
@@ -312,14 +316,14 @@ end
 	}
 	defer server.Close()
 
-	if _, _, err := server.LookupIP("good.example", option); err != featureDNS.ErrEmptyResponse {
+	if _, _, err := server.LookupIP(context.Background(), "good.example", option); err != featureDNS.ErrEmptyResponse {
 		t.Fatalf("FakeDNS without FakeEnable = %v, want ErrEmptyResponse", err)
 	}
 	if upstream.calls != 0 {
 		t.Fatalf("FakeDNS was queried without FakeEnable: %d calls", upstream.calls)
 	}
 	withFake := featureDNS.IPOption{IPv4Enable: true, FakeEnable: true}
-	ips, ttl, err := server.LookupIP("good.example", withFake)
+	ips, ttl, err := server.LookupIP(context.Background(), "good.example", withFake)
 	if err != nil || ttl != 30 || len(ips) != 1 || !ips[0].Equal(net.ParseIP("198.18.0.1")) {
 		t.Fatalf("FakeDNS with FakeEnable = %v, TTL %d, %v", ips, ttl, err)
 	}

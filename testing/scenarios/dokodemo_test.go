@@ -24,6 +24,7 @@ import (
 )
 
 func TestDokodemoTCP(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -32,7 +33,7 @@ func TestDokodemoTCP(t *testing.T) {
 	defer tcpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -60,7 +61,7 @@ func TestDokodemoTCP(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},
@@ -71,7 +72,7 @@ func TestDokodemoTCP(t *testing.T) {
 
 	clientPortRange := uint32(5)
 	retry := 1
-	clientPort := uint32(tcp.PickPort())
+	clientPort := uint32(pickPortRange(t, int(clientPortRange)+1))
 	for {
 		clientConfig := &core.Config{
 			App: []*serial.TypedMessage{
@@ -122,7 +123,7 @@ func TestDokodemoTCP(t *testing.T) {
 		if retry > 5 {
 			t.Fatal("All attempts failed to start client")
 		}
-		clientPort = uint32(tcp.PickPort())
+		clientPort = uint32(pickPortRange(t, int(clientPortRange)+1))
 	}
 
 	for port := clientPort; port <= clientPort+clientPortRange; port++ {
@@ -133,6 +134,7 @@ func TestDokodemoTCP(t *testing.T) {
 }
 
 func TestDokodemoUDP(t *testing.T) {
+	t.Parallel()
 	udpServer := udp.Server{
 		MsgProcessor: xor,
 	}
@@ -141,7 +143,7 @@ func TestDokodemoUDP(t *testing.T) {
 	defer udpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		Inbound: []*core.InboundHandlerConfig{
 			{
@@ -163,7 +165,7 @@ func TestDokodemoUDP(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},
@@ -174,7 +176,7 @@ func TestDokodemoUDP(t *testing.T) {
 
 	clientPortRange := uint32(3)
 	retry := 1
-	clientPort := uint32(udp.PickPort())
+	clientPort := uint32(pickPortRange(t, int(clientPortRange)+1))
 	for {
 		clientConfig := &core.Config{
 			Inbound: []*core.InboundHandlerConfig{
@@ -219,7 +221,7 @@ func TestDokodemoUDP(t *testing.T) {
 		if retry > 5 {
 			t.Fatal("All attempts failed to start client")
 		}
-		clientPort = uint32(udp.PickPort())
+		clientPort = uint32(pickPortRange(t, int(clientPortRange)+1))
 	}
 
 	var errg errgroup.Group

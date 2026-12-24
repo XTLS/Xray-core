@@ -9,25 +9,24 @@ import (
 	"sync"
 	"time"
 
-	"golang.zx2c4.com/wireguard/tun"
-
+	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
+	"github.com/xtls/xray-core/common/retry"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy/wireguard"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/masque"
 	"github.com/xtls/xray-core/transport/internet/splithttp"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
+	"golang.zx2c4.com/wireguard/tun"
 )
 
 const (
@@ -36,8 +35,9 @@ const (
 )
 
 type Client struct {
+	parent        *proxyman.Handler
 	server        *protocol.ServerSpec
-	policyManager policy.Manager
+	policyManager *policy.Instance
 	remoteDNS     []netip.Addr
 
 	ctx    context.Context
@@ -46,7 +46,6 @@ type Client struct {
 	mu        sync.Mutex
 	xmux      *splithttp.XmuxManager
 	dialCtx   context.Context
-	dialer    internet.Dialer
 	lastErr   error
 	lastErrAt time.Time
 
@@ -55,10 +54,12 @@ type Client struct {
 }
 
 func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
-	v := core.MustFromContext(ctx)
-	p := v.GetFeature(policy.ManagerType()).(policy.Manager)
-
-	streamSettings := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig)
+	parent := proxyman.FromContext(ctx)
+	instance := runtime.MustFromContext(ctx)
+	streamSettings := parent.StreamSettings
+	if streamSettings == nil {
+		return nil, errors.New("not masque transport")
+	}
 	transportConfig, ok := streamSettings.ProtocolSettings.(*masque.Config)
 	if !ok {
 		return nil, errors.New("not masque transport")
@@ -88,8 +89,9 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	}
 
 	c := &Client{
+		parent:        parent,
 		server:        server,
-		policyManager: p,
+		policyManager: instance.Policy,
 		remoteDNS:     remoteDNS,
 		tunnels:       make(map[*tunnel]struct{}),
 	}
@@ -98,11 +100,11 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 		xmuxConfig = &splithttp.XmuxConfig{}
 	}
 	c.xmux = splithttp.NewXmuxManager(*xmuxConfig, c.newXmuxConn)
-	c.ctx, c.cancel = context.WithCancel(context.Background())
+	c.ctx, c.cancel = context.WithCancel(ctx)
 	return c, nil
 }
 
-func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -111,30 +113,15 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	ob.Name = "masque"
 	ob.CanSpliceCopy = 3
 
-	xmuxClient, t, err := c.getTunnel(ctx, dialer)
+	xmuxClient, t, err := c.getTunnel(ctx)
 	if err != nil {
 		return errors.New("failed to establish CONNECT-IP tunnel").Base(err)
 	}
 	defer xmuxClient.DoneRunning()
 
-	var newCtx context.Context
-	var newCancel context.CancelFunc
-	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
-	}
-
 	sessionPolicy := c.policyManager.ForLevel(0)
 	ctx, cancel := context.WithCancel(ctx)
-	timer := signal.CancelAfterInactivity(ctx, func() {
-		cancel()
-		if newCancel != nil {
-			newCancel()
-		}
-	}, sessionPolicy.Timeouts.ConnectionIdle)
-
-	if newCtx != nil {
-		ctx = newCtx
-	}
+	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 
 	var reader buf.Reader
 	var writer buf.Writer
@@ -192,7 +179,7 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	return nil
 }
 
-func (c *Client) getTunnel(ctx context.Context, dialer internet.Dialer) (*splithttp.XmuxClient, *tunnel, error) {
+func (c *Client) getTunnel(ctx context.Context) (*splithttp.XmuxClient, *tunnel, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.ctx.Err() != nil {
@@ -207,9 +194,9 @@ func (c *Client) getTunnel(ctx context.Context, dialer internet.Dialer) (*splith
 			return nil, nil, c.lastErr
 		}
 	} else {
-		c.dialCtx, c.dialer = ctx, dialer
+		c.dialCtx = ctx
 		xmuxClient = c.xmux.GetXmuxClient(ctx)
-		c.dialCtx, c.dialer = nil, nil
+		c.dialCtx = nil
 		if err := xmuxClient.XmuxConn.(*tunnel).err; err != nil {
 			if xmuxClient = c.xmux.GetExistingXmuxClient(ctx); xmuxClient == nil {
 				return nil, nil, err
@@ -225,7 +212,7 @@ func (c *Client) getTunnel(ctx context.Context, dialer internet.Dialer) (*splith
 }
 
 func (c *Client) newXmuxConn() splithttp.XmuxConn {
-	t, err := c.establish(c.dialCtx, c.dialer)
+	t, err := c.establish(c.dialCtx)
 	if err != nil {
 		c.lastErr, c.lastErrAt = err, time.Now()
 		return failedTunnel(err)
@@ -251,20 +238,45 @@ func (c *Client) removeTunnel(t *tunnel) {
 	c.tunnelsMu.Unlock()
 }
 
-func (c *Client) establish(ctx context.Context, dialer internet.Dialer) (*tunnel, error) {
+func (c *Client) establish(ctx context.Context) (*tunnel, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), establishTimeout)
 	defer cancel()
 	defer context.AfterFunc(c.ctx, cancel)()
-	conn, err := dialer.Dial(ctx, c.server.Destination)
-	if err != nil {
+	var conn stat.Connection
+	var dialErr error
+	if err := retry.ExponentialBackoff(5, 100).On(func() error {
+		if err := ctx.Err(); err != nil {
+			dialErr = err
+			return nil
+		}
+		if err := c.ctx.Err(); err != nil {
+			dialErr = err
+			return nil
+		}
+		var err error
+		conn, err = c.parent.Transport.Dial(ctx, c.server.Destination)
+		if err != nil {
+			conn = nil
+			if ctx.Err() != nil || c.ctx.Err() != nil {
+				dialErr = err
+				return nil
+			}
+			return err
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
+	if dialErr != nil {
+		return nil, dialErr
+	}
+	conn = c.parent.WrapStatConn(conn)
 	mconn, ok := stat.TryUnwrapStatsConn(conn).(*masque.Conn)
 	if !ok {
 		conn.Close()
 		return nil, errors.New("not a CONNECT-IP connection")
 	}
-	t, err := newTunnel(conn, mconn.LocalAddrs(), c.remoteDNS, c.removeTunnel)
+	t, err := newTunnel(c.ctx, conn, mconn.LocalAddrs(), c.remoteDNS, c.removeTunnel)
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -315,7 +327,7 @@ func (t *tunnel) Close() error {
 	return nil
 }
 
-func newTunnel(conn stat.Connection, local []netip.Addr, remoteDNS []netip.Addr, onClose func(*tunnel)) (*tunnel, error) {
+func newTunnel(ctx context.Context, conn stat.Connection, local []netip.Addr, remoteDNS []netip.Addr, onClose func(*tunnel)) (*tunnel, error) {
 	var dns []netip.Addr
 	for _, addr := range remoteDNS {
 		if slices.ContainsFunc(local, func(l netip.Addr) bool { return l.Is4() == addr.Is4() }) {
@@ -323,11 +335,11 @@ func newTunnel(conn stat.Connection, local []netip.Addr, remoteDNS []netip.Addr,
 		}
 	}
 	if len(dns) == 0 {
-		errors.LogWarning(context.Background(), "MASQUE: no remote DNS server is reachable from the assigned addresses ", local, ", domain names will fail to resolve")
+		errors.LogWarning(ctx, "MASQUE: no remote DNS server is reachable from the assigned addresses ", local, ", domain names will fail to resolve")
 		dns = remoteDNS
 	}
 
-	dev, tnet, _, err := wireguard.CreateNetTUN(local, dns, masque.MinPacketSize, true)
+	dev, tnet, err := wireguard.CreateNetTUN(ctx, local, dns, masque.MinPacketSize, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -388,10 +400,4 @@ func (t *tunnel) close() {
 			t.onClose(t)
 		}
 	})
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*ClientConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewClient(ctx, config.(*ClientConfig))
-	}))
 }

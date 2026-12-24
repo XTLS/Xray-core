@@ -1,110 +1,160 @@
 package xdns
 
 import (
-	"encoding/binary"
-	"errors"
+	"context"
 	"io"
 	"sync"
 
+	xctx "github.com/xtls/xray-core/common/ctx"
+	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 type TCPResolver struct {
+	ctx    context.Context
+	cancel context.CancelFunc
 	dest   net.Destination
-	dialer *finalmask.Dialer
+	dialer *internet.MaskDialer
 
-	conn    net.Conn
-	tcpAddr *net.TCPAddr
 	udpAddr *net.UDPAddr
-
 	readCh  chan []byte
-	closeCh chan struct{}
+	sendCh  chan []byte
 	wg      sync.WaitGroup
 	mu      sync.Mutex
 }
 
-func NewTCPResolver(config *ResolverProto, dialer *finalmask.Dialer) (Resolver, error) {
+func NewTCPResolver(ctx context.Context, config *ResolverProto, dialer *internet.MaskDialer) (Resolver, error) {
 	dest, err := net.ParseDestination("tcp:" + config.Addr)
 	if err != nil {
 		return nil, err
 	}
+	connCtx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), dialer.Owner())
 	r := &TCPResolver{
-		dest:    dest,
-		dialer:  dialer,
-		readCh:  make(chan []byte),
-		closeCh: make(chan struct{}),
+		ctx:    connCtx,
+		cancel: cancel,
+		dest:   dest,
+		dialer: dialer,
+		readCh: make(chan []byte),
+		sendCh: make(chan []byte),
 	}
-	if err := r.dial(); err != nil {
-		r.Close()
-		return nil, err
-	}
+	go r.run(config.Worker)
 	return r, nil
 }
 
-func (r *TCPResolver) closed() bool {
-	select {
-	case <-r.closeCh:
-		return true
+func (r *TCPResolver) setaddr(addr net.Addr) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch v := addr.(type) {
+	case *net.TCPAddr:
+		r.udpAddr = &net.UDPAddr{IP: v.IP, Port: v.Port}
+	case *net.UDPAddr:
+		r.udpAddr = v
 	default:
-		return false
+		panic(v)
 	}
 }
 
-func (r *TCPResolver) dial() error {
-	if r.closed() {
-		return errors.New("closed")
+func (r *TCPResolver) read(reader io.Reader, p []byte) (l int, err error) {
+	if _, err := io.ReadFull(reader, p[:2]); err != nil {
+		return 0, err
 	}
-	if r.conn != nil {
-		return nil
+	l = int(p[0])<<8 | int(p[1])
+	if l == 0 || l > 4096 {
+		return 0, errors.New("err resp len ", l)
 	}
-	conn, err := r.dialer.DialTCP(r.dest)
-	if err != nil {
+	if _, err = io.ReadFull(reader, p[:l]); err != nil {
+		return 0, err
+	}
+	return l, nil
+}
+
+// tcpResolverConn pairs a worker TCP connection with its r.ctx AfterFunc cancel hook
+// so Close() immediately unblocks pending Read/Write calls without double-closing.
+type tcpResolverConn struct {
+	net.Conn
+	stop func() bool
+}
+
+func (c *tcpResolverConn) close() {
+	if c.Conn == nil {
+		return
+	}
+	conn := c.Conn
+	c.Conn = nil
+	stop := c.stop
+	c.stop = nil
+	if stop == nil || stop() {
+		_ = conn.Close()
+	}
+}
+
+func (r *TCPResolver) do(conn *tcpResolverConn, buf *[4096 + 2]byte, p []byte) error {
+	if conn.Conn == nil {
+		c, err := r.dialer.DialTCP(r.ctx, r.dest)
+		if err != nil {
+			return err
+		}
+		conn.Conn = c
+		conn.stop = context.AfterFunc(r.ctx, func() { _ = c.Close() })
+		r.setaddr(c.RemoteAddr())
+	}
+
+	l := len(p)
+	buf[0] = byte(l >> 8)
+	buf[1] = byte(l)
+	copy(buf[2:], p)
+	if _, err := conn.Write(buf[:2+len(p)]); err != nil {
+		conn.close()
 		return err
 	}
-	r.conn = conn
-	r.tcpAddr = conn.RemoteAddr().(*net.TCPAddr)
-	r.udpAddr = &net.UDPAddr{IP: r.tcpAddr.IP, Port: r.tcpAddr.Port}
-	r.wg.Add(1)
-	go r.recv(conn)
+
+	b := pool4K.Get().([]byte)
+	l, err := r.read(conn, b)
+	if err != nil {
+		conn.close()
+		pool4K.Put(b[:cap(b)])
+		return err
+	}
+	select {
+	case <-r.ctx.Done():
+		pool4K.Put(b[:cap(b)])
+	case r.readCh <- b[:l]:
+	}
 	return nil
 }
 
-func (r *TCPResolver) recv(conn net.Conn) {
+func (r *TCPResolver) worker() {
 	defer r.wg.Done()
 
-	var buf [4096]byte
-	for {
-		_, err := io.ReadFull(conn, buf[:2])
-		if err != nil {
-			break
-		}
-		n := binary.BigEndian.Uint16(buf[:2])
-		if n == 0 || n > 4096 {
-			io.CopyN(io.Discard, conn, int64(n))
-			continue
-		}
-		_, err = io.ReadFull(conn, buf[:n])
-		if err != nil {
-			break
-		}
-		p := pool4K.Get().([]byte)
-		copy(p, buf[:n])
+	var conn tcpResolverConn
+	defer conn.close()
+	var buf [4096 + 2]byte
+	for r.ctx.Err() == nil {
+		var p []byte
 		select {
-		case <-r.closeCh:
-			pool4K.Put(p[:cap(p)])
-		case r.readCh <- p[:n]:
+		case <-r.ctx.Done():
+			return
+		case p = <-r.sendCh:
+		}
+		if err := r.do(&conn, &buf, p); err != nil {
+			errors.LogErrorInner(context.Background(), err, "do err")
 		}
 	}
+}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	_ = conn.Close()
-	r.conn = nil
+func (r *TCPResolver) run(worker int32) {
+	for range worker {
+		r.wg.Add(1)
+		go r.worker()
+	}
+	r.wg.Wait()
+	close(r.readCh)
 }
 
 func (r *TCPResolver) Addr() *net.UDPAddr {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return r.udpAddr
 }
 
@@ -119,27 +169,12 @@ func (r *TCPResolver) Read(p []byte) (n int, err error) {
 }
 
 func (r *TCPResolver) Send(p []byte) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.dial() != nil {
-		return
+	select {
+	case <-r.ctx.Done():
+	case r.sendCh <- append([]byte(nil), p...):
 	}
-	_ = binary.Write(r.conn, binary.BigEndian, len(p))
-	_, _ = r.conn.Write(p)
 }
 
 func (r *TCPResolver) Close() {
-	r.mu.Lock()
-	if r.closed() {
-		r.mu.Unlock()
-		return
-	}
-	close(r.closeCh)
-	conn := r.conn
-	r.mu.Unlock()
-	if conn != nil {
-		_ = conn.Close()
-	}
-	r.wg.Wait()
-	close(r.readCh)
+	r.cancel()
 }

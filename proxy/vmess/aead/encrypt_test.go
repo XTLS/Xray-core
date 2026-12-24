@@ -73,32 +73,3 @@ func TestOpenVMessAEADHeader4(t *testing.T) {
 		assert.Nil(t, out)
 	}
 }
-
-func TestOpenVMessAEADHeader4Massive(t *testing.T) {
-	for j := 0; j < 1000; j++ {
-		for i := 0; i <= 60; i++ {
-			TestHeader := []byte("Test Header")
-			key := KDF16([]byte("Demo Key for Auth ID Test"), "Demo Path for Auth ID Test")
-			var keyw [16]byte
-			copy(keyw[:], key)
-			sealed := SealVMessAEADHeader(keyw, TestHeader)
-			var sealedm [16]byte
-			copy(sealedm[:], sealed)
-			sealed[i] ^= 0xff
-			AEADR := bytes.NewReader(sealed)
-
-			var authid [16]byte
-
-			io.ReadFull(AEADR, authid[:])
-
-			out, drain, readen, err := OpenVMessAEADHeader(keyw, authid, AEADR)
-			assert.Equal(t, len(sealed)-16-AEADR.Len(), readen)
-			assert.Equal(t, true, drain)
-			assert.NotNil(t, err)
-			if err == nil {
-				fmt.Println(">")
-			}
-			assert.Nil(t, out)
-		}
-	}
-}

@@ -11,9 +11,9 @@ import (
 )
 
 type HysteriaClientConfig struct {
-	Version int32    `json:"version"`
-	Address *Address `json:"address"`
-	Port    uint16   `json:"port"`
+	Version int32   `json:"version"`
+	Address Address `json:"address"`
+	Port    uint16  `json:"port"`
 }
 
 func (c *HysteriaClientConfig) Build() (proto.Message, error) {

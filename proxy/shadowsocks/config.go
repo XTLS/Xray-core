@@ -2,6 +2,7 @@ package shadowsocks
 
 import (
 	"bytes"
+	"context"
 	"crypto/cipher"
 	"crypto/md5"
 	"crypto/sha1"
@@ -24,6 +25,9 @@ type MemoryAccount struct {
 	CipherType CipherType
 	Key        []byte
 	Password   string
+
+	Ctx    context.Context
+	Cancel context.CancelFunc
 }
 
 var ErrIVNotUnique = errors.New("IV is not unique")
@@ -163,6 +167,9 @@ func (c *AEADCipher) EncodePacket(key []byte, b *buf.Buffer) error {
 	payloadLen := b.Len()
 	auth := c.createAuthenticator(key, b.BytesTo(ivLen))
 
+	if b.Available() < int32(auth.Overhead()) {
+		return errors.New("insufficient buffer space for AEAD tag")
+	}
 	b.Extend(int32(auth.Overhead()))
 	_, err := auth.Seal(b.BytesTo(ivLen), b.BytesRange(ivLen, payloadLen))
 	return err

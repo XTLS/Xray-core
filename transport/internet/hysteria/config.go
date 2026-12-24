@@ -5,9 +5,8 @@ import (
 	"math/rand"
 	"time"
 
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/proxy/hysteria/account"
-	"github.com/xtls/xray-core/transport/internet"
 )
 
 const (
@@ -73,6 +72,17 @@ func ValidatorFromContext(ctx context.Context) *account.Validator {
 	return v
 }
 
+type userKey struct{}
+
+func ContextWithUser(ctx context.Context, user *protocol.MemoryUser) context.Context {
+	return context.WithValue(ctx, userKey{}, user)
+}
+
+func UserFromContext(ctx context.Context) *protocol.MemoryUser {
+	user, _ := ctx.Value(userKey{}).(*protocol.MemoryUser)
+	return user
+}
+
 type status int
 
 const (
@@ -81,12 +91,9 @@ const (
 	StatusInactive
 )
 
-const protocolName = "hysteria"
-
-func init() {
-	common.Must(internet.RegisterProtocolConfigCreator(protocolName, func() interface{} {
-		return &Config{
-			UdpIdleTimeout: 60,
-		}
-	}))
+// NewConfig returns a fresh configuration with transport defaults.
+func NewConfig() interface{} {
+	return &Config{
+		UdpIdleTimeout: 60,
+	}
 }

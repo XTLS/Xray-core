@@ -6,99 +6,80 @@ import (
 	gotls "crypto/tls"
 	"encoding/base64"
 	"io"
-	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
-	"unsafe"
 
 	"github.com/xtls/xray-core/app/dispatcher"
-	"github.com/xtls/xray-core/app/reverse"
+	"github.com/xtls/xray-core/app/observatory"
+	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
+	"github.com/xtls/xray-core/app/proxyman/outbound"
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
-	"github.com/xtls/xray-core/common/mux"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/retry"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features"
-	"github.com/xtls/xray-core/features/dns"
-	"github.com/xtls/xray-core/features/extension"
-	feature_inbound "github.com/xtls/xray-core/features/inbound"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/features/stats"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/encoding"
 	"github.com/xtls/xray-core/proxy/vless/encryption"
-	"github.com/xtls/xray-core/transport"
+	"github.com/xtls/xray-core/proxy/vless/multiplex"
+	"github.com/xtls/xray-core/proxy/vless/reverse"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		var dc dns.Client
-		if err := core.RequireFeatures(ctx, func(d dns.Client) error {
-			dc = d
-			return nil
-		}); err != nil {
-			return nil, err
-		}
-
-		c := config.(*Config)
-
-		validator := new(vless.MemoryValidator)
-		for _, user := range c.Users {
-			u, err := user.ToMemoryUser()
-			if err != nil {
-				return nil, errors.New("failed to get VLESS user").Base(err)
-			}
-			if err := validator.Add(u); err != nil {
-				return nil, errors.New("failed to initiate user").Base(err)
-			}
-		}
-
-		return New(ctx, c, dc, validator)
-	}))
-}
-
 // Handler is an inbound connection handler that handles messages in VLess protocol.
 type Handler struct {
-	inboundHandlerManager  feature_inbound.Manager
-	policyManager          policy.Manager
-	stats                  stats.Manager
+	xdrive                 bool
+	policyManager          *policy.Instance
+	stats                  *stats.Instance
 	validator              vless.Validator
 	decryption             *encryption.ServerInstance
-	outboundHandlerManager outbound.Manager
-	observer               features.Feature
-	defaultDispatcher      routing.Dispatcher
+	outboundHandlerManager *outbound.Manager
+	reverseMu              sync.Mutex
+	endpoints              map[*vless.MemoryAccount]*reverse.PublicEndpoint
+	observer               observatory.Observatory
 	ctx                    context.Context
 	fallbacks              map[string]map[string]map[string]*Fallback // or nil
 	// regexps               map[string]*regexp.Regexp       // or nil
 }
 
-// New creates a new VLess inbound handler.
-func New(ctx context.Context, config *Config, dc dns.Client, validator vless.Validator) (*Handler, error) {
-	v := core.MustFromContext(ctx)
+// New creates a VLESS inbound handler.
+func New(ctx context.Context, config *Config) (*Handler, error) {
+	parent := proxyman.FromContext(ctx)
+	instance := runtime.MustFromContext(ctx)
+	validator := vless.NewMemoryValidator(ctx)
+	for _, user := range config.Users {
+		u, err := user.ToMemoryUser()
+		if err != nil {
+			return nil, errors.New("failed to get VLESS user").Base(err)
+		}
+		if err := validator.Add(u); err != nil {
+			return nil, errors.New("failed to initiate user").Base(err)
+		}
+	}
+
 	handler := &Handler{
-		inboundHandlerManager:  v.GetFeature(feature_inbound.ManagerType()).(feature_inbound.Manager),
-		policyManager:          v.GetFeature(policy.ManagerType()).(policy.Manager),
-		stats:                  v.GetFeature(stats.ManagerType()).(stats.Manager),
+		policyManager:          instance.Policy,
+		stats:                  instance.Stats,
 		validator:              validator,
-		outboundHandlerManager: v.GetFeature(outbound.ManagerType()).(outbound.Manager),
-		observer:               v.GetFeature(extension.ObservatoryType()),
-		defaultDispatcher:      v.GetFeature(routing.DispatcherType()).(routing.Dispatcher),
+		outboundHandlerManager: instance.Outbound,
+		observer:               instance.Observatory,
 		ctx:                    ctx,
+		xdrive:                 parent.StreamSettings.ProtocolName == "xdrive",
 	}
 
 	if config.Decryption != "" && config.Decryption != "none" {
@@ -190,38 +171,78 @@ func isMuxAndNotXUDP(request *protocol.RequestHeader, first *buf.Buffer) bool {
 		firstBytes[6] == 2) // Network type: UDP
 }
 
-func (h *Handler) GetReverse(a *vless.MemoryAccount) (*Reverse, error) {
+func (h *Handler) GetReverse(a *vless.MemoryAccount) (*reverse.PublicEndpoint, error) {
 	u := h.validator.Get(a.ID.UUID())
 	if u == nil {
-		return nil, errors.New("reverse: user " + a.ID.String() + " doesn't exist anymore")
+		return nil, errors.New("reverse: user ", a.ID, " doesn't exist anymore")
 	}
 	a = u.Account.(*vless.MemoryAccount)
 	if a.Reverse == nil || a.Reverse.Tag == "" {
-		return nil, errors.New("reverse: user " + a.ID.String() + " is not allowed to create reverse proxy")
+		return nil, errors.New("reverse: user ", a.ID, " is not allowed to create reverse proxy")
 	}
-	r := h.outboundHandlerManager.GetHandler(a.Reverse.Tag)
-	if r == nil {
-		picker, _ := reverse.NewStaticMuxPicker()
-		r = &Reverse{tag: a.Reverse.Tag, picker: picker, client: &mux.ClientManager{Picker: picker}}
-		for len(h.outboundHandlerManager.ListHandlers(h.ctx)) == 0 {
-			time.Sleep(time.Second) // prevents this outbound from becoming the default outbound
+	tag := a.Reverse.Tag
+	// Do not let the first reverse connection become the default outbound.
+	// Wait outside reverseMu so user removal and shutdown can cancel the wait.
+	for h.outboundHandlerManager.GetDefaultHandler() == nil && len(h.outboundHandlerManager.ListHandlers(h.ctx)) == 0 {
+		select {
+		case <-h.ctx.Done():
+			return nil, h.ctx.Err()
+		case <-a.Ctx.Done():
+			return nil, a.Ctx.Err()
+		case <-time.After(time.Second):
 		}
-		if err := h.outboundHandlerManager.AddHandler(h.ctx, r); err != nil {
+	}
+
+	h.reverseMu.Lock()
+	defer h.reverseMu.Unlock()
+	if err := h.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if h.validator.Get(a.ID.UUID()) != u {
+		return nil, errors.New("reverse: user ", a.ID, " changed during setup")
+	}
+	current := h.outboundHandlerManager.GetHandler(tag)
+	if previous := h.endpoints[a]; previous != nil {
+		if previous == current {
+			return previous, nil
+		}
+		h.releaseReverse(a)
+	}
+
+	var endpoint *reverse.PublicEndpoint
+	if current == nil {
+		endpoint = reverse.NewPublicEndpoint(tag, h.observer)
+		if err := h.outboundHandlerManager.AddHandler(h.ctx, endpoint); err != nil {
+			endpoint.Close()
 			return nil, err
 		}
+	} else {
+		var ok bool
+		endpoint, ok = current.(*reverse.PublicEndpoint)
+		if !ok {
+			return nil, errors.New("reverse: outbound ", tag, " is not type PublicEndpoint")
+		}
+		if !endpoint.Retain() {
+			return nil, errors.New("reverse: outbound ", tag, " is closing")
+		}
 	}
-	if r, ok := r.(*Reverse); ok {
-		return r, nil
+	if h.endpoints == nil {
+		h.endpoints = make(map[*vless.MemoryAccount]*reverse.PublicEndpoint)
 	}
-	return nil, errors.New("reverse: outbound " + a.Reverse.Tag + " is not type Reverse")
+	h.endpoints[a] = endpoint
+	return endpoint, nil
 }
 
-func (h *Handler) RemoveReverse(u *protocol.MemoryUser) {
-	if u != nil {
-		a := u.Account.(*vless.MemoryAccount)
-		if a.Reverse != nil && a.Reverse.Tag != "" {
-			h.outboundHandlerManager.RemoveHandler(h.ctx, a.Reverse.Tag)
-		}
+// releaseReverse drops only an endpoint acquired by this account. Caller holds reverseMu.
+func (h *Handler) releaseReverse(a *vless.MemoryAccount) {
+	endpoint := h.endpoints[a]
+	if endpoint == nil {
+		return
+	}
+	delete(h.endpoints, a)
+	if endpoint.Release() {
+		h.outboundHandlerManager.RemoveHandlerIfCurrent(endpoint)
+		endpoint.Close()
 	}
 }
 
@@ -230,21 +251,31 @@ func (h *Handler) Close() error {
 	if h.decryption != nil {
 		h.decryption.Close()
 	}
-	for _, u := range h.validator.GetAll() {
-		h.RemoveReverse(u)
+	h.reverseMu.Lock()
+	defer h.reverseMu.Unlock()
+	for account := range h.endpoints {
+		h.releaseReverse(account)
 	}
-	return errors.Combine(common.Close(h.validator))
+	return common.Close(h.validator)
 }
 
 // AddUser implements proxy.UserManager.AddUser().
 func (h *Handler) AddUser(ctx context.Context, u *protocol.MemoryUser) error {
+	h.reverseMu.Lock()
+	defer h.reverseMu.Unlock()
 	return h.validator.Add(u)
 }
 
 // RemoveUser implements proxy.UserManager.RemoveUser().
 func (h *Handler) RemoveUser(ctx context.Context, e string) error {
-	h.RemoveReverse(h.validator.GetByEmail(e))
-	return h.validator.Del(e)
+	h.reverseMu.Lock()
+	defer h.reverseMu.Unlock()
+	user := h.validator.GetByEmail(e)
+	if err := h.validator.Del(e); err != nil {
+		return err
+	}
+	h.releaseReverse(user.Account.(*vless.MemoryAccount))
+	return nil
 }
 
 // GetUser implements proxy.UserManager.GetUser().
@@ -529,6 +560,12 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	}
 	errors.LogInfo(ctx, "received request for ", request.Destination())
 
+	if h.xdrive {
+		if request.Command != protocol.RequestCommandMux && request.Command != protocol.RequestCommandRvs {
+			return errors.New("VLESS over XDRIVE: inbound received a non-Mux/Rvs request")
+		}
+	}
+
 	inbound := session.InboundFromContext(ctx)
 	if inbound == nil {
 		panic("no inbound metadata")
@@ -539,16 +576,16 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 
 	account := request.User.Account.(*vless.MemoryAccount)
 
+	var cancel context.CancelFunc
+	ctx, cancel = c.ContextWithParents(ctx, account.Ctx)
+	defer cancel()
+
 	if account.Reverse != nil && request.Command != protocol.RequestCommandRvs {
 		return errors.New("for safety reasons, user " + account.ID.String() + " is not allowed to use forward proxy")
 	}
 
-	responseAddons := &encoding.Addons{
-		// Flow: requestAddons.Flow,
-	}
-
 	var input *bytes.Reader
-	var rawInput *bytes.Buffer
+	var rawInput **bytes.Buffer
 	switch requestAddons.Flow {
 	case vless.XRV:
 		if account.Flow == requestAddons.Flow {
@@ -560,30 +597,23 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 				inbound.CanSpliceCopy = 3
 				fallthrough // we will break Mux connections that contain TCP requests
 			case protocol.RequestCommandTCP:
-				var t reflect.Type
-				var p uintptr
+				var target net.Conn
 				if commonConn, ok := connection.(*encryption.CommonConn); ok {
 					if _, ok := commonConn.Conn.(*encryption.XorConn); ok || !proxy.IsRAWTransportWithoutSecurity(iConn) {
 						inbound.CanSpliceCopy = 3 // full-random xorConn / non-RAW transport / another securityConn should not be penetrated
 					}
-					t = reflect.TypeOf(commonConn).Elem()
-					p = uintptr(unsafe.Pointer(commonConn))
+					target = commonConn
 				} else if tlsConn, ok := iConn.(*tls.Conn); ok {
 					if tlsConn.ConnectionState().Version != gotls.VersionTLS13 {
 						return errors.New(`failed to use `+requestAddons.Flow+`, found outer tls version `, tlsConn.ConnectionState().Version)
 					}
-					t = reflect.TypeOf(tlsConn.Conn).Elem()
-					p = uintptr(unsafe.Pointer(tlsConn.Conn))
+					target = tlsConn.Conn
 				} else if realityConn, ok := iConn.(*reality.Conn); ok {
-					t = reflect.TypeOf(realityConn.Conn).Elem()
-					p = uintptr(unsafe.Pointer(realityConn.Conn))
+					target = realityConn.Conn
 				} else {
 					return errors.New("XTLS only supports TLS and REALITY directly for now.")
 				}
-				i, _ := t.FieldByName("input")
-				r, _ := t.FieldByName("rawInput")
-				input = (*bytes.Reader)(unsafe.Pointer(p + i.Offset))
-				rawInput = (*bytes.Buffer)(unsafe.Pointer(p + r.Offset))
+				input, rawInput = vless.AccessTLSBuffers(target)
 			}
 		} else {
 			return errors.New("account " + account.ID.String() + " is not able to use the flow " + requestAddons.Flow)
@@ -616,85 +646,29 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	}
 
 	bufferWriter := buf.NewBufferedWriter(buf.NewWriter(connection))
-	if err := encoding.EncodeResponseHeader(bufferWriter, request, responseAddons); err != nil {
+	if err := encoding.EncodeResponseHeader(bufferWriter, request, &encoding.Addons{}); err != nil {
 		return errors.New("failed to encode response header").Base(err)
 	}
 	clientWriter := encoding.EncodeBodyAddons(bufferWriter, request, requestAddons, trafficState, false, ctx, connection, nil)
 	bufferWriter.SetFlushNext()
+	link := &buf.Link{Reader: clientReader, Writer: clientWriter}
 
 	if request.Command == protocol.RequestCommandRvs {
 		r, err := h.GetReverse(account)
 		if err != nil {
 			return err
 		}
-		return r.NewMux(ctx, dispatcher.WrapLink(ctx, h.policyManager, h.stats, &transport.Link{Reader: clientReader, Writer: clientWriter}), h.observer)
+		return r.Accept(ctx, dispatcher.WrapLink(ctx, h.policyManager, h.stats, link))
 	}
 
-	if err := dispatch.DispatchLink(
-		ctx, request.Destination(), &transport.Link{
-			Reader: clientReader,
-			Writer: clientWriter,
-		},
-	); err != nil {
+	if request.Command == protocol.RequestCommandMux {
+		worker := multiplex.NewServerWorker(ctx, dispatch.DispatchLink, link)
+		<-worker.WaitClosed()
+		return nil
+	}
+
+	if err := dispatch.DispatchLink(ctx, request.Destination(), link); err != nil {
 		return errors.New("failed to dispatch request").Base(err)
 	}
-	return nil
-}
-
-type Reverse struct {
-	tag    string
-	picker *reverse.StaticMuxPicker
-	client *mux.ClientManager
-}
-
-func (r *Reverse) Tag() string {
-	return r.tag
-}
-
-func (r *Reverse) NewMux(ctx context.Context, link *transport.Link, observer features.Feature) error {
-	muxClient, err := mux.NewClientWorker(*link, mux.ClientStrategy{})
-	if err != nil {
-		return errors.New("failed to create mux client worker").Base(err)
-	}
-	worker, err := reverse.NewPortalWorker(muxClient)
-	if err != nil {
-		return errors.New("failed to create portal worker").Base(err)
-	}
-	r.picker.AddWorker(worker)
-	if burstObs, ok := observer.(extension.BurstObservatory); ok {
-		go burstObs.Check([]string{r.Tag()})
-	}
-	select {
-	case <-ctx.Done():
-	case <-muxClient.WaitClosed():
-	}
-	return nil
-}
-
-func (r *Reverse) Dispatch(ctx context.Context, link *transport.Link) {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
-	if ob != nil {
-		if ob.Target.Network == net.Network_UDP && ob.OriginalTarget.Address != nil && ob.OriginalTarget.Address != ob.Target.Address {
-			link.Reader = &buf.EndpointOverrideReader{Reader: link.Reader, Dest: ob.Target.Address, OriginalDest: ob.OriginalTarget.Address}
-			link.Writer = &buf.EndpointOverrideWriter{Writer: link.Writer, Dest: ob.Target.Address, OriginalDest: ob.OriginalTarget.Address}
-		}
-		r.client.Dispatch(session.ContextWithIsReverseMux(ctx, true), link)
-	}
-}
-
-func (r *Reverse) Start() error {
-	return nil
-}
-
-func (r *Reverse) Close() error {
-	return nil
-}
-
-func (r *Reverse) SenderSettings() *serial.TypedMessage {
-	return nil
-}
-
-func (r *Reverse) ProxySettings() *serial.TypedMessage {
 	return nil
 }

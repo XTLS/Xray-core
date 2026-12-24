@@ -5,7 +5,6 @@ import (
 	"io"
 	"sync/atomic"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/dice"
 	"github.com/xtls/xray-core/common/errors"
@@ -17,7 +16,7 @@ import (
 
 var globalConv = uint32(dice.RollUint16())
 
-func fetchInput(_ context.Context, input io.Reader, reader PacketReader, conn *Connection) {
+func fetchInput(input io.Reader, reader PacketReader, conn *Connection) {
 	cache := make(chan *buf.Buffer, 1024)
 	go func() {
 		for {
@@ -49,13 +48,7 @@ func DialKCP(ctx context.Context, dest net.Destination, streamSettings *internet
 	dest.Network = net.Network_UDP
 	errors.LogInfo(ctx, "dialing mKCP to ", dest)
 
-	var conn net.Conn
-	var err error
-	if streamSettings.FinalMask != nil {
-		conn, err = streamSettings.FinalMask.DialUDP(ctx, dest)
-	} else {
-		conn, err = internet.DialSystem(ctx, dest, streamSettings.SocketSettings)
-	}
+	conn, err := streamSettings.FinalMask.DialUDP(ctx, dest)
 	if err != nil {
 		return nil, errors.New("failed to dial to dest: ", err).Base(err)
 	}
@@ -71,7 +64,7 @@ func DialKCP(ctx context.Context, dest net.Destination, streamSettings *internet
 		Conversation: conv,
 	}, conn, conn, kcpSettings)
 
-	go fetchInput(ctx, conn, reader, session)
+	go fetchInput(conn, reader, session)
 
 	var iConn stat.Connection = session
 
@@ -80,8 +73,4 @@ func DialKCP(ctx context.Context, dest net.Destination, streamSettings *internet
 	}
 
 	return iConn, nil
-}
-
-func init() {
-	common.Must(internet.RegisterTransportDialer(ProtocolName, DialKCP))
 }

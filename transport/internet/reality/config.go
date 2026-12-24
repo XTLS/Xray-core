@@ -28,8 +28,9 @@ func (c *Config) GetREALITYConfig() *reality.Config {
 		MaxClientVer: c.MaxClientVer,
 		MaxTimeDiff:  time.Duration(c.MaxTimeDiff) * time.Millisecond,
 
-		NextProtos:             nil, // should be nil
-		SessionTicketsDisabled: true,
+		NextProtos:                  nil, // should be nil
+		SessionTicketsDisabled:      true,
+		DynamicRecordSizingDisabled: true,
 
 		KeyLogWriter: KeyLogWriterFromConfig(c),
 	}
@@ -68,7 +69,7 @@ func KeyLogWriterFromConfig(c *Config) io.Writer {
 		return nil
 	}
 
-	writer, err := os.OpenFile(c.MasterKeyLog, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
+	writer, err := os.OpenFile(c.MasterKeyLog, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		errors.LogErrorInner(context.Background(), err, "failed to open ", c.MasterKeyLog, " as master key log")
 	}

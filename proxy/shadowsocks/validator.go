@@ -1,6 +1,7 @@
 package shadowsocks
 
 import (
+	"context"
 	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -16,10 +17,15 @@ import (
 // Validator stores valid Shadowsocks users.
 type Validator struct {
 	sync.RWMutex
+	ctx   context.Context
 	users []*protocol.MemoryUser
 
 	behaviorSeed  uint64
 	behaviorFused bool
+}
+
+func NewValidator(ctx context.Context) *Validator {
+	return &Validator{ctx: ctx}
 }
 
 var ErrNotFound = errors.New("Not Found")
@@ -32,6 +38,9 @@ func (v *Validator) Add(u *protocol.MemoryUser) error {
 	account := u.Account.(*MemoryAccount)
 	if !account.Cipher.IsAEAD() && len(v.users) > 0 {
 		return errors.New("The cipher is not support Single-port Multi-user")
+	}
+	if account.Ctx == nil && v.ctx != nil {
+		account.Ctx, account.Cancel = context.WithCancel(v.ctx)
 	}
 	v.users = append(v.users, u)
 
@@ -58,6 +67,7 @@ func (v *Validator) Del(email string) error {
 	for i, u := range v.users {
 		if strings.EqualFold(u.Email, email) {
 			idx = i
+			u.Account.(*MemoryAccount).Cancel()
 			break
 		}
 	}

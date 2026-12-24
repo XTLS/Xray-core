@@ -12,7 +12,7 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -35,8 +35,6 @@ type packet struct {
 }
 
 type xdnsClient struct {
-	dialer *finalmask.Dialer
-
 	clientID  ClientID
 	fragID    atomic.Uint32
 	domains   []*Domain
@@ -46,14 +44,17 @@ type xdnsClient struct {
 	resolverSends []atomic.Uint32
 	resolverIndex atomic.Uint32
 
-	readCh  chan packet
-	poolCh  chan struct{}
-	closeCh chan struct{}
-	wg      sync.WaitGroup
-	mu      sync.Mutex
+	deadline readDeadline
+
+	readCh    chan packet
+	poolCh    chan struct{}
+	closeCh   chan struct{}
+	wg        sync.WaitGroup
+	writeMu   sync.Mutex
+	closeOnce sync.Once
 }
 
-func NewClient(c *Config, dialer *finalmask.Dialer) (net.PacketConn, error) {
+func NewClient(ctx context.Context, c *Config, dialer *internet.MaskDialer) (net.PacketConn, error) {
 	if len(c.Domains) == 0 {
 		return nil, errors.New("empty domains")
 	}
@@ -72,7 +73,7 @@ func NewClient(c *Config, dialer *finalmask.Dialer) (net.PacketConn, error) {
 		if len(types) == 0 {
 			types = []uint16{16}
 		}
-		domain, err := NewDomain(c.Domains[i].Name, int(c.Domains[i].LenLimit), int(c.Domains[i].LabelLimit), types, uint16(c.Domains[i].Edns0))
+		domain, err := NewDomain(c.Domains[i].Name, int(c.Domains[i].LenLimit), int(c.Domains[i].LabelLimit), types, uint16(c.Domains[i].Edns0), c.Domains[i].Alphabet)
 		if err != nil {
 			return nil, err
 		}
@@ -80,7 +81,7 @@ func NewClient(c *Config, dialer *finalmask.Dialer) (net.PacketConn, error) {
 	}
 	resolvers := make([]Resolver, 0, len(c.Resolvers))
 	for i := range c.Resolvers {
-		resolver, err := NewResolver(c.Resolvers[i], dialer)
+		resolver, err := NewResolver(ctx, c.Resolvers[i], dialer)
 		if err != nil {
 			for _, resolver := range resolvers {
 				resolver.Close()
@@ -90,8 +91,6 @@ func NewClient(c *Config, dialer *finalmask.Dialer) (net.PacketConn, error) {
 		resolvers = append(resolvers, resolver)
 	}
 	client := &xdnsClient{
-		dialer: dialer,
-
 		clientID:  NewClientID(),
 		domains:   domains,
 		extraPoll: c.ExtraPoll,
@@ -356,16 +355,16 @@ func (c *xdnsClient) poll() {
 }
 
 func (c *xdnsClient) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
-	packet, ok := <-c.readCh
-	if ok {
-		return copy(p, packet.p), packet.addr, nil
+	pkt, err := c.deadline.read(c.readCh, c.closeCh)
+	if err != nil {
+		return 0, nil, err
 	}
-	return 0, nil, io.ErrClosedPipe
+	return copy(p, pkt.p), pkt.addr, nil
 }
 
 func (c *xdnsClient) WriteTo(p []byte, addr net.Addr) (n int, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	if c.closed() {
 		return 0, io.ErrClosedPipe
 	}
@@ -381,15 +380,13 @@ func (c *xdnsClient) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 }
 
 func (c *xdnsClient) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed() {
-		return nil
-	}
-	close(c.closeCh)
-	for i := range c.resolvers {
-		c.resolvers[i].Close()
-	}
+	c.closeOnce.Do(func() {
+		close(c.closeCh)
+		c.deadline.stop()
+		for _, resolver := range c.resolvers {
+			resolver.Close()
+		}
+	})
 	return nil
 }
 
@@ -397,7 +394,9 @@ func (c *xdnsClient) LocalAddr() net.Addr { return &net.UDPAddr{IP: []byte{0, 0,
 
 func (c *xdnsClient) SetDeadline(t time.Time) error { return errors.New("not support") }
 
-func (c *xdnsClient) SetReadDeadline(t time.Time) error { return errors.New("not support") }
+func (c *xdnsClient) SetReadDeadline(t time.Time) error {
+	return c.deadline.set(t)
+}
 
 func (c *xdnsClient) SetWriteDeadline(t time.Time) error { return errors.New("not support") }
 

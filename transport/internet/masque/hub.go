@@ -18,6 +18,7 @@ import (
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
 	"github.com/xtls/xray-core/common"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
@@ -69,7 +70,7 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 		addConn: handler,
 		conns:   make(map[net.Conn]struct{}),
 	}
-	l.ctx, l.cancel = context.WithCancel(context.Background())
+	l.ctx, l.cancel = context.WithCancel(ctx)
 	h2, h3 := serverVersions(tlsConfig)
 	if h3 {
 		if err := l.listenHTTP3(address, port, streamSettings, tlsConfig); err != nil {
@@ -119,11 +120,7 @@ func (l *Listener) listenHTTP3(address net.Address, port net.Port, streamSetting
 
 	udpAddr := &net.UDPAddr{IP: address.IP(), Port: int(port)}
 	var err error
-	if streamSettings.FinalMask != nil {
-		l.pktConn, err = streamSettings.FinalMask.ListenPacket(context.Background(), udpAddr)
-	} else {
-		l.pktConn, err = internet.ListenSystemPacket(context.Background(), udpAddr, streamSettings.SocketSettings)
-	}
+	l.pktConn, err = streamSettings.FinalMask.ListenUDP(l.ctx, udpAddr)
 	if err != nil {
 		return errors.New("failed to listen UDP on ", address, ":", port).Base(err)
 	}
@@ -156,7 +153,7 @@ func (l *Listener) listenHTTP3(address net.Address, port net.Port, streamSetting
 	}
 	go func() {
 		if err := l.quicServer.ServeListener(l.quicListener); err != nil && !go_errors.Is(err, quic.ErrServerClosed) && !go_errors.Is(err, http.ErrServerClosed) {
-			errors.LogErrorInner(context.Background(), err, "failed to serve MASQUE over HTTP/3")
+			errors.LogErrorInner(l.ctx, err, "failed to serve MASQUE over HTTP/3")
 		}
 	}()
 	return nil
@@ -165,11 +162,7 @@ func (l *Listener) listenHTTP3(address net.Address, port net.Port, streamSetting
 func (l *Listener) listenHTTP2(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, tlsConfig *tls.Config) error {
 	tcpAddr := &net.TCPAddr{IP: address.IP(), Port: int(port)}
 	var err error
-	if streamSettings.FinalMask != nil {
-		l.tcpListener, err = streamSettings.FinalMask.Listen(ctx, tcpAddr)
-	} else {
-		l.tcpListener, err = internet.ListenSystem(ctx, tcpAddr, streamSettings.SocketSettings)
-	}
+	l.tcpListener, err = streamSettings.FinalMask.ListenTCP(ctx, tcpAddr)
 	if err != nil {
 		return errors.New("failed to listen TCP on ", address, ":", port).Base(err)
 	}
@@ -186,7 +179,7 @@ func (l *Listener) acceptHTTP2(config *gotls.Config) {
 			if l.ctx.Err() != nil || strings.Contains(err.Error(), "closed") {
 				return
 			}
-			errors.LogWarningInner(context.Background(), err, "failed to accept MASQUE connections")
+			errors.LogWarningInner(l.ctx, err, "failed to accept MASQUE connections")
 			if strings.Contains(err.Error(), "too many") {
 				time.Sleep(500 * time.Millisecond)
 			}
@@ -207,12 +200,12 @@ func (l *Listener) serveHTTP2Conn(conn net.Conn, config *gotls.Config) {
 	err := tlsConn.HandshakeContext(ctx)
 	cancel()
 	if err != nil {
-		errors.LogDebugInner(context.Background(), err, "MASQUE: TLS handshake failed")
+		errors.LogDebugInner(ctx, err, "MASQUE: TLS handshake failed")
 		tlsConn.Close()
 		return
 	}
 	if protocol := tlsConn.NegotiatedProtocol(); protocol != http2.NextProtoTLS {
-		errors.LogDebug(context.Background(), "MASQUE: the client negotiated ", protocol, " instead of h2")
+		errors.LogDebug(ctx, "MASQUE: the client negotiated ", protocol, " instead of h2")
 		tlsConn.Close()
 		return
 	}
@@ -289,10 +282,12 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		remote:       addrs.remote,
 		done:         make(chan struct{}),
 	}
-	l.addConn(conn)
+	connCtx, cancel := xctx.ContextWithParents(l.ctx, r.Context())
+	defer cancel()
+	l.addConn(connCtx, conn)
 	select {
 	case <-conn.done:
-	case <-l.ctx.Done():
+	case <-connCtx.Done():
 		conn.Close()
 	}
 }
@@ -415,8 +410,4 @@ func (c *ServerConn) SetReadDeadline(time.Time) error {
 
 func (c *ServerConn) SetWriteDeadline(time.Time) error {
 	return nil
-}
-
-func init() {
-	common.Must(internet.RegisterTransportListener(protocolName, Listen))
 }

@@ -34,6 +34,8 @@ type xdnsServer struct {
 	fragManager *FragManager
 	sendManager *SendManager
 
+	deadline readDeadline
+
 	readCh  chan packet
 	recCh   chan *Rec
 	drCh    chan resp
@@ -55,7 +57,7 @@ func NewServer(c *Config, raw net.PacketConn) (net.PacketConn, error) {
 		if len(types) == 0 {
 			types = []uint16{1, 5, 16, 28}
 		}
-		domain, err := NewDomain(c.Domains[i].Name, int(c.Domains[i].LenLimit), int(c.Domains[i].LabelLimit), types, uint16(c.Domains[i].Edns0))
+		domain, err := NewDomain(c.Domains[i].Name, int(c.Domains[i].LenLimit), int(c.Domains[i].LabelLimit), types, uint16(c.Domains[i].Edns0), c.Domains[i].Alphabet)
 		if err != nil {
 			return nil, err
 		}
@@ -175,7 +177,14 @@ func (c *xdnsServer) read(buf []byte, addr net.Addr) {
 		c.decref(msg, addr)
 		return
 	}
-	if TypeMap_[decoded[0]&3] != uint16(msg.Questions[0].Type) || (decoded[8]&0x3F != 3 && decoded[8]&0x3F != 8) || (decoded[8]&0x3F == 3 && n < 9+3+1) || (decoded[8]&0x3F == 8 && n != 9+8) {
+	kind := decoded[8] & 0x3F
+	fragmented := decoded[8]&0xC0 == 0xC0
+	dataOffset := 9 + 3
+	if fragmented {
+		dataOffset += 3
+	}
+	if TypeMap_[decoded[0]&3] != uint16(msg.Questions[0].Type) ||
+		(kind != 3 && kind != 8) || (kind == 3 && n <= dataOffset) || (kind == 8 && n != 9+8) {
 		msg.Header.Response = true
 		msg.Header.Authoritative = true
 		msg.Header.RCode = dnsmessage.RCodeSuccess
@@ -201,14 +210,14 @@ func (c *xdnsServer) read(buf []byte, addr net.Addr) {
 		c.decref(msg, addr)
 	}
 
-	if decoded[8]&0x3F == 8 {
+	if kind == 8 {
 		return
 	}
 	p := pool4K.Get().([]byte)
 	p = p[:0]
-	if decoded[8]&0xC0 == 0xC0 {
+	if fragmented {
 		out := pool4K.Get().([]byte)
-		n := c.fragManager.Feed(out, FragKey{clientID: clientID, fragID: decoded[12]}, decoded[13], decoded[14], decoded[15:n])
+		n := c.fragManager.Feed(out, FragKey{clientID: clientID, fragID: decoded[12]}, decoded[13], decoded[14], decoded[dataOffset:n])
 		pool4K.Put(p[:cap(p)])
 		if n > 0 {
 			p = out[:n]
@@ -217,7 +226,7 @@ func (c *xdnsServer) read(buf []byte, addr net.Addr) {
 			return
 		}
 	} else {
-		p = append(p, decoded[12:n]...)
+		p = append(p, decoded[dataOffset:n]...)
 	}
 	select {
 	case <-c.closeCh:
@@ -349,13 +358,13 @@ func (c *xdnsServer) dr() {
 }
 
 func (c *xdnsServer) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
-	packet, ok := <-c.readCh
-	if ok {
-		n = copy(p, packet.p)
-		pool4K.Put(packet.p[:cap(packet.p)])
-		return n, packet.addr, nil
+	pkt, err := c.deadline.read(c.readCh, c.closeCh)
+	if err != nil {
+		return 0, nil, err
 	}
-	return 0, nil, io.ErrClosedPipe
+	n = copy(p, pkt.p)
+	pool4K.Put(pkt.p[:cap(pkt.p)])
+	return n, pkt.addr, nil
 }
 
 func (c *xdnsServer) WriteTo(p []byte, addr net.Addr) (n int, err error) {
@@ -377,12 +386,15 @@ func (c *xdnsServer) Close() error {
 		return nil
 	}
 	close(c.closeCh)
+	c.deadline.stop()
 	_ = c.PacketConn.Close()
 	return nil
 }
 
 func (c *xdnsServer) SetDeadline(t time.Time) error { return errors.New("not support") }
 
-func (c *xdnsServer) SetReadDeadline(t time.Time) error { return errors.New("not support") }
+func (c *xdnsServer) SetReadDeadline(t time.Time) error {
+	return c.deadline.set(t)
+}
 
 func (c *xdnsServer) SetWriteDeadline(t time.Time) error { return errors.New("not support") }

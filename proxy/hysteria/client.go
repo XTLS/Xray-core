@@ -5,9 +5,11 @@ import (
 	go_errors "errors"
 	"io"
 	"math/rand"
+	"slices"
 
 	"github.com/apernet/quic-go"
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/policy"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -15,24 +17,24 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/hysteria"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 type Client struct {
+	parent        *proxyman.Handler
 	server        *protocol.ServerSpec
-	policyManager policy.Manager
+	policyManager *policy.Instance
 }
 
 func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
-	v := core.MustFromContext(ctx)
-	p := v.GetFeature(policy.ManagerType()).(policy.Manager)
-
-	streamSettings := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig)
+	parent := proxyman.FromContext(ctx)
+	instance := runtime.MustFromContext(ctx)
+	streamSettings := parent.StreamSettings
+	if streamSettings == nil {
+		return nil, errors.New("not hysteria transport")
+	}
 	if _, ok := streamSettings.ProtocolSettings.(*hysteria.Config); !ok {
 		return nil, errors.New("not hysteria transport")
 	}
@@ -45,12 +47,13 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	}
 
 	return &Client{
+		parent:        parent,
 		server:        server,
-		policyManager: p,
+		policyManager: instance.Policy,
 	}, nil
 }
 
-func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -60,31 +63,17 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	ob.CanSpliceCopy = 3
 	target := ob.Target
 
-	conn, err := dialer.Dial(hysteria.ContextWithDatagram(ctx, target.Network == net.Network_UDP), c.server.Destination)
+	conn, err := c.parent.Transport.Dial(hysteria.ContextWithDatagram(ctx, target.Network == net.Network_UDP), c.server.Destination)
 	if err != nil {
 		return errors.New("failed to find an available destination").Base(err)
 	}
+	conn = c.parent.WrapStatConn(conn)
 	defer conn.Close()
 	errors.LogInfo(ctx, "tunneling request to ", target, " via ", target.Network, ":", c.server.Destination.NetAddr())
 
-	var newCtx context.Context
-	var newCancel context.CancelFunc
-	if session.TimeoutOnlyFromContext(ctx) {
-		newCtx, newCancel = context.WithCancel(context.Background())
-	}
-
 	sessionPolicy := c.policyManager.ForLevel(0)
 	ctx, cancel := context.WithCancel(ctx)
-	timer := signal.CancelAfterInactivity(ctx, func() {
-		cancel()
-		if newCancel != nil {
-			newCancel()
-		}
-	}, sessionPolicy.Timeouts.ConnectionIdle)
-
-	if newCtx != nil {
-		ctx = newCtx
-	}
+	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 
 	if target.Network == net.Network_TCP {
 		requestDone := func() error {
@@ -168,16 +157,15 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	return nil
 }
 
-func init() {
-	common.Must(common.RegisterConfig((*ClientConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewClient(ctx, config.(*ClientConfig))
-	}))
-}
-
+// UDPWriter is not safe for concurrent writes.
 type UDPWriter struct {
 	writer io.Writer
 	addr   string
 	buf    [buf.Size]byte
+
+	// Last b.UDP and its NetAddr, which allocates on every call.
+	lastUDP     net.Destination
+	lastUDPAddr string
 }
 
 func (w *UDPWriter) SendMessage(msg *UDPMessage) error {
@@ -193,21 +181,21 @@ func (w *UDPWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	for i, b := range mb {
 		addr := w.addr
 		if b.UDP != nil {
-			addr = b.UDP.NetAddr()
+			if *b.UDP != w.lastUDP {
+				w.lastUDP = *b.UDP
+				w.lastUDPAddr = b.UDP.NetAddr()
+			}
+			addr = w.lastUDPAddr
 		}
 
 		msg := &UDPMessage{
-			SessionID: 0,
-			PacketID:  0,
-			FragID:    0,
 			FragCount: 1,
 			Addr:      addr,
 			Data:      b.Bytes(),
 		}
 
 		err := w.SendMessage(msg)
-		var errTooLarge *quic.DatagramTooLargeError
-		if go_errors.As(err, &errTooLarge) {
+		if errTooLarge, ok := go_errors.AsType[*quic.DatagramTooLargeError](err); ok {
 			msg.PacketID = uint16(rand.Intn(0xFFFF)) + 1
 			fMsgs := FragUDPMessage(msg, int(errTooLarge.MaxDatagramPayloadSize))
 			for _, fMsg := range fMsgs {
@@ -228,24 +216,37 @@ func (w *UDPWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	return nil
 }
 
+// UDPReader is not safe for concurrent reads.
 type UDPReader struct {
 	reader   io.Reader
 	df       *Defragger
 	firstBuf *buf.Buffer
+
+	// Last message address and its parsed destination.
+	lastAddr string
+	lastDest net.Destination
+
+	packet [1500]byte
+	msg    UDPMessage
 }
 
 func (r *UDPReader) ReadFrom(p []byte) (n int, addr *net.Destination, err error) {
 	for {
-		var packet [1500]byte
-
-		n, err := r.reader.Read(packet[:])
+		n, err := r.reader.Read(r.packet[:])
 		if err != nil {
 			return 0, nil, err
 		}
 
-		msg, err := ParseUDPMessage(packet[:n])
-		if err != nil {
+		if err := parseUDPMessage(r.packet[:n], r.lastAddr, &r.msg); err != nil {
 			continue
+		}
+
+		msg := &r.msg
+		if msg.FragCount > 1 {
+			// The defragger keeps fragments between calls, so they must not alias packet.
+			frag := *msg
+			frag.Data = slices.Clone(msg.Data)
+			msg = &frag
 		}
 
 		dfMsg := r.df.Feed(msg)
@@ -253,15 +254,21 @@ func (r *UDPReader) ReadFrom(p []byte) (n int, addr *net.Destination, err error)
 			continue
 		}
 
-		dest, err := net.ParseDestination("udp:" + dfMsg.Addr)
-		if err != nil {
-			continue
+		if dfMsg.Addr != r.lastAddr {
+			dest, err := net.ParseDestination("udp:" + dfMsg.Addr)
+			if err != nil {
+				continue
+			}
+			r.lastAddr = dfMsg.Addr
+			r.lastDest = dest
 		}
 
 		if len(p) < len(dfMsg.Data) {
 			continue
 		}
 
+		// Callers can rewrite the packet destination in place.
+		dest := r.lastDest
 		return copy(p, dfMsg.Data), &dest, nil
 	}
 }

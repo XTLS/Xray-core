@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/netip"
-	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -13,10 +12,8 @@ import (
 
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
@@ -79,31 +76,11 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		}
 	}
 
-	var pktConn net.PacketConn
-	var udpAddr net.Addr
-	if streamSettings.FinalMask != nil {
-		conn, err := streamSettings.FinalMask.DialUDP(ctx, dest)
-		if err != nil {
-			return nil, errors.New("failed to dial to dest").Base(err)
-		}
-		pktConn = conn.(*net.PacketConnWrapper).PacketConn
-		udpAddr = conn.RemoteAddr()
-	} else {
-		conn, err := internet.DialSystem(ctx, dest, streamSettings.SocketSettings)
-		if err != nil {
-			return nil, errors.New("failed to dial to dest").Base(err)
-		}
-		switch c := conn.(type) {
-		case *net.PacketConnWrapper:
-			pktConn = c.PacketConn
-			udpAddr = c.RemoteAddr()
-		case *cnc.Connection:
-			pktConn = &internet.FakePacketConn{Conn: c}
-			udpAddr = &net.UDPAddr{IP: []byte{0, 0, 0, 0}}
-		default:
-			panic(reflect.TypeOf(c))
-		}
+	rawConn, err := streamSettings.FinalMask.DialUDP(ctx, dest)
+	if err != nil {
+		return nil, errors.New("failed to dial to dest").Base(err)
 	}
+	pktConn, udpAddr := internet.PacketConnFromConn(rawConn)
 
 	tr := &quic.Transport{Conn: pktConn, DisableGSO: quicParams.DisableGSO}
 	if config.Warp != nil {
@@ -111,11 +88,11 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	}
 	qconn, err := tr.Dial(ctx, udpAddr, gotlsConfig, quicConfig)
 	if err != nil {
-		tr.Close()
 		pktConn.Close()
+		tr.Close()
 		return nil, err
 	}
-	context.AfterFunc(qconn.Context(), func() { tr.Close(); pktConn.Close() })
+	context.AfterFunc(qconn.Context(), func() { pktConn.Close(); tr.Close() })
 
 	switch quicParams.Congestion {
 	case "reno":
@@ -158,13 +135,7 @@ func dialHTTP2(ctx context.Context, dest net.Destination, streamSettings *intern
 		return nil, err
 	}
 
-	var conn net.Conn
-	var err error
-	if streamSettings.FinalMask != nil {
-		conn, err = streamSettings.FinalMask.DialTCP(ctx, dest)
-	} else {
-		conn, err = internet.DialSystem(ctx, dest, streamSettings.SocketSettings)
-	}
+	conn, err := streamSettings.FinalMask.DialTCP(ctx, dest)
 	if err != nil {
 		return nil, errors.New("failed to dial to dest").Base(err)
 	}
@@ -340,8 +311,4 @@ func setUserAgent(header http.Header) {
 	case "golang":
 		header.Del("User-Agent")
 	}
-}
-
-func init() {
-	common.Must(internet.RegisterTransportDialer(protocolName, Dial))
 }

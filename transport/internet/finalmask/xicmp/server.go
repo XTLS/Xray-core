@@ -9,10 +9,11 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
@@ -37,23 +38,29 @@ type record struct {
 }
 
 type xicmpConnServer struct {
-	icmp4   *icmp.PacketConn
-	icmp6   *icmp.PacketConn
-	ips     map[netip.Addr]struct{}
-	rec     map[string]record
-	readCh  chan packet
-	closeCh chan struct{}
-	wg      sync.WaitGroup
-	mu      sync.Mutex
+	icmp4     *icmp.PacketConn
+	icmp6     *icmp.PacketConn
+	ips       map[netip.Addr]struct{}
+	rec       map[string]record
+	readCh    chan packet
+	closeCh   chan struct{}
+	stopOwner atomic.Pointer[func() bool]
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+	mu        sync.Mutex
 }
 
-func NewConnServer(c *Config) (net.PacketConn, error) {
+func NewConnServer(ctx context.Context, c *Config) (net.PacketConn, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	icmp4, err := icmp.ListenPacket("ip4:icmp", "0.0.0.0")
 	if err != nil {
 		return nil, err
 	}
 	icmp6, err := icmp.ListenPacket("ip6:ipv6-icmp", "::")
 	if err != nil {
+		_ = icmp4.Close()
 		return nil, err
 	}
 
@@ -71,10 +78,19 @@ func NewConnServer(c *Config) (net.PacketConn, error) {
 		closeCh: make(chan struct{}),
 	}
 
+	conn.wg.Add(3)
 	go conn.clean()
-	conn.wg.Add(2)
 	go conn.recv4()
 	go conn.recv6()
+	if ctx != nil {
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		conn.stopOwner.Store(&stop)
+		if conn.closed() {
+			if s := conn.stopOwner.Swap(nil); s != nil {
+				(*s)()
+			}
+		}
+	}
 
 	return conn, nil
 }
@@ -89,6 +105,7 @@ func (c *xicmpConnServer) closed() bool {
 }
 
 func (c *xicmpConnServer) clean() {
+	defer c.wg.Done()
 	ticker := time.NewTicker(time.Minute / 2)
 	defer ticker.Stop()
 	for {
@@ -111,7 +128,7 @@ func (c *xicmpConnServer) clean() {
 func (c *xicmpConnServer) recv4() {
 	defer c.wg.Done()
 
-	var b [finalmask.UDPSize]byte
+	var b [internet.UDPSize]byte
 	for {
 		n, addr, err := c.icmp4.ReadFrom(b[:])
 		if err != nil {
@@ -191,7 +208,7 @@ func (c *xicmpConnServer) recv4() {
 func (c *xicmpConnServer) recv6() {
 	defer c.wg.Done()
 
-	var b [finalmask.UDPSize]byte
+	var b [internet.UDPSize]byte
 	for {
 		n, addr, err := c.icmp6.ReadFrom(b[:])
 		if err != nil {
@@ -281,7 +298,7 @@ func (c *xicmpConnServer) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 }
 
 func (c *xicmpConnServer) WriteTo(p []byte, addr net.Addr) (n int, err error) {
-	if len(p)+8 > finalmask.UDPSize {
+	if len(p)+8 > internet.UDPSize {
 		errors.LogError(context.Background(), "drop packet to ", addr, " with size ", len(p))
 		return 0, nil
 	}
@@ -299,7 +316,7 @@ func (c *xicmpConnServer) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 
 	// errors.LogDebug(context.Background(), "id ", r.id, " seq ", r.seq, " addr ", r.addr)
 
-	b := pool.Get().([]byte)[:finalmask.UDPSize]
+	b := pool.Get().([]byte)[:internet.UDPSize]
 	defer pool.Put(b)
 
 	copy(b[8:], p)
@@ -320,16 +337,16 @@ func (c *xicmpConnServer) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 }
 
 func (c *xicmpConnServer) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed() {
-		return nil
-	}
-	close(c.closeCh)
-	_ = c.icmp4.Close()
-	_ = c.icmp6.Close()
-	c.wg.Wait()
-	close(c.readCh)
+	c.closeOnce.Do(func() {
+		if stop := c.stopOwner.Swap(nil); stop != nil {
+			(*stop)()
+		}
+		close(c.closeCh)
+		_ = c.icmp4.Close()
+		_ = c.icmp6.Close()
+		c.wg.Wait()
+		close(c.readCh)
+	})
 	return nil
 }
 

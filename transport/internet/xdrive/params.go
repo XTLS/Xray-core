@@ -13,7 +13,7 @@ const (
 	defaultConcurrency     = 8
 
 	maxSegmentBytes = 16 * 1024 * 1024
-	maxConcurrency  = 64
+	maxConcurrency  = 256
 )
 
 type params struct {
@@ -45,7 +45,7 @@ func capped(value uint32, fallback, limit int) int {
 	if value == 0 {
 		return fallback
 	}
-	if int(value) > limit {
+	if uint64(value) > uint64(limit) {
 		return limit
 	}
 	return int(value)
@@ -64,6 +64,17 @@ func paramsFromConfig(c *Config) params {
 	}
 	if p.maxPollInterval < p.minPollInterval {
 		p.maxPollInterval = p.minPollInterval
+	}
+	return p
+}
+
+// Drive slots use their own default ring depth and idle poll interval.
+// Only WAL uses the configured flush interval.
+func paramsForStorage(c *Config, storage backend) params {
+	p := paramsFromConfig(c)
+	if _, ok := storage.(*driveStorage); ok {
+		p.concurrency = capped(c.Concurrency, 64, maxConcurrency)
+		p.maxPollInterval = max(p.minPollInterval, millis(c.MaxPollIntervalMs, 200*time.Millisecond))
 	}
 	return p
 }
