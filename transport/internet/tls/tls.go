@@ -57,6 +57,15 @@ func (c *Conn) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	return err
 }
 
+// HandshakeContext closes the underlying connection if the handshake fails.
+func (c *Conn) HandshakeContext(ctx context.Context) error {
+	err := c.Conn.HandshakeContext(ctx)
+	if err != nil {
+		_ = c.Close()
+	}
+	return err
+}
+
 func (c *Conn) HandshakeContextServerName(ctx context.Context) string {
 	if err := c.HandshakeContext(ctx); err != nil {
 		return ""
@@ -92,11 +101,16 @@ func (c *UConn) Close() error {
 	return c.NetConn().Close()
 }
 
+// HandshakeContext closes the underlying connection if the handshake fails.
 func (c *UConn) HandshakeContext(ctx context.Context) error {
 	// https://github.com/chromium/chromium/blob/94dd3627e9794fa2ad276da86422cf61f5cd4578/net/socket/tls_stream_attempt.h#L36-L37
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return c.UConn.HandshakeContext(ctx)
+	err := c.UConn.HandshakeContext(ctx)
+	if err != nil {
+		_ = c.Close()
+	}
+	return err
 }
 
 func (c *UConn) HandshakeContextServerName(ctx context.Context) string {
@@ -118,6 +132,7 @@ func (c *UConn) WebsocketHandshakeContext(ctx context.Context) error {
 	// Build the handshake state. This will apply every variable of the TLS of the
 	// fingerprint in the UConn
 	if err := c.BuildHandshakeState(); err != nil {
+		_ = c.Close()
 		return err
 	}
 	// Do not modify outer ALPN if ECH is used
@@ -147,6 +162,7 @@ func (c *UConn) WebsocketHandshakeContext(ctx context.Context) error {
 	}
 	// Rebuild the client hello and do the handshake
 	if err := c.BuildHandshakeState(); err != nil {
+		_ = c.Close()
 		return err
 	}
 	return c.HandshakeContext(ctx)
@@ -180,11 +196,24 @@ func UClient(c net.Conn, config *tls.Config, fingerprint *utls.ClientHelloID) ne
 	return &UConn{UConn: utlsConn}
 }
 
+// HandshakeClient uses uTLS when a fingerprint is set and closes c on failure.
+func HandshakeClient(ctx context.Context, c net.Conn, config *tls.Config, fingerprint *utls.ClientHelloID) (Interface, error) {
+	var conn Interface
+	if fingerprint != nil {
+		conn = UClient(c, config, fingerprint).(*UConn)
+	} else {
+		conn = Client(c, config).(*Conn)
+	}
+	if err := conn.HandshakeContext(ctx); err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
 // ChromeClient completes a Chrome uTLS handshake and closes c on failure.
 func ChromeClient(ctx context.Context, c net.Conn, config *tls.Config) (*UConn, error) {
 	conn := UClient(c, config, &utls.HelloChrome_Auto).(*UConn)
 	if err := conn.HandshakeContext(ctx); err != nil {
-		c.Close()
 		return nil, err
 	}
 	return conn, nil

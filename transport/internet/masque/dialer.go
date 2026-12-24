@@ -135,21 +135,15 @@ func dialHTTP2(ctx context.Context, dest net.Destination, streamSettings *intern
 		return nil, err
 	}
 
-	conn, err := streamSettings.FinalMask.DialTCP(ctx, dest)
+	rawConn, err := streamSettings.FinalMask.DialTCP(ctx, dest)
 	if err != nil {
 		return nil, errors.New("failed to dial to dest").Base(err)
 	}
-	if fingerprint := tls.GetFingerprint(tlsConfig.Fingerprint); fingerprint != nil {
-		conn = tls.UClient(conn, gotlsConfig, fingerprint)
-	} else {
-		conn = tls.Client(conn, gotlsConfig)
-	}
-	tlsConn := conn.(tls.Interface)
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		conn.Close()
+	conn, err := tls.HandshakeClient(ctx, rawConn, gotlsConfig, tls.GetFingerprint(tlsConfig.Fingerprint))
+	if err != nil {
 		return nil, err
 	}
-	if protocol := tlsConn.NegotiatedProtocol(); protocol != http2.NextProtoTLS && (config.Warp == nil || protocol != "") {
+	if protocol := conn.NegotiatedProtocol(); protocol != http2.NextProtoTLS && (config.Warp == nil || protocol != "") {
 		conn.Close()
 		return nil, errors.New("the server negotiated ", strconv.Quote(protocol), " instead of h2")
 	}

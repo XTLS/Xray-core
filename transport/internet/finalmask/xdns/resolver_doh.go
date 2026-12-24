@@ -109,7 +109,7 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *internet
 		}
 	default:
 		tlsConfig := config.TlsConfig.GetTLSConfig()
-		dial := func(dialCtx context.Context, addr string) (net.Conn, error) {
+		dial := func(dialCtx context.Context, addr string) (tls.Interface, error) {
 			dest, err := net.ParseDestination("tcp:" + addr)
 			if err != nil {
 				return nil, err
@@ -120,19 +120,7 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *internet
 			}
 			conn := &dohConn{Conn: rawConn, stop: context.AfterFunc(ctx, func() { _ = rawConn.Close() })}
 			setaddr(conn.RemoteAddr())
-			var tlsConn net.Conn
-			if fingerprint := tls.GetFingerprint(config.TlsConfig.Fingerprint); fingerprint != nil {
-				tlsConn = tls.UClient(conn, tlsConfig, fingerprint)
-				err = tlsConn.(*tls.UConn).HandshakeContext(dialCtx)
-			} else {
-				tlsConn = gotls.Client(conn, tlsConfig)
-				err = tlsConn.(*gotls.Conn).HandshakeContext(dialCtx)
-			}
-			if err != nil {
-				_ = conn.Close()
-				return nil, err
-			}
-			return tlsConn, nil
+			return tls.HandshakeClient(dialCtx, conn, tlsConfig, tls.GetFingerprint(config.TlsConfig.Fingerprint))
 		}
 		tr = &dohTransport{
 			h2: &http2.Transport{
@@ -141,7 +129,7 @@ func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *internet
 				ReadIdleTimeout: net.ChromeH2KeepAlivePeriod,
 				DialTLSContext: func(ctx context.Context, _, addr string, _ *gotls.Config) (net.Conn, error) {
 					conn, err := dial(ctx, addr)
-					if err == nil && conn.(interface{ ConnectionState() gotls.ConnectionState }).ConnectionState().NegotiatedProtocol != http2.NextProtoTLS {
+					if err == nil && conn.NegotiatedProtocol() != http2.NextProtoTLS {
 						_ = conn.Close()
 						return nil, errHTTP1
 					}

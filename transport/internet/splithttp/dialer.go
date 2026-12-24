@@ -164,17 +164,9 @@ func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSet
 		}
 
 		if gotlsConfig != nil {
-			if fingerprint := tls.GetFingerprint(tlsConfig.Fingerprint); fingerprint != nil {
-				conn = tls.UClient(conn, gotlsConfig, fingerprint)
-			} else {
-				conn = tls.Client(conn, gotlsConfig)
-			}
 			handshakeCtx, cancel := context.WithTimeout(ctxInner, 10*time.Second)
 			defer cancel()
-			if err := conn.(tls.Interface).HandshakeContext(handshakeCtx); err != nil {
-				_ = conn.Close()
-				return nil, err
-			}
+			return tls.HandshakeClient(handshakeCtx, conn, gotlsConfig, tls.GetFingerprint(tlsConfig.Fingerprint))
 		}
 
 		return conn, nil

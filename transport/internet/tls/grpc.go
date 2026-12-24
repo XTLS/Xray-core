@@ -71,7 +71,6 @@ func (c *grpcUtls) ClientHandshake(ctx context.Context, authority string, rawCon
 	select {
 	case err := <-errChannel:
 		if err != nil {
-			conn.Close()
 			return nil, nil, err
 		}
 	case <-ctx.Done():

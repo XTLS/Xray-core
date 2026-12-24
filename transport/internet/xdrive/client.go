@@ -238,10 +238,7 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 	config, _ := streamSettings.ProtocolSettings.(*Config)
 	period := config.GetXmux().GetHKeepAlivePeriod()
 	h3KeepAlive := time.Duration(max(period, 0)) * time.Second
-	clientTLS := tls.Client
-	if fp := tls.GetFingerprint(tlsConfig.Fingerprint); fp != nil {
-		clientTLS = func(c net.Conn, cfg *gotls.Config) net.Conn { return tls.UClient(c, cfg, fp) }
-	}
+	fingerprint := tls.GetFingerprint(tlsConfig.Fingerprint)
 	dialTCP := func(secure bool) func(context.Context, string, string) (net.Conn, error) {
 		return serviceDial(connCtx, streamSettings, func(ctx context.Context, raw net.Conn, host net.Destination) (net.Conn, error) {
 			closeSocket := sync.OnceValue(raw.Close)
@@ -250,14 +247,10 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 			if !secure {
 				return conn, nil
 			}
-			tlsConn := clientTLS(conn, tlsConfig.GetTLSConfig(tls.WithDestination(host))).(tls.Interface)
+			cfg := tlsConfig.GetTLSConfig(tls.WithDestination(host))
 			ctx, cancel := context.WithTimeout(ctx, stall)
 			defer cancel()
-			if err := tlsConn.HandshakeContext(ctx); err != nil {
-				conn.Close()
-				return nil, err
-			}
-			return tlsConn, nil
+			return tls.HandshakeClient(ctx, conn, cfg, fingerprint)
 		})
 	}
 	plain := &http.Transport{

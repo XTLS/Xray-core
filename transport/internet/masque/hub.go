@@ -201,7 +201,6 @@ func (l *Listener) serveHTTP2Conn(conn net.Conn, config *gotls.Config) {
 	cancel()
 	if err != nil {
 		errors.LogDebugInner(ctx, err, "MASQUE: TLS handshake failed")
-		tlsConn.Close()
 		return
 	}
 	if protocol := tlsConn.NegotiatedProtocol(); protocol != http2.NextProtoTLS {

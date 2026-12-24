@@ -317,18 +317,11 @@ func (c *Client) setUpHTTPTunnel(ctx context.Context, dest net.Destination, targ
 	iConn := stat.TryUnwrapStatsConn(rawConn)
 
 	nextProto := ""
-	if tlsConn, ok := iConn.(*tls.Conn); ok {
+	if tlsConn, ok := iConn.(tls.Interface); ok {
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
-			rawConn.Close()
 			return nil, err
 		}
-		nextProto = tlsConn.ConnectionState().NegotiatedProtocol
-	} else if tlsConn, ok := iConn.(*tls.UConn); ok {
-		if err := tlsConn.HandshakeContext(ctx); err != nil {
-			rawConn.Close()
-			return nil, err
-		}
-		nextProto = tlsConn.ConnectionState().NegotiatedProtocol
+		nextProto = tlsConn.NegotiatedProtocol()
 	}
 
 	switch nextProto {
