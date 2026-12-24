@@ -13,7 +13,7 @@ import (
 
 var cmdJson = &base.Command{
 	CustomFlags: true,
-	UsageLine:   "{{.Exec}} convert json [-type] [stdin:] [typedMessage file] ",
+	UsageLine:   "{{.Exec}} convert json [-type] [stdin: | typedMessage file]",
 	Short:       "Convert typedMessage to json",
 	Long: `
 Convert ONE typedMessage to json.
@@ -41,10 +41,8 @@ func executeTypedMessageToJson(cmd *base.Command, args []string) {
 	var injectTypeInfo bool
 	cmd.Flag.BoolVar(&injectTypeInfo, "t", false, "")
 	cmd.Flag.BoolVar(&injectTypeInfo, "type", false, "")
-	cmd.Flag.Parse(args)
-
-	if cmd.Flag.NArg() < 1 {
-		base.Fatalf("empty input list")
+	if err := cmd.Flag.Parse(args); err != nil || cmd.Flag.NArg() != 1 {
+		cmd.Usage()
 	}
 
 	reader, err := confloader.LoadConfig(cmd.Flag.Arg(0))
@@ -62,9 +60,14 @@ func executeTypedMessageToJson(cmd *base.Command, args []string) {
 		base.Fatalf("failed to unmarshal config: %s", err)
 	}
 
-	if j, ok := creflect.MarshalToJson(&tm, injectTypeInfo); ok {
-		fmt.Println(j)
-	} else {
-		base.Fatalf("marshal TypedMessage to json failed")
+	printJSON(&tm, injectTypeInfo)
+}
+
+func printJSON(v any, injectTypeInfo bool) {
+	j, ok := creflect.MarshalToJson(v, injectTypeInfo)
+	if !ok {
+		base.Fatalf("failed to marshal %T to JSON", v)
 	}
+	_, err := fmt.Println(j)
+	base.CheckWrite(err)
 }

@@ -21,7 +21,7 @@ func getArgsV4Compatible() []string {
 	if len(os.Args) == 1 {
 		return []string{os.Args[0], "run"}
 	}
-	if os.Args[1][0] != '-' {
+	if os.Args[1] == "" || os.Args[1][0] != '-' {
 		return os.Args
 	}
 	version := false

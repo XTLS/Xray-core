@@ -64,19 +64,16 @@ var ConfigLoaders = map[string]*ConfigFormat{
 
 func GetMergedConfig(args cmdarg.Arg) (string, error) {
 	var files []*ConfigSource
-	supported := []string{"json", "yaml", "toml"}
 	for _, file := range args {
 		format := "json"
 		if file != "stdin:" {
 			format = GetFormat(file)
 		}
 
-		if slices.Contains(supported, format) {
-			files = append(files, &ConfigSource{
-				Name:   file,
-				Format: format,
-			})
+		if serial.ReaderDecoderByFormat[format] == nil {
+			return "", errors.New("unsupported config format for merging: ", file)
 		}
+		files = append(files, &ConfigSource{Name: file, Format: format})
 	}
 	return ConfigMergedFormFiles(files)
 }
