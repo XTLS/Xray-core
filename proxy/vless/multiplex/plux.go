@@ -20,15 +20,17 @@ import (
 )
 
 const (
-	pluxEmptyGroupGrace = 60 * time.Second
-	pluxServerIdle      = 10 * time.Minute
-	pluxKeepalivePeriod = 30 * time.Second
-	pluxDedupWindow     = 256
-	pluxMemberQueueSize = 256
-	pluxMaxGroups       = 4096
-	pluxMaxGroupsUser   = 512
-	pluxMaxClientGroups = 4096
-	pluxFlushTimeout    = time.Second
+	pluxEmptyGroupGrace  = 60 * time.Second
+	pluxServerIdle       = 10 * time.Minute
+	pluxKeepalivePeriod  = 30 * time.Second
+	pluxDedupWindow      = 256
+	pluxMemberQueueSize  = 256
+	pluxMemberQueueBytes = 256 << 10
+	pluxGlobalQueueBytes = 64 << 20
+	pluxMaxGroups        = 4096
+	pluxMaxGroupsUser    = 512
+	pluxMaxClientGroups  = 4096
+	pluxFlushTimeout     = time.Second
 )
 
 type pluxClient struct {
@@ -885,10 +887,15 @@ type pluxServerGroup struct {
 	order   []uint64
 }
 
+var pluxQueuedBytes atomic.Int64
+
 type pluxMember struct {
-	g     *pluxServerGroup
-	w     *ServerWorker
-	queue chan []byte
+	g      *pluxServerGroup
+	w      *ServerWorker
+	queue  chan []byte
+	mu     sync.Mutex
+	queued int64
+	closed bool
 }
 
 type pluxOutput struct {
@@ -1163,15 +1170,58 @@ func (g *pluxServerGroup) broadcast(frame []byte) {
 	}
 	g.mu.Unlock()
 	for _, m := range members {
+		m.enqueue(frame)
+	}
+}
+
+func (m *pluxMember) enqueue(frame []byte) {
+	n := int64(len(frame))
+	m.mu.Lock()
+	if m.closed || m.queued+n > pluxMemberQueueBytes {
+		m.mu.Unlock()
+		return
+	}
+	if pluxQueuedBytes.Add(n) > pluxGlobalQueueBytes {
+		pluxQueuedBytes.Add(-n)
+		m.mu.Unlock()
+		return
+	}
+	select {
+	case m.queue <- frame:
+		m.queued += n
+	default:
+		pluxQueuedBytes.Add(-n)
+	}
+	m.mu.Unlock()
+}
+
+func (m *pluxMember) take(frame []byte) {
+	n := int64(len(frame))
+	m.mu.Lock()
+	m.queued -= n
+	m.mu.Unlock()
+	pluxQueuedBytes.Add(-n)
+}
+
+func (m *pluxMember) release() {
+	m.mu.Lock()
+	m.closed = true
+	for {
 		select {
-		case m.queue <- frame:
+		case frame := <-m.queue:
+			n := int64(len(frame))
+			m.queued -= n
+			pluxQueuedBytes.Add(-n)
 		default:
+			m.mu.Unlock()
+			return
 		}
 	}
 }
 
 func (m *pluxMember) run() {
 	defer m.g.removeMember(m)
+	defer m.release()
 	for {
 		select {
 		case <-m.g.drainCh:
@@ -1186,6 +1236,7 @@ func (m *pluxMember) run() {
 			m.drainAndClose()
 			return
 		case frame := <-m.queue:
+			m.take(frame)
 			if err := m.write(frame); err != nil {
 				return
 			}
@@ -1197,6 +1248,7 @@ func (m *pluxMember) drainAndClose() {
 	for {
 		select {
 		case frame := <-m.queue:
+			m.take(frame)
 			if err := m.write(frame); err != nil {
 				return
 			}

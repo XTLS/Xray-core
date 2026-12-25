@@ -609,3 +609,31 @@ func TestCarrierClosedWriteReturnsError(t *testing.T) {
 		t.Fatalf("writeAndUnlock closed carrier = %v, want %v", err, io.ErrClosedPipe)
 	}
 }
+
+func TestPluxMemberQueueByteCap(t *testing.T) {
+	m := &pluxMember{queue: make(chan []byte, 4)}
+	before := pluxQueuedBytes.Load()
+	frame := make([]byte, pluxMemberQueueBytes)
+	m.enqueue(frame)
+	if got := pluxQueuedBytes.Load() - before; got != int64(len(frame)) {
+		t.Fatalf("queued bytes = %d, want %d", got, len(frame))
+	}
+	m.enqueue(frame)
+	if got := pluxQueuedBytes.Load() - before; got != int64(len(frame)) {
+		t.Fatalf("member byte cap not enforced: %d", got)
+	}
+	got := <-m.queue
+	m.take(got)
+	if got := pluxQueuedBytes.Load() - before; got != 0 {
+		t.Fatalf("queued bytes after take = %d", got)
+	}
+	m.enqueue(frame)
+	m.release()
+	if got := pluxQueuedBytes.Load() - before; got != 0 {
+		t.Fatalf("queued bytes after release = %d", got)
+	}
+	m.enqueue(frame)
+	if got := pluxQueuedBytes.Load() - before; got != 0 {
+		t.Fatalf("closed member accepted frame: %d", got)
+	}
+}
