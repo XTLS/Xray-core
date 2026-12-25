@@ -97,8 +97,6 @@ const (
 
 func uint32Ptr(v uint32) *uint32 { return &v }
 
-// validateMultiplexPools validates the base Multiplex fields that are shared by
-// XTS normalization and regular multiplex configuration.
 func validateMultiplexPools(config *Multiplex) error {
 	if config.MaxInnerConns < 0 || config.XudpMaxInnerConns < 0 || config.MaxReuseTimes < 0 || config.XudpMaxReuseTimes < 0 {
 		return errors.New(`multiplex "maxInnerConns", "xudpMaxInnerConns", "maxReuseTimes" and "xudpMaxReuseTimes" must be non-negative`)
@@ -183,9 +181,6 @@ func normalizePluxConfig(p *Plux) error {
 	return nil
 }
 
-// NormalizeForFlow applies Switch/PLUX defaults and validates their bounds.
-// It returns a copy and never mutates the caller's protobuf config. For XTS
-// the Mux pools and the Switch/PLUX messages are always materialized.
 func NormalizeForFlow(config *Multiplex, flow string) (*Multiplex, error) {
 	if config == nil {
 		config = &Multiplex{}
@@ -195,8 +190,6 @@ func NormalizeForFlow(config *Multiplex, flow string) (*Multiplex, error) {
 		return nil, err
 	}
 	if flow == XTS {
-		// xtls-rprx-switch always runs over Mux, even without a "multiplex"
-		// object in the outbound settings.
 		if config.MaxInnerConns == 0 {
 			config.MaxInnerConns = 128
 		}
@@ -228,7 +221,6 @@ func NormalizeForFlow(config *Multiplex, flow string) (*Multiplex, error) {
 	return config, nil
 }
 
-// SwitchEnabled reports whether the flow should use per-stream switching.
 func (config *Multiplex) SwitchEnabled() bool {
 	if config == nil || config.Switch == nil {
 		return true
@@ -236,7 +228,6 @@ func (config *Multiplex) SwitchEnabled() bool {
 	return config.Switch.Enabled == nil || *config.Switch.Enabled
 }
 
-// PluxEnabled reports whether XUDP datagrams should use PLUX redundancy.
 func (config *Multiplex) PluxEnabled() bool {
 	if config == nil || config.Plux == nil {
 		return true
@@ -244,25 +235,24 @@ func (config *Multiplex) PluxEnabled() bool {
 	return config.Plux.Enabled == nil || *config.Plux.Enabled
 }
 
-// NormalizeConfig applies pool defaults and validates the configuration. It
-// returns nil when multiplexing is entirely absent.
 func (config *Multiplex) NormalizeConfig() (*Multiplex, error) {
 	if config == nil {
 		return nil, nil
 	}
-	if err := validateMultiplexPools(config); err != nil {
+	c := proto.Clone(config).(*Multiplex)
+	if err := validateMultiplexPools(c); err != nil {
 		return nil, err
 	}
-	if config.MaxInnerConns == 0 && config.XudpMaxInnerConns == 0 && config.Switch == nil && config.Plux == nil {
+	if c.MaxInnerConns == 0 && c.XudpMaxInnerConns == 0 && c.Switch == nil && c.Plux == nil {
 		return nil, nil
 	}
-	if config.MaxReuseTimes == 0 {
-		config.MaxReuseTimes = 1024
+	if c.MaxReuseTimes == 0 {
+		c.MaxReuseTimes = 1024
 	}
-	if config.XudpMaxReuseTimes == 0 {
-		config.XudpMaxReuseTimes = 1024
+	if c.XudpMaxReuseTimes == 0 {
+		c.XudpMaxReuseTimes = 1024
 	}
-	normalized, err := NormalizeForFlow(config, "")
+	normalized, err := NormalizeForFlow(c, "")
 	if err != nil {
 		return nil, err
 	}

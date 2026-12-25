@@ -107,7 +107,6 @@ func TestMultiplexAllZeroStaysNil(t *testing.T) {
 	if m := parseMultiplex(t, `{}`); m != nil {
 		t.Fatalf("empty multiplex built as %+v", m)
 	}
-	// A present switch/plux block must materialize defaults even without mux pools.
 	if m := parseMultiplex(t, `{"switch":{}}`); m == nil || m.Switch == nil || m.Plux != nil {
 		t.Fatalf("switch-only multiplex = %+v", m)
 	}
@@ -158,8 +157,6 @@ func TestVLESSXTSFlowsWithMultiplexConfig(t *testing.T) {
 	}
 }
 
-// Keep the test package free of unexported protobuf details while still
-// checking Build's multiplex normalization through the concrete type.
 func uint32PtrConf(v uint32) *uint32 { return &v }
 
 func TestNormalizeForFlowXTSMaterializesDefaults(t *testing.T) {
@@ -253,5 +250,19 @@ func TestNormalizeForFlowRejectsInvalidBaseConfig(t *testing.T) {
 		if _, err := vless.NormalizeForFlow(config, ""); err == nil {
 			t.Fatalf("plain flow accepted invalid base config %+v", config)
 		}
+	}
+}
+
+func TestNormalizeConfigDoesNotMutatePools(t *testing.T) {
+	cfg := &vless.Multiplex{MaxInnerConns: 4}
+	normalized, err := cfg.NormalizeConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if normalized == nil || normalized.MaxReuseTimes != 1024 || normalized.XudpMaxReuseTimes != 1024 {
+		t.Fatalf("pool defaults not materialized: %+v", normalized)
+	}
+	if cfg.MaxReuseTimes != 0 || cfg.XudpMaxReuseTimes != 0 {
+		t.Fatalf("NormalizeConfig mutated caller: %+v", cfg)
 	}
 }

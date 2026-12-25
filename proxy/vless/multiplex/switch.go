@@ -16,9 +16,6 @@ import (
 	"github.com/xtls/xray-core/proxy/vless/encoding"
 )
 
-// NewSwitchClient creates the client used by flow xtls-rprx-switch. TCP
-// streams start on Mux and migrate to dedicated VLESS connections after the
-// configured trigger; UDP streams use PLUX when enabled.
 func NewSwitchClient(ctx context.Context, config *vless.Multiplex, network string, open func(context.Context) (context.Context, *buf.Link, error), openSwitch func(context.Context, []byte, net.Destination) (context.Context, *buf.Link, error)) *Client {
 	if config == nil {
 		config = &vless.Multiplex{}
@@ -28,14 +25,10 @@ func NewSwitchClient(ctx context.Context, config *vless.Multiplex, network strin
 
 type switchTokenKey struct{}
 
-// ContextWithSwitchToken attaches a one-time server token to a dedicated
-// switch-request connection.
 func ContextWithSwitchToken(ctx context.Context, token []byte) context.Context {
-	c := append([]byte(nil), token...)
-	return context.WithValue(ctx, switchTokenKey{}, c)
+	return context.WithValue(ctx, switchTokenKey{}, append([]byte(nil), token...))
 }
 
-// SwitchTokenFromContext returns the token attached for RequestCommandSwitch.
 func SwitchTokenFromContext(ctx context.Context) []byte {
 	token, _ := ctx.Value(switchTokenKey{}).([]byte)
 	return append([]byte(nil), token...)
@@ -43,35 +36,40 @@ func SwitchTokenFromContext(ctx context.Context) []byte {
 
 const (
 	switchStateIdle = iota
+	switchStateWait
+	switchStateDial
 	switchStateSwitched
 	switchStateDisabled
 	switchStateFatal
 )
 
 type clientSwitch struct {
-	c       *Client
-	carrier *carrier
-	s       *Session
-	ctx     context.Context
-	cfg     *vless.Switch
+	c   *Client
+	car *carrier
+	s   *Session
+	ctx context.Context
+	cfg *vless.Switch
 
-	mu        sync.Mutex
-	state     int
-	bytes     int64
-	token     [8]byte
-	dedicated *buf.Link
-	dedCtx    context.Context
+	mu   sync.Mutex
+	wrMu sync.Mutex
+	st   int
+	seen int64
+	q    buf.MultiBuffer
+	qn   int64
+	link *buf.Link
 
-	ackCh      chan [8]byte
-	readyCh    chan struct{}
-	cancelCh   chan struct{}
+	ack        chan [8]byte
+	ready      chan struct{}
+	cancel     chan struct{}
+	wmu        sync.Mutex
+	wake       chan struct{}
+	once       sync.Once
 	readyOnce  sync.Once
 	cancelOnce sync.Once
 
-	closed    atomic.Bool
-	closedCh  chan struct{}
-	closeOnce sync.Once
-	timer     atomic.Pointer[time.Timer]
+	closed atomic.Bool
+	done   chan struct{}
+	timer  atomic.Pointer[time.Timer]
 }
 
 func (c *Client) startClientSwitch(ctx context.Context, s *Session) {
@@ -83,35 +81,51 @@ func (c *Client) startClientSwitch(ctx context.Context, s *Session) {
 		cfg = &vless.Switch{}
 	}
 	sw := &clientSwitch{
-		c: c, carrier: s.parent, s: s, ctx: ctx, cfg: cfg,
-		ackCh: make(chan [8]byte, 1), readyCh: make(chan struct{}),
-		cancelCh: make(chan struct{}), closedCh: make(chan struct{}),
+		c: c, car: s.parent, s: s, ctx: ctx, cfg: cfg,
+		ack: make(chan [8]byte, 1), ready: make(chan struct{}),
+		cancel: make(chan struct{}), wake: make(chan struct{}),
+		done: make(chan struct{}),
 	}
-	if delay := cfg.GetAfterDelayMs(); delay > 0 {
-		sw.timer.Store(time.AfterFunc(time.Duration(delay)*time.Millisecond, sw.tryTimer))
+	if ms := cfg.GetAfterDelayMs(); ms > 0 {
+		sw.timer.Store(time.AfterFunc(time.Duration(ms)*time.Millisecond, sw.tick))
 	}
 	s.sw = sw
 }
 
 func (sw *clientSwitch) markClosed() {
 	sw.closed.Store(true)
-	sw.closeOnce.Do(func() { close(sw.closedCh) })
-	if timer := sw.timer.Load(); timer != nil {
-		timer.Stop()
+	sw.once.Do(func() { close(sw.done) })
+	if t := sw.timer.Load(); t != nil {
+		t.Stop()
 	}
+	sw.poke()
+}
+
+func (sw *clientSwitch) poke() {
+	sw.wmu.Lock()
+	close(sw.wake)
+	sw.wake = make(chan struct{})
+	sw.wmu.Unlock()
+}
+
+func (sw *clientSwitch) wait() <-chan struct{} {
+	sw.wmu.Lock()
+	ch := sw.wake
+	sw.wmu.Unlock()
+	return ch
 }
 
 func (sw *clientSwitch) onControl(meta *FrameMetadata) {
 	switch meta.SessionStatus {
 	case SessionStatusSwitchAck:
 		select {
-		case sw.ackCh <- meta.Token:
+		case sw.ack <- meta.Token:
 		default:
 		}
 	case SessionStatusSwitchReady:
-		sw.readyOnce.Do(func() { close(sw.readyCh) })
+		sw.readyOnce.Do(func() { close(sw.ready) })
 	case SessionStatusSwitchCancel:
-		sw.cancelOnce.Do(func() { close(sw.cancelCh) })
+		sw.cancelOnce.Do(func() { close(sw.cancel) })
 	}
 }
 
@@ -121,92 +135,206 @@ func (s *Session) onSwitchControl(meta *FrameMetadata) {
 	}
 }
 
-func (sw *clientSwitch) setFallback() {
-	if sw.cfg.Fallback {
-		sw.state = switchStateDisabled
-	} else {
-		sw.state = switchStateFatal
-	}
-}
-
-// write serializes all application writes with the switch handshake. This
-// guarantees no old-Mux data can race a switch marker.
 func (sw *clientSwitch) write(raw buf.MultiBuffer, mux func(buf.MultiBuffer) error) error {
-	sw.mu.Lock()
-	defer sw.mu.Unlock()
-	if sw.closed.Load() {
-		buf.ReleaseMulti(raw)
-		return io.ErrClosedPipe
-	}
-	switch sw.state {
-	case switchStateFatal:
-		buf.ReleaseMulti(raw)
-		return io.ErrClosedPipe
-	case switchStateSwitched:
-		return sw.writeDedicatedLocked(raw)
-	case switchStateDisabled:
-		return mux(raw)
-	case switchStateIdle:
-		sw.bytes += int64(raw.Len())
-		if afterBytes := sw.cfg.GetAfterBytes(); afterBytes > 0 && sw.bytes >= int64(afterBytes) {
-			// The server only knows this logical session after its New frame.
-			// Announce an empty session first when the byte trigger fires
-			// before any data has been written to the Mux carrier.
+	raw = prune(raw)
+	for {
+		sw.mu.Lock()
+		if sw.closed.Load() {
+			sw.mu.Unlock()
+			buf.ReleaseMulti(raw)
+			return io.ErrClosedPipe
+		}
+		switch sw.st {
+		case switchStateIdle:
+			sw.seen += int64(raw.Len())
+			if after := sw.cfg.GetAfterBytes(); after == 0 || sw.seen < int64(after) {
+				err := mux(raw)
+				sw.mu.Unlock()
+				return err
+			}
 			if sw.s.first {
 				if err := mux(nil); err != nil {
+					sw.mu.Unlock()
 					buf.ReleaseMulti(raw)
 					return err
 				}
 			}
-			sw.attemptLocked()
-			switch sw.state {
-			case switchStateSwitched:
-				return sw.writeDedicatedLocked(raw)
-			case switchStateFatal:
-				buf.ReleaseMulti(raw)
-				return io.ErrClosedPipe
-			default:
+			if !sw.startLocked() {
+				st := sw.st
+				sw.mu.Unlock()
+				if st == switchStateFatal {
+					buf.ReleaseMulti(raw)
+					return io.ErrClosedPipe
+				}
 				return mux(raw)
 			}
+			n := int64(flowBytes(raw))
+			if n > int64(sw.pendingLimit()) {
+				sw.mu.Unlock()
+				select {
+				case <-sw.wait():
+				case <-sw.done:
+				}
+				continue
+			}
+			if sw.qn+n > int64(sw.pendingLimit()) {
+				sw.mu.Unlock()
+				select {
+				case <-sw.wait():
+				case <-sw.done:
+				}
+				continue
+			}
+			sw.pushLocked(raw)
+			closed := sw.closed.Load()
+			sw.mu.Unlock()
+			if closed {
+				sw.drop()
+			}
+			return nil
+		case switchStateWait, switchStateDial:
+			n := int64(flowBytes(raw))
+			if n > int64(sw.pendingLimit()) {
+				sw.mu.Unlock()
+				select {
+				case <-sw.wait():
+				case <-sw.done:
+				}
+				continue
+			}
+			if sw.qn+n > int64(sw.pendingLimit()) {
+				sw.mu.Unlock()
+				select {
+				case <-sw.done:
+					continue
+				case <-sw.wait():
+				}
+				continue
+			}
+			sw.pushLocked(raw)
+			closed := sw.closed.Load()
+			sw.mu.Unlock()
+			if closed {
+				sw.drop()
+			}
+			return nil
+		case switchStateSwitched:
+			link := sw.link
+			sw.mu.Unlock()
+			if link == nil {
+				buf.ReleaseMulti(raw)
+				return io.ErrClosedPipe
+			}
+			sw.wrMu.Lock()
+			err := link.Writer.WriteMultiBuffer(raw)
+			if err == nil {
+				err = flushWriter(link.Writer)
+			}
+			sw.wrMu.Unlock()
+			if err != nil {
+				sw.s.CloseWithError(err)
+				return err
+			}
+			return nil
+		case switchStateDisabled:
+			sw.mu.Unlock()
+			return mux(raw)
+		default:
+			sw.mu.Unlock()
+			buf.ReleaseMulti(raw)
+			return io.ErrClosedPipe
 		}
-		return mux(raw)
-	default:
-		return mux(raw)
 	}
 }
 
-func (sw *clientSwitch) writeDedicatedLocked(raw buf.MultiBuffer) error {
-	if sw.dedicated == nil {
-		buf.ReleaseMulti(raw)
-		return io.ErrClosedPipe
-	}
-	err := sw.dedicated.Writer.WriteMultiBuffer(raw)
-	if err != nil {
-		sw.state = switchStateFatal
-		sw.markClosed()
-	}
-	return err
-}
-
-func (sw *clientSwitch) tryTimer() {
-	if sw.closed.Load() {
-		return
-	}
-	sw.mu.Lock()
-	defer sw.mu.Unlock()
-	if sw.state != switchStateIdle || sw.closed.Load() {
-		return
-	}
-	// The timer can fire before the application writes anything. Announce
-	// the logical session on the Mux carrier first, otherwise the server has
-	// no session to switch and would cancel the request.
-	if sw.s.first {
-		if err := sw.s.writeMux(nil); err != nil {
-			sw.setFallback()
+func (sw *clientSwitch) drain() {
+	for {
+		sw.mu.Lock()
+		st := sw.st
+		closed := sw.closed.Load()
+		sw.mu.Unlock()
+		if closed || st == switchStateIdle || st == switchStateSwitched || st == switchStateDisabled || st == switchStateFatal {
+			return
+		}
+		select {
+		case <-sw.wait():
+		case <-sw.done:
 			return
 		}
 	}
-	sw.attemptLocked()
+}
+
+func (sw *clientSwitch) pushLocked(raw buf.MultiBuffer) {
+	if len(raw) == 0 {
+		return
+	}
+	n := int64(flowBytes(raw))
+	if len(sw.q) == 0 {
+		sw.q = raw
+	} else {
+		sw.q, _ = buf.MergeMulti(sw.q, raw)
+	}
+	sw.qn += n
+}
+
+func (sw *clientSwitch) tick() {
+	sw.mu.Lock()
+	if sw.closed.Load() || sw.st != switchStateIdle {
+		sw.mu.Unlock()
+		return
+	}
+	if sw.s.first {
+		if err := sw.s.writeMux(nil); err != nil {
+			sw.fallbackLocked()
+			fatal := sw.st == switchStateFatal
+			sw.mu.Unlock()
+			if fatal {
+				sw.s.CloseWithError(io.ErrClosedPipe)
+			}
+			return
+		}
+	}
+	ok := sw.startLocked()
+	fatal := sw.st == switchStateFatal
+	sw.mu.Unlock()
+	if !ok && fatal {
+		sw.s.CloseWithError(io.ErrClosedPipe)
+	}
+}
+
+func (sw *clientSwitch) startLocked() bool {
+	if sw.st != switchStateIdle {
+		return sw.st != switchStateDisabled && sw.st != switchStateFatal
+	}
+	if sw.closed.Load() || sw.car == nil || sw.c.tcp == nil || sw.c.openSwitch == nil {
+		sw.fallbackLocked()
+		return sw.st != switchStateDisabled && sw.st != switchStateFatal
+	}
+	f := buf.NewWithSize(256)
+	meta := FrameMetadata{SessionID: sw.s.ID, SessionStatus: SessionStatusSwitchRequest, PendingLimit: sw.pendingLimit()}
+	if err := meta.WriteTo(f); err != nil {
+		f.Release()
+		sw.fallbackLocked()
+		return sw.st != switchStateDisabled && sw.st != switchStateFatal
+	}
+	sw.car.writeMutex.Lock()
+	err := sw.car.writeAndUnlock(buf.MultiBuffer{f}, nil)
+	if err != nil {
+		sw.fallbackLocked()
+		return sw.st != switchStateDisabled && sw.st != switchStateFatal
+	}
+	sw.st = switchStateWait
+	go sw.run()
+	return true
+}
+
+func (sw *clientSwitch) fallbackLocked() {
+	if sw.cfg.Fallback {
+		sw.st = switchStateDisabled
+	} else {
+		sw.st = switchStateFatal
+	}
+	sw.poke()
 }
 
 func (sw *clientSwitch) timeout() time.Duration {
@@ -218,167 +346,229 @@ func (sw *clientSwitch) timeout() time.Duration {
 }
 
 func (sw *clientSwitch) pendingLimit() uint32 {
-	limit := sw.cfg.GetMaxPendingBytes()
-	if limit == 0 {
-		limit = vless.DefaultSwitchMaxPending
+	n := sw.cfg.GetMaxPendingBytes()
+	if n == 0 {
+		n = vless.DefaultSwitchMaxPending
 	}
-	if limit > vless.MaxSwitchPendingBytes {
-		limit = vless.MaxSwitchPendingBytes
+	if n > vless.MaxSwitchPendingBytes {
+		n = vless.MaxSwitchPendingBytes
 	}
-	return limit
+	return n
 }
 
-// attemptLocked performs one switch attempt. sw.mu must be held.
-func (sw *clientSwitch) attemptLocked() {
-	if sw.state != switchStateIdle {
-		return
+func (sw *clientSwitch) open(token []byte) (*buf.Link, error) {
+	ctx, cancel := context.WithCancel(sw.ctx)
+	stop := make(chan struct{})
+	go func() {
+		select {
+		case <-sw.done:
+			cancel()
+		case <-stop:
+		}
+	}()
+	tick := time.AfterFunc(sw.timeout(), cancel)
+	_, link, err := sw.c.openSwitch(ctx, token, sw.s.target)
+	fail := func(err error) (*buf.Link, error) {
+		cancel()
+		close(stop)
+		if link != nil {
+			common.Interrupt(link.Reader)
+			common.Interrupt(link.Writer)
+		}
+		return nil, err
 	}
-	c, car, s := sw.c, sw.carrier, sw.s
-	if sw.closed.Load() || car == nil || c.tcp == nil || c.openSwitch == nil {
-		sw.setFallback()
-		return
+	if !tick.Stop() {
+		return fail(context.DeadlineExceeded)
 	}
-	// Send the switch request on the old carrier. All earlier Mux writes are
-	// complete because sw.mu serializes writes and writeMutex orders frames.
-	frame := buf.NewWithSize(1024)
-	meta := FrameMetadata{SessionID: s.ID, SessionStatus: SessionStatusSwitchRequest, PendingLimit: sw.pendingLimit()}
-	if err := meta.WriteTo(frame); err != nil {
-		frame.Release()
-		sw.setFallback()
-		return
-	}
-	car.writeMutex.Lock()
-	err := car.writeAndUnlock(buf.MultiBuffer{frame}, nil)
 	if err != nil {
-		sw.setFallback()
-		return
+		return fail(err)
 	}
+	if link == nil {
+		return fail(io.ErrClosedPipe)
+	}
+	return link, nil
+}
 
-	timeout := sw.timeout()
-	timer := time.NewTimer(timeout)
+func (sw *clientSwitch) run() {
+	t := time.NewTimer(sw.timeout())
+	defer t.Stop()
 	var token [8]byte
-	select {
-	case token = <-sw.ackCh:
-		timer.Stop()
-	case <-sw.cancelCh:
-		timer.Stop()
-		sw.setFallback()
-		return
-	case <-car.WaitClosed():
-		timer.Stop()
-		sw.setFallback()
-		return
-	case <-sw.closedCh:
-		timer.Stop()
-		sw.setFallback()
-		return
-	case <-sw.ctx.Done():
-		timer.Stop()
-		sw.setFallback()
-		return
-	case <-timer.C:
-		sw.setFallback()
+	gotAck := false
+	for !gotAck {
+		select {
+		case token = <-sw.ack:
+			gotAck = true
+		case <-sw.cancel:
+			select {
+			case token = <-sw.ack:
+				gotAck = true
+			default:
+				sw.fail(true)
+				return
+			}
+		case <-sw.done:
+			sw.drop()
+			return
+		case <-sw.ctx.Done():
+			select {
+			case token = <-sw.ack:
+				gotAck = true
+			default:
+				sw.fail(false)
+				return
+			}
+		case <-sw.car.WaitClosed():
+			select {
+			case token = <-sw.ack:
+				gotAck = true
+			default:
+				sw.fail(false)
+				return
+			}
+		case <-t.C:
+			select {
+			case token = <-sw.ack:
+				gotAck = true
+			default:
+				sw.fail(true)
+				return
+			}
+		}
+	}
+	if sw.closed.Load() {
+		sw.drop()
 		return
 	}
 	if token == ([8]byte{}) {
-		sw.setFallback()
+		sw.fail(false)
+		return
+	}
+	sw.mu.Lock()
+	if sw.st != switchStateWait || sw.closed.Load() {
+		sw.mu.Unlock()
+		sw.drop()
+		return
+	}
+	sw.st = switchStateDial
+	sw.poke()
+	sw.mu.Unlock()
+
+	link, err := sw.open(token[:])
+	if err != nil {
+		sw.fail(false)
+		return
+	}
+	if sw.closed.Load() {
+		common.Interrupt(link.Reader)
+		common.Interrupt(link.Writer)
+		sw.drop()
 		return
 	}
 
-	dctx, dlink, err := c.openSwitch(sw.ctx, token[:], s.target)
-	if err != nil || dlink == nil {
-		if dlink != nil {
-			common.Interrupt(dlink.Reader)
-			common.Interrupt(dlink.Writer)
-		}
-		sw.setFallback()
-		return
-	}
-	sw.token = token
-	sw.dedCtx = dctx
-	sw.dedicated = dlink
-
-	// Wait for the old carrier's SwitchReady barrier. Until this arrives, old
-	// Mux response frames may still be written to the application output.
-	readyTimer := time.NewTimer(timeout)
+	rt := time.NewTimer(sw.timeout())
+	defer rt.Stop()
 	select {
-	case <-sw.readyCh:
-		readyTimer.Stop()
-	case <-sw.cancelCh:
-		readyTimer.Stop()
-		sw.abandonDedicatedLocked()
-		sw.setFallback()
+	case <-sw.ready:
+	case <-sw.cancel:
+		common.Interrupt(link.Reader)
+		common.Interrupt(link.Writer)
+		sw.fail(false)
 		return
-	case <-sw.closedCh:
-		readyTimer.Stop()
-		sw.abandonDedicatedLocked()
-		sw.state = switchStateFatal
-		return
-	case <-car.WaitClosed():
-		readyTimer.Stop()
-		sw.abandonDedicatedLocked()
-		sw.setFallback()
+	case <-sw.done:
+		common.Interrupt(link.Reader)
+		common.Interrupt(link.Writer)
+		sw.drop()
 		return
 	case <-sw.ctx.Done():
-		readyTimer.Stop()
-		sw.abandonDedicatedLocked()
-		sw.state = switchStateFatal
+		common.Interrupt(link.Reader)
+		common.Interrupt(link.Writer)
+		sw.fail(false)
 		return
-	case <-readyTimer.C:
-		// The server may already have accepted the dedicated connection.
-		// Falling back to Mux now could race that binding, so fail closed.
-		sw.abandonDedicatedLocked()
-		sw.state = switchStateFatal
+	case <-sw.car.WaitClosed():
+		common.Interrupt(link.Reader)
+		common.Interrupt(link.Writer)
+		sw.fail(false)
+		return
+	case <-rt.C:
+		common.Interrupt(link.Reader)
+		common.Interrupt(link.Writer)
+		sw.fail(false)
 		return
 	}
+	sw.readyLink(link)
+}
 
-	// Detach this logical session from the old carrier. The client Session
-	// keeps its done channel and output ownership; only old-carrier framing
-	// stops here.
+func (sw *clientSwitch) readyLink(link *buf.Link) {
+	sw.mu.Lock()
+	if sw.st != switchStateDial || sw.closed.Load() {
+		sw.mu.Unlock()
+		common.Interrupt(link.Reader)
+		common.Interrupt(link.Writer)
+		sw.drop()
+		return
+	}
+	car := sw.car
 	car.Lock()
-	if car.sessions[s.ID] == s {
-		delete(car.sessions, s.ID)
-		delete(car.ready, s.ID)
-		if s.phase == outputOpen {
+	if car.sessions[sw.s.ID] == sw.s {
+		delete(car.sessions, sw.s.ID)
+		delete(car.ready, sw.s.ID)
+		if sw.s.phase == outputOpen {
 			car.active--
 		}
-		// phase stays open so local Close still seals the application.
 	}
 	car.Unlock()
-	if sw.closed.Load() {
-		sw.abandonDedicatedLocked()
-		sw.state = switchStateFatal
+	sw.link = link
+	sw.st = switchStateSwitched
+	sw.poke()
+	go func(l *buf.Link) {
+		<-sw.done
+		common.Interrupt(l.Reader)
+		common.Interrupt(l.Writer)
+	}(link)
+	go sw.pump(sw.ctx, link)
+	q := sw.q
+	sw.q, sw.qn = nil, 0
+	var err error
+	if len(q) != 0 {
+		sw.wrMu.Lock()
+		err = link.Writer.WriteMultiBuffer(q)
+		if err == nil {
+			err = flushWriter(link.Writer)
+		}
+		sw.wrMu.Unlock()
+	}
+	if err != nil {
+		sw.st = switchStateFatal
+		sw.mu.Unlock()
+		common.Interrupt(link.Reader)
+		common.Interrupt(link.Writer)
+		sw.s.CloseWithError(err)
 		return
 	}
-	sw.state = switchStateSwitched
-	go sw.pumpDedicated(sw.ctx, sw.dedicated)
-	go func(link *buf.Link, closedCh <-chan struct{}, ctx context.Context) {
-		select {
-		case <-closedCh:
-		case <-ctx.Done():
-		}
-		common.Interrupt(link.Reader)
-		common.Interrupt(link.Writer)
-	}(sw.dedicated, sw.closedCh, sw.ctx)
+	sw.mu.Unlock()
 }
 
-func (sw *clientSwitch) abandonDedicatedLocked() {
-	link := sw.dedicated
-	sw.dedicated = nil
-	if link != nil {
-		common.Interrupt(link.Reader)
-		common.Interrupt(link.Writer)
+func closeWrite(w buf.Writer) bool {
+	cw, ok := w.(interface{ CloseWrite() error })
+	if !ok {
+		return false
 	}
+	err := cw.CloseWrite()
+	return err == nil
 }
 
-// pumpDedicated reads the dedicated response stream and publishes it to the
-// application after the switch barrier has passed.
-func (sw *clientSwitch) pumpDedicated(ctx context.Context, link *buf.Link) {
+func flushWriter(w buf.Writer) error {
+	if f, ok := w.(interface{ Flush() error }); ok {
+		return f.Flush()
+	}
+	return nil
+}
+
+func (sw *clientSwitch) pump(ctx context.Context, link *buf.Link) {
 	for {
 		mb, err := link.Reader.ReadMultiBuffer()
 		if !mb.IsEmpty() {
-			werr := sw.s.output.WriteMultiBuffer(mb)
-			if werr != nil {
+			if werr := sw.s.output.WriteMultiBuffer(mb); werr != nil {
 				sw.s.CloseWithError(werr)
 				return
 			}
@@ -400,13 +590,74 @@ func (sw *clientSwitch) pumpDedicated(ctx context.Context, link *buf.Link) {
 	}
 }
 
-// ---- server-side Switch ----------------------------------------------------
+func (sw *clientSwitch) drop() {
+	sw.mu.Lock()
+	q := sw.q
+	sw.q, sw.qn = nil, 0
+	sw.mu.Unlock()
+	buf.ReleaseMulti(q)
+}
+
+func (sw *clientSwitch) halfClose() bool {
+	sw.mu.Lock()
+	if sw.closed.Load() || sw.st != switchStateSwitched {
+		sw.mu.Unlock()
+		return false
+	}
+	link := sw.link
+	sw.mu.Unlock()
+	if link == nil {
+		sw.s.CloseWithError(nil)
+		return true
+	}
+	sw.wrMu.Lock()
+	ok := closeWrite(link.Writer)
+	sw.wrMu.Unlock()
+	if !ok {
+		sw.s.CloseWithError(nil)
+	}
+	return true
+}
+
+func (sw *clientSwitch) fail(fallback bool) {
+	sw.mu.Lock()
+	if sw.closed.Load() || sw.st == switchStateFatal || sw.st == switchStateSwitched || sw.st == switchStateDisabled {
+		q := sw.q
+		sw.q, sw.qn = nil, 0
+		sw.mu.Unlock()
+		buf.ReleaseMulti(q)
+		return
+	}
+	var err error
+	if fallback && sw.cfg.Fallback {
+		q := sw.q
+		if len(q) != 0 {
+			err = sw.s.writeMux(q)
+		}
+		sw.q, sw.qn = nil, 0
+		sw.st = switchStateDisabled
+		sw.poke()
+	} else {
+		buf.ReleaseMulti(sw.q)
+		sw.q, sw.qn = nil, 0
+		sw.st = switchStateFatal
+		sw.poke()
+	}
+	fatal := sw.st == switchStateFatal
+	sw.mu.Unlock()
+	if err != nil {
+		sw.s.CloseWithError(err)
+		return
+	}
+	if fatal {
+		sw.s.CloseWithError(io.ErrClosedPipe)
+	}
+}
 
 const (
-	// Match the largest configurable switch.timeoutMs so a slow dedicated
-	// connection dial cannot be rejected after the client was told to wait.
 	switchPendingTTL      = 60 * time.Second
 	maxSwitchPendingCount = 4096
+	maxSwitchPendingUser  = 1024
 )
 
 type switchPending struct {
@@ -418,7 +669,7 @@ type switchPending struct {
 	timer   *time.Timer
 }
 
-var switchPendingRegistry = struct {
+var switchTokens = struct {
 	sync.Mutex
 	m         map[[8]byte]*switchPending
 	bySession map[*Session][8]byte
@@ -428,38 +679,50 @@ var switchPendingRegistry = struct {
 }
 
 func registerSwitchPending(token [8]byte, p *switchPending) (ok bool, full bool) {
-	switchPendingRegistry.Lock()
-	defer switchPendingRegistry.Unlock()
-	if _, exists := switchPendingRegistry.m[token]; exists {
+	switchTokens.Lock()
+	defer switchTokens.Unlock()
+	if _, exists := switchTokens.m[token]; exists {
 		return false, false
 	}
-	if len(switchPendingRegistry.m) >= maxSwitchPendingCount {
-		return false, true
+	oldToken, replacing := switchTokens.bySession[p.session]
+	if !replacing {
+		if len(switchTokens.m) >= maxSwitchPendingCount {
+			return false, true
+		}
+		count := 0
+		for _, q := range switchTokens.m {
+			if q.user == p.user {
+				count++
+			}
+		}
+		if count >= maxSwitchPendingUser {
+			return false, true
+		}
 	}
-	if oldToken, exists := switchPendingRegistry.bySession[p.session]; exists {
-		if old := switchPendingRegistry.m[oldToken]; old != nil {
-			delete(switchPendingRegistry.m, oldToken)
+	if replacing {
+		if old := switchTokens.m[oldToken]; old != nil {
+			delete(switchTokens.m, oldToken)
 			if old.timer != nil {
 				old.timer.Stop()
 			}
 		}
 	}
-	switchPendingRegistry.m[token] = p
-	switchPendingRegistry.bySession[p.session] = token
+	switchTokens.m[token] = p
+	switchTokens.bySession[p.session] = token
 	return true, false
 }
 
 func removeSwitchPending(token [8]byte, p *switchPending) {
-	switchPendingRegistry.Lock()
+	switchTokens.Lock()
 	removed := false
-	if switchPendingRegistry.m[token] == p {
-		delete(switchPendingRegistry.m, token)
-		if switchPendingRegistry.bySession[p.session] == token {
-			delete(switchPendingRegistry.bySession, p.session)
+	if switchTokens.m[token] == p {
+		delete(switchTokens.m, token)
+		if switchTokens.bySession[p.session] == token {
+			delete(switchTokens.bySession, p.session)
 		}
 		removed = true
 	}
-	switchPendingRegistry.Unlock()
+	switchTokens.Unlock()
 	if removed && p.timer != nil {
 		p.timer.Stop()
 	}
@@ -471,17 +734,17 @@ func popSwitchPending(token []byte, user [16]byte) *switchPending {
 	}
 	var k [8]byte
 	copy(k[:], token)
-	switchPendingRegistry.Lock()
-	p := switchPendingRegistry.m[k]
+	switchTokens.Lock()
+	p := switchTokens.m[k]
 	if p == nil || p.user != user {
-		switchPendingRegistry.Unlock()
+		switchTokens.Unlock()
 		return nil
 	}
-	delete(switchPendingRegistry.m, k)
-	if switchPendingRegistry.bySession[p.session] == k {
-		delete(switchPendingRegistry.bySession, p.session)
+	delete(switchTokens.m, k)
+	if switchTokens.bySession[p.session] == k {
+		delete(switchTokens.bySession, p.session)
 	}
-	switchPendingRegistry.Unlock()
+	switchTokens.Unlock()
 	if p.timer != nil {
 		p.timer.Stop()
 	}
@@ -505,13 +768,11 @@ func (w *ServerWorker) sendSwitchControl(sessionID uint16, status SessionStatus,
 func (w *ServerWorker) handleSwitchRequest(ctx context.Context, meta *FrameMetadata) error {
 	if !w.switchEnabled {
 		_ = w.sendSwitchControl(meta.SessionID, SessionStatusSwitchCancel, [8]byte{})
-		// Keep the Mux carrier and its logical session alive so a client with
-		// fallback enabled can continue on the original connection.
 		return nil
 	}
 	w.RLock()
 	s := w.sessions[meta.SessionID]
-	live := s != nil && s.phase == outputOpen && s.flow != nil && s.target.Network == net.Network_TCP && s.flow.GlobalID == ([8]byte{})
+	live := s != nil && s.phase == outputOpen && s.flow != nil && s.flow.binding == s && s.target.Network == net.Network_TCP && s.flow.GlobalID == ([8]byte{})
 	w.RUnlock()
 	if !live {
 		_ = w.sendSwitchControl(meta.SessionID, SessionStatusSwitchCancel, [8]byte{})
@@ -579,10 +840,8 @@ func (w *ServerWorker) handleSwitchRequest(ctx context.Context, meta *FrameMetad
 	return nil
 }
 
-// switchSink is the ordered response queue for a migrated TCP stream.
 type switchSink struct {
 	writer buf.Writer
-	link   *buf.Link
 	limit  int32
 
 	mu       sync.Mutex
@@ -600,7 +859,7 @@ func newSwitchSink(link *buf.Link, limit int32) *switchSink {
 	if limit < 0 {
 		limit = -1
 	}
-	s := &switchSink{writer: link.Writer, link: link, limit: limit, done: make(chan struct{})}
+	s := &switchSink{writer: link.Writer, limit: limit, done: make(chan struct{})}
 	s.wake = sync.NewCond(&s.mu)
 	return s
 }
@@ -641,13 +900,15 @@ func (s *switchSink) loop() {
 			s.abort(err)
 			return
 		}
+		if err := flushWriter(s.writer); err != nil {
+			s.abort(err)
+			return
+		}
 	}
 }
 
-// enqueue transfers ownership of data to the sink. It waits while the queue is
-// above the configured flow limit.
 func (s *switchSink) enqueue(data buf.MultiBuffer, limit int32) error {
-	n := data.Len()
+	n := flowBytes(data)
 	if s.limit >= 0 && (limit < 0 || s.limit < limit) {
 		limit = s.limit
 	}
@@ -677,6 +938,34 @@ func (s *switchSink) enqueue(data buf.MultiBuffer, limit int32) error {
 		}
 		s.wake.Wait()
 	}
+}
+
+func (s *switchSink) enqueueInitial(data buf.MultiBuffer) error {
+	if len(data) == 0 {
+		return nil
+	}
+	n := flowBytes(data)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.aborted {
+		buf.ReleaseMulti(data)
+		if s.failErr != nil {
+			return s.failErr
+		}
+		return io.ErrClosedPipe
+	}
+	if s.finished {
+		buf.ReleaseMulti(data)
+		return io.ErrClosedPipe
+	}
+	if len(s.queue) == 0 {
+		s.queue = data
+	} else {
+		s.queue, _ = buf.MergeMulti(s.queue, data)
+	}
+	s.queued += n
+	s.wake.Signal()
+	return nil
 }
 
 func (s *switchSink) finish() {
@@ -709,16 +998,11 @@ func (s *switchSink) err() error {
 	return s.failErr
 }
 
-// activateSwitch detaches the old session from the Mux carrier and installs the
-// dedicated response sink while holding flow ownership so responses stay
-// ordered across the migration.
 func (w *ServerWorker) activateSwitch(s *Session, sink *switchSink) error {
 	x := s.flow
 	if x == nil {
 		return errors.New("switch without inbound flow")
 	}
-	// Wait for any old-Mux response write in progress. New writes take the
-	// producer lock too and observe the switch sink once it is installed.
 	s.producer.Lock()
 	defer s.producer.Unlock()
 	x.access.Lock()
@@ -745,16 +1029,15 @@ func (w *ServerWorker) activateSwitch(s *Session, sink *switchSink) error {
 	pending := x.response
 	x.response = nil
 	x.responseWake.Broadcast()
+	x.requestWake.Broadcast()
 	if len(pending) != 0 {
-		// Queue under flow ownership before any backend write can observe the
-		// sink, preserving response order at the migration boundary.
-		_ = sink.enqueue(pending, -1)
+		if err := sink.enqueueInitial(pending); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// AcceptSwitch handles a dedicated RequestCommandSwitch connection and binds
-// it to the pending flow that requested the switch.
 func AcceptSwitch(ctx context.Context, dispatch func(context.Context, net.Destination, *buf.Link) error, link *buf.Link, addons *encoding.Addons) error {
 	if addons == nil {
 		return errors.New("missing switch addons")
@@ -775,15 +1058,26 @@ func AcceptSwitch(ctx context.Context, dispatch func(context.Context, net.Destin
 	if limit <= 0 {
 		limit = int32(vless.DefaultSwitchMaxPending)
 	}
+	if x := s.flow; x != nil {
+		x.access.Lock()
+		max := x.limit
+		x.access.Unlock()
+		if max > 0 && limit > max {
+			limit = max
+		}
+	}
 	sink := newSwitchSink(link, limit)
+	defer func() {
+		common.Interrupt(link.Reader)
+		common.Interrupt(link.Writer)
+	}()
 	sink.start()
 	if err := w.activateSwitch(s, sink); err != nil {
 		sink.abort(err)
+		s.flow.abortSwitch(sink, err)
 		_ = w.sendSwitchControl(s.ID, SessionStatusSwitchCancel, [8]byte{})
 		return err
 	}
-	// The barrier tells the client that old-Mux response turns are complete
-	// and that it may start reading the dedicated response stream.
 	if err := w.sendSwitchControl(s.ID, SessionStatusSwitchReady, [8]byte{}); err != nil {
 		sink.abort(err)
 		s.flow.abortSwitch(sink, err)
@@ -828,8 +1122,6 @@ func AcceptSwitch(ctx context.Context, dispatch func(context.Context, net.Destin
 				err = io.EOF
 			}
 			if err == io.EOF {
-				// Half-close: the client finished sending, but responses may
-				// still drain from the backend.
 				s.flow.endSwitchRequest(sink)
 				continue
 			}
@@ -860,7 +1152,7 @@ func (x *inboundFlow) acceptSwitch(data buf.MultiBuffer, sink *switchSink) error
 		if x.switchSink != sink || x.requestErr != nil {
 			return io.ErrClosedPipe
 		}
-		if x.limit < 0 || x.request.Len() <= x.limit {
+		if x.limit < 0 || flowBytes(x.request) <= x.limit {
 			if len(x.request) == 0 {
 				x.request = data
 			} else {
@@ -875,7 +1167,6 @@ func (x *inboundFlow) acceptSwitch(data buf.MultiBuffer, sink *switchSink) error
 
 func (x *inboundFlow) abortSwitch(sink *switchSink, err error) {
 	if sink != nil {
-		// Wake producers and flowOutput waiters before taking x.access.
 		sink.abort(err)
 	}
 	x.access.Lock()

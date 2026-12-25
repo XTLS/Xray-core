@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/pipe"
@@ -39,14 +40,16 @@ func testClientUDPContext(target net.Destination) context.Context {
 	return session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: target}})
 }
 
-// testCloseWriter treats Interrupt like closing the TCP connection so the
-// peer observes EOF, matching a real net.Conn.
 type testCloseWriter struct {
 	*pipe.Writer
 }
 
 func (w testCloseWriter) Interrupt() {
 	_ = w.Close()
+}
+
+func (w testCloseWriter) CloseWrite() error {
+	return w.Close()
 }
 
 func testLinkPair() (*buf.Link, *buf.Link) {
@@ -248,7 +251,6 @@ func TestSwitchTCPMigrationOrderedStream(t *testing.T) {
 	if got := switchOpened.Load(); got != 1 {
 		t.Fatalf("switch opened %d times, want 1", got)
 	}
-	// Verify the dedicated connection remains usable after migration.
 	if err := app.write("after-switch"); err != nil {
 		t.Fatal(err)
 	}
@@ -274,9 +276,6 @@ func TestSwitchTCPMigrationOrderedStream(t *testing.T) {
 }
 
 func TestSwitchByteTriggerRequiresAnnouncedSession(t *testing.T) {
-	// A single payload larger than afterBytes must still send the Mux New
-	// frame before the SwitchRequest, otherwise the server cannot find the
-	// session and cancels the switch.
 	serverCtx := testServerContext(t, testUserID)
 	target := net.TCPDestination(net.DomainAddress("example.com"), 443)
 	ctx, cancel := context.WithCancel(testClientTCPContext(target))
@@ -425,8 +424,6 @@ func TestSwitchFallbackKeepsMuxAlive(t *testing.T) {
 	defer app.cleanup()
 	client := NewSwitchClient(ctx, cfg, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
 		srv, cli := testLinkPair()
-		// A non-switch server rejects the request with SwitchCancel and keeps
-		// the carrier alive; the client must continue on Mux.
 		NewServerWorker(serverCtx, testEchoDispatch, srv)
 		return ctx, cli, nil
 	}, func(ctx context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
@@ -530,7 +527,6 @@ func TestSwitchPendingRegistry(t *testing.T) {
 		t.Fatal("token reusable")
 	}
 
-	// A repeated request from the same logical session replaces its old token.
 	if ok, _ := registerSwitchPending(token2, p1); !ok {
 		t.Fatal("register token2 failed")
 	}
@@ -576,8 +572,6 @@ func TestSwitchTimeoutFailsClosed(t *testing.T) {
 	defer app.cleanup()
 	client := NewSwitchClient(ctx, cfg, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
 		srv, cli := testLinkPair()
-		// Drain the client's carrier so the switch request is sent, but never
-		// return a SwitchAck; the client must time out and fail closed.
 		go func() {
 			for {
 				mb, err := srv.Reader.ReadMultiBuffer()
@@ -629,8 +623,6 @@ func TestSwitchFallbackDisabledFailsClosed(t *testing.T) {
 	defer app.cleanup()
 	client := NewSwitchClient(ctx, cfg, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
 		srv, cli := testLinkPair()
-		// A non-switch server cancels the request; without fallback the
-		// stream must close instead of continuing on Mux.
 		NewServerWorker(serverCtx, testEchoDispatch, srv)
 		return ctx, cli, nil
 	}, func(ctx context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
@@ -650,5 +642,155 @@ func TestSwitchFallbackDisabledFailsClosed(t *testing.T) {
 	app.expectNoData(t, 50*time.Millisecond)
 	if got := switchOpened.Load(); got != 0 {
 		t.Fatalf("switch opened %d times, want 0", got)
+	}
+}
+
+func TestSwitchQueuedDataReachesServerAtEOF(t *testing.T) {
+	serverCtx := testServerContext(t, testUserID)
+	target := net.TCPDestination(net.DomainAddress("example.com"), 80)
+	ctx, cancel := context.WithCancel(testClientTCPContext(target))
+	defer cancel()
+
+	cfg, err := switchConfig(1024, 0, false).NormalizeConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got atomic.Int64
+	readAll := func(ctx context.Context, dest net.Destination, link *buf.Link) error {
+		defer common.Close(link.Writer)
+		for {
+			mb, err := link.Reader.ReadMultiBuffer()
+			got.Add(int64(mb.Len()))
+			buf.ReleaseMulti(mb)
+			if err != nil {
+				if err == io.EOF {
+					return nil
+				}
+				return err
+			}
+		}
+	}
+	app := newTestApp()
+	defer app.cleanup()
+	client := NewSwitchClient(ctx, cfg, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
+		srv, cli := testLinkPair()
+		NewSwitchServerWorker(serverCtx, readAll, srv)
+		return ctx, cli, nil
+	}, func(ctx context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
+		srv, cli := testLinkPair()
+		go func() {
+			_ = AcceptSwitch(serverCtx, readAll, srv, &encoding.Addons{Flow: vless.XTS, Seed: token})
+		}()
+		return ctx, cli, nil
+	})
+	done := make(chan error, 1)
+	go func() { _, err := client.Dispatch(ctx, app.link); done <- err }()
+
+	payload := strings.Repeat("queued-at-eof-", 4096)
+	if err := app.write(payload); err != nil {
+		t.Fatal(err)
+	}
+	_ = app.closeInput()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Dispatch returned %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Dispatch did not finish")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for got.Load() < int64(len(payload)) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got.Load() != int64(len(payload)) {
+		t.Fatalf("server got %d bytes, want %d", got.Load(), len(payload))
+	}
+}
+
+func TestSwitchPendingPerUserCap(t *testing.T) {
+	user := [16]byte{0xFE, 0xED}
+	var tokens [][8]byte
+	var pendings []*switchPending
+	for i := 0; i < maxSwitchPendingUser; i++ {
+		var token [8]byte
+		token[0] = byte(i)
+		token[1] = byte(i >> 8)
+		token[7] = 0xA5
+		p := &switchPending{session: &Session{}, user: user}
+		ok, full := registerSwitchPending(token, p)
+		if !ok || full {
+			t.Fatalf("register %d: ok=%v full=%v", i, ok, full)
+		}
+		tokens = append(tokens, token)
+		pendings = append(pendings, p)
+	}
+	var token [8]byte
+	token[0] = 0xFF
+	token[1] = 0xFF
+	token[7] = 0xA5
+	p := &switchPending{session: &Session{}, user: user}
+	if ok, full := registerSwitchPending(token, p); ok || !full {
+		t.Fatalf("over cap: ok=%v full=%v", ok, full)
+	}
+	for i, token := range tokens {
+		removeSwitchPending(token, pendings[i])
+	}
+	removeSwitchPending(token, p)
+}
+
+func TestSwitchOpenKeepsLinkContext(c *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv, cli := testLinkPair()
+	defer common.Interrupt(srv.Reader)
+	defer common.Interrupt(srv.Writer)
+	var got context.Context
+	client := &Client{openSwitch: func(c context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
+		got = c
+		return c, cli, nil
+	}}
+	sw := &clientSwitch{c: client, s: &Session{}, ctx: ctx, cfg: &vless.Switch{TimeoutMs: 1000}}
+	link, err := sw.open(make([]byte, 8))
+	if err != nil {
+		c.Fatal(err)
+	}
+	if got == nil || got.Err() != nil {
+		c.Fatalf("dedicated link context was already canceled: %v", got)
+	}
+	if link != cli {
+		c.Fatal("unexpected link")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if err := got.Err(); err != nil {
+		c.Fatalf("dedicated link context canceled after open: %v", err)
+	}
+	cancel()
+	select {
+	case <-got.Done():
+	case <-time.After(time.Second):
+		c.Fatal("dedicated link context did not follow the switch context")
+	}
+}
+
+func TestSwitchOpenTimeoutCancelsDial(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var got context.Context
+	client := &Client{openSwitch: func(c context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
+		got = c
+		<-c.Done()
+		return c, nil, c.Err()
+	}}
+	sw := &clientSwitch{c: client, s: &Session{}, ctx: ctx, cfg: &vless.Switch{TimeoutMs: 100}}
+	start := time.Now()
+	if _, err := sw.open(make([]byte, 8)); err == nil {
+		t.Fatal("open succeeded after timeout")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("open did not respect the timeout")
+	}
+	if got == nil || got.Err() == nil {
+		t.Fatal("dial context was not canceled")
 	}
 }

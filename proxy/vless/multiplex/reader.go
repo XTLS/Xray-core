@@ -73,7 +73,7 @@ func copyFramePayload(reader *buf.BufferedReader, s *Session, dest net.Destinati
 				mb = append(mb, part...)
 			}
 		}
-		if s == nil || mb.IsEmpty() {
+		if s == nil || len(mb) == 0 || (!packet && mb.IsEmpty()) {
 			buf.ReleaseMulti(mb)
 		} else if werr := s.writePayload(mb); werr != nil {
 			s.Interrupt()

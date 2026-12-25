@@ -79,7 +79,6 @@ func TestFrameSwitchAndPluxCodec(t *testing.T) {
 		})
 	}
 
-	// An older SwitchRequest peer sends only 4 metadata bytes (no PendingLimit).
 	old := []byte{0, 4, 0, 7, byte(multiplex.SessionStatusSwitchRequest), 0}
 	var decoded multiplex.FrameMetadata
 	if err := decoded.Unmarshal(bytes.NewReader(old), false); err != nil {
@@ -89,7 +88,6 @@ func TestFrameSwitchAndPluxCodec(t *testing.T) {
 		t.Fatalf("old switch request decoded as %+v", decoded)
 	}
 
-	// A truncated SwitchAck must be rejected instead of accepting a zero token.
 	truncated := []byte{0, 8, 0, 7, byte(multiplex.SessionStatusSwitchAck), 0, 1, 2}
 	if err := decoded.Unmarshal(bytes.NewReader(truncated), false); err == nil {
 		t.Fatal("truncated SwitchAck accepted")

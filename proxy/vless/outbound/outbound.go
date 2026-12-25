@@ -350,8 +350,6 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		requestAddons.Flow = vless.XTS
 		fallthrough
 	case vless.XTS:
-		// Keep Vision-style padding, but never splice: Mux/PLUX framing is
-		// processed above this connection.
 		ob.CanSpliceCopy = 0
 	default:
 		ob.CanSpliceCopy = 3
@@ -421,9 +419,6 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		if request.Command == protocol.RequestCommandRvs || request.Command == protocol.RequestCommandSwitch {
 			timer.Update()
 			if requestAddons.Flow == vless.XRV || requestAddons.Flow == vless.XTS {
-				// Reuse Vision's normal initial padding so the VLESS header of
-				// a dedicated switch connection has the same camouflage as a
-				// regular Vision request with no first payload.
 				if err := serverWriter.WriteMultiBuffer(buf.MultiBuffer{nil}); err != nil {
 					return nil, nil, err
 				}

@@ -64,6 +64,7 @@ func (s *Session) WriteMultiBuffer(raw buf.MultiBuffer) error {
 		return s.sw.write(raw, s.writeMux)
 	}
 	if s.flow != nil && s.parent != nil && !s.parent.client {
+		raw = prune(raw)
 		s.producer.Lock()
 		defer s.producer.Unlock()
 		x := s.flow

@@ -88,9 +88,6 @@ func (l *pluxPacketLog) all() []string {
 	return append([]string(nil), l.packets...)
 }
 
-// pluxTestDispatch reads datagrams from the PLUX flow and writes responses
-// chosen by respond. Returning a nil response slice produces no response;
-// returning when closeOn equals the request payload ends the server flow.
 func pluxTestDispatch(log *pluxPacketLog, closeOn string, respond func(string) []string) func(context.Context, net.Destination, *buf.Link) error {
 	return func(ctx context.Context, dest net.Destination, link *buf.Link) error {
 		for {
@@ -212,9 +209,6 @@ func TestPluxRedundancyDedupAndServerClose(t *testing.T) {
 		t.Fatalf("server dispatched %d packets, want 2", got)
 	}
 
-	// The server echoes the final packet and finishes its flow. Every carrier
-	// sends the response before PluxClose; the client should deliver exactly
-	// one copy and then return nil.
 	if err := env.app.write("close"); err != nil {
 		t.Fatal(err)
 	}
@@ -260,8 +254,6 @@ func TestPluxCarrierReconnect(t *testing.T) {
 	if len(servers) < 2 {
 		t.Fatalf("captured %d server links, want 2", len(servers))
 	}
-	// Drop one carrier's transport. The remaining carrier must keep working,
-	// and the dropped slot must reconnect with the same PLUX group.
 	servers[0].Reader.(*pipe.Reader).Interrupt()
 	servers[0].Writer.(*pipe.Writer).Interrupt()
 	waitUntil(t, 3*time.Second, "PLUX carrier reconnect", func() bool { return env.opened.Load() >= 3 })
@@ -275,8 +267,6 @@ func TestPluxCarrierReconnect(t *testing.T) {
 		t.Fatalf("server dispatched %d unique packets, want 2 (%v)", got, env.log.all())
 	}
 
-	// The reconnected carrier participates too: both copies must be seen on
-	// the wire (one per carrier) and still dedup to a single dispatch.
 	before := env.writes.Load()
 	if err := env.app.write("three"); err != nil {
 		t.Fatal(err)
@@ -321,7 +311,6 @@ func TestPluxClientIdleTimeout(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("PLUX idle timeout did not end Dispatch")
 	}
-	// No backend flow is created without data.
 	if got := env.log.calls.Load(); got != 0 {
 		t.Fatalf("server dispatched %d packets while idle, want 0", got)
 	}
@@ -349,7 +338,6 @@ func TestPluxMaxPacketBytesDropsOversized(t *testing.T) {
 	}()
 	waitUntil(t, 3*time.Second, "two PLUX carriers", func() bool { return env.opened.Load() == 2 })
 
-	// Oversized request is dropped by the client.
 	if err := env.app.write(stringsRepeat("A", 100)); err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +346,6 @@ func TestPluxMaxPacketBytesDropsOversized(t *testing.T) {
 		t.Fatalf("oversized request reached server %d times", got)
 	}
 
-	// Oversized response is dropped by the client without breaking carriers.
 	if err := env.app.write("make-big"); err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +359,6 @@ func TestPluxMaxPacketBytesDropsOversized(t *testing.T) {
 	if got := env.log.calls.Load(); got != 2 {
 		t.Fatalf("server dispatched %d packets, want 2", got)
 	}
-	// Still alive.
 	select {
 	case err := <-done:
 		t.Fatalf("PLUX Dispatch ended early: %v", err)
@@ -456,16 +442,16 @@ func TestPluxAuthIsolationAndGroupKeys(t *testing.T) {
 		GlobalID:      [8]byte{1, 2, 3, 4, 5, 6, 7, 8},
 		GroupID:       [8]byte{9, 8, 7, 6, 5, 4, 3, 2},
 	}
-	gA, err := getOrCreatePluxGroup(ctxA, nil, meta)
+	gA, err := pluxGroupFor(ctxA, nil, meta)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer gA.closeWithError(nil)
-	gA2, err := getOrCreatePluxGroup(ctxA, nil, meta)
+	gA2, err := pluxGroupFor(ctxA, nil, meta)
 	if err != nil || gA2 != gA {
 		t.Fatalf("same user/group returned %p, %v; want %p", gA2, err, gA)
 	}
-	gB, err := getOrCreatePluxGroup(ctxB, nil, meta)
+	gB, err := pluxGroupFor(ctxB, nil, meta)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +461,7 @@ func TestPluxAuthIsolationAndGroupKeys(t *testing.T) {
 	}
 	meta2 := *meta
 	meta2.GroupID = [8]byte{1, 1, 1, 1, 1, 1, 1, 1}
-	gGroup, err := getOrCreatePluxGroup(ctxA, nil, &meta2)
+	gGroup, err := pluxGroupFor(ctxA, nil, &meta2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,7 +471,7 @@ func TestPluxAuthIsolationAndGroupKeys(t *testing.T) {
 	}
 	meta3 := *meta
 	meta3.GlobalID = [8]byte{2, 2, 2, 2, 2, 2, 2, 2}
-	gGlobal, err := getOrCreatePluxGroup(ctxA, nil, &meta3)
+	gGlobal, err := pluxGroupFor(ctxA, nil, &meta3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,9 +480,8 @@ func TestPluxAuthIsolationAndGroupKeys(t *testing.T) {
 		t.Fatal("different XUDP GlobalIDs shared a PLUX group")
 	}
 
-	// Unauthenticated context must be rejected.
 	unauth := context.Background()
-	if g, err := getOrCreatePluxGroup(unauth, nil, meta); err == nil || g != nil {
+	if g, err := pluxGroupFor(unauth, nil, meta); err == nil || g != nil {
 		t.Fatalf("unauthenticated context created group %v, %v", g, err)
 	}
 }
@@ -516,9 +501,9 @@ func TestPluxDedupWindowAndQueueBounds(t *testing.T) {
 	}
 
 	qg := &pluxGroup{ctx: context.Background(), cfg: &vless.Plux{QueuePackets: 1}}
-	c := &pluxCarrier{g: qg, queue: make(chan []byte, 1)}
-	c.enqueue([]byte{1})
-	c.enqueue([]byte{2})
+	c := &pluxCarrier{queue: make(chan pluxFrame, 1)}
+	c.enqueue(qg, []byte{1})
+	c.enqueue(qg, []byte{2})
 	if got := qg.pending.Load(); got != 1 {
 		t.Fatalf("pending = %d after queue overflow, want 1", got)
 	}
@@ -538,4 +523,188 @@ func stringsRepeat(s string, n int) string {
 		out = append(out, s...)
 	}
 	return string(out)
+}
+
+func TestPluxZeroLengthDatagram(t *testing.T) {
+	target := net.UDPDestination(net.ParseAddress("8.8.8.8"), 53)
+	cfg := pluxTestConfig(2, 8192, 60000)
+	env := newPluxTestEnv(t, testUserID, target, cfg, "", func(p string) []string {
+		if p == "" {
+			return []string{"x"}
+		}
+		return []string{p}
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := env.client.Dispatch(env.ctx, env.app.link)
+		done <- err
+	}()
+	waitUntil(t, 3*time.Second, "PLUX carriers", func() bool { return env.opened.Load() == 2 })
+	if err := env.app.write("hello"); err != nil {
+		t.Fatal(err)
+	}
+	env.app.waitData(t, "hello", 5*time.Second)
+
+	env.client.plux.mu.Lock()
+	var g *pluxGroup
+	for _, group := range env.client.plux.groups {
+		g = group
+		break
+	}
+	env.client.plux.mu.Unlock()
+	if g == nil {
+		t.Fatal("missing client group")
+	}
+	g.sendMultiBuffer(buf.MultiBuffer{buf.New()})
+	env.app.waitData(t, "x", 5*time.Second)
+	if got := env.log.all(); len(got) != 2 || got[1] != "" {
+		t.Fatalf("server received %q, want a normal datagram and one empty datagram", got)
+	}
+	_ = env.app.closeInput()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Dispatch returned %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Dispatch did not finish")
+	}
+}
+
+func TestPluxSharedCarriersAcrossGroups(t *testing.T) {
+	target := net.UDPDestination(net.ParseAddress("8.8.8.8"), 53)
+	cfg := pluxTestConfig(2, 8192, 60000)
+	env := newPluxTestEnv(t, testUserID, target, cfg, "", func(p string) []string {
+		return []string{p}
+	})
+	second := newTestApp()
+	t.Cleanup(second.cleanup)
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := env.client.Dispatch(env.ctx, env.app.link)
+		firstDone <- err
+	}()
+	waitUntil(t, 3*time.Second, "first group carriers", func() bool { return env.opened.Load() == 2 })
+
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := env.client.Dispatch(env.ctx, second.link)
+		secondDone <- err
+	}()
+	waitUntil(t, 3*time.Second, "second group", func() bool {
+		env.client.plux.mu.Lock()
+		n := len(env.client.plux.groups)
+		env.client.plux.mu.Unlock()
+		return n == 2
+	})
+	if got := env.opened.Load(); got != 2 {
+		t.Fatalf("groups opened %d carriers, want the shared 2", got)
+	}
+
+	if err := env.app.write("one"); err != nil {
+		t.Fatal(err)
+	}
+	env.app.waitData(t, "one", 5*time.Second)
+	if err := second.write("two"); err != nil {
+		t.Fatal(err)
+	}
+	second.waitData(t, "two", 5*time.Second)
+	if got := env.opened.Load(); got != 2 {
+		t.Fatalf("second group opened %d carriers, want 2", got)
+	}
+
+	_ = second.closeInput()
+	_ = env.app.closeInput()
+	for _, ch := range []chan error{firstDone, secondDone} {
+		select {
+		case err := <-ch:
+			if err != nil {
+				t.Fatalf("Dispatch returned %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Dispatch did not finish")
+		}
+	}
+}
+
+func TestPluxServerTombstoneRejectsLateData(t *testing.T) {
+	serverCtx := testServerContext(t, testUserID)
+	var dispatched atomic.Int32
+	dispatch := func(ctx context.Context, dest net.Destination, link *buf.Link) error {
+		dispatched.Add(1)
+		<-ctx.Done()
+		return nil
+	}
+	srv, cli := testLinkPair()
+	worker := NewSwitchServerWorker(serverCtx, dispatch, srv)
+	defer worker.Close()
+
+	target := net.UDPDestination(net.ParseAddress("8.8.8.8"), 53)
+	global := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
+	group := [8]byte{8, 7, 6, 5, 4, 3, 2, 1}
+	write := func(seq uint64, payload string) {
+		frame, err := encodePluxFrame(SessionStatusPlux, target, global, group, seq, []byte(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := buf.NewWithSize(int32(len(frame)) + 16)
+		if _, err := b.Write(frame); err != nil {
+			b.Release()
+			t.Fatal(err)
+		}
+		if err := cli.Writer.WriteMultiBuffer(buf.MultiBuffer{b}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(1, "a")
+	waitUntil(t, 3*time.Second, "PLUX group", func() bool { return dispatched.Load() == 1 })
+
+	user, _ := pluxUserKey(serverCtx)
+	key := pluxKey{user: user, globalID: global, groupID: group}
+	pluxGroupsRegistry.Lock()
+	g := pluxGroupsRegistry.groups[key]
+	pluxGroupsRegistry.Unlock()
+	if g == nil {
+		t.Fatal("missing server group")
+	}
+	g.closeWithError(nil)
+	pluxGroupsRegistry.Lock()
+	_, dead := pluxGroupsRegistry.dead[key]
+	pluxGroupsRegistry.Unlock()
+	if !dead {
+		t.Fatal("closed group was not tombstoned")
+	}
+
+	write(2, "b")
+	time.Sleep(150 * time.Millisecond)
+	if got := dispatched.Load(); got != 1 {
+		t.Fatalf("late data created %d backend flows, want 1", got)
+	}
+	pluxGroupsRegistry.Lock()
+	_, exists := pluxGroupsRegistry.groups[key]
+	pluxGroupsRegistry.Unlock()
+	if exists {
+		t.Fatal("late data resurrected a closed group")
+	}
+}
+
+func TestPluxKeepaliveKeepsAllGroupsAlive(t *testing.T) {
+	now := time.Now()
+	target := net.UDPDestination(net.ParseAddress("8.8.8.8"), 53)
+	cfg := pluxTestConfig(2, 8192, 60000)
+	p := &pluxClient{cfg: cfg.Plux, groups: make(map[[8]byte]*pluxGroup)}
+	for i := 0; i < 3; i++ {
+		g := &pluxGroup{target: target, groupID: [8]byte{byte(i + 1)}, globalID: [8]byte{9}}
+		g.ctx, g.cancel = context.WithCancel(context.Background())
+		g.lastActivity.Store(now.Add(-time.Minute).UnixNano())
+		p.groups[g.groupID] = g
+	}
+	frames := p.keepalives()
+	if len(frames) != 3 {
+		t.Fatalf("keepalives sent for %d groups, want 3", len(frames))
+	}
+	for _, g := range p.groups {
+		g.cancel()
+	}
 }

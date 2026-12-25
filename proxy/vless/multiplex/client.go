@@ -262,7 +262,12 @@ func writeFirstPayload(s *Session) error {
 
 func fetchInput(ctx context.Context, s *Session) {
 	var err error
-	defer func() { s.CloseWithError(err) }()
+	defer func() {
+		if err == nil && s.sw != nil && s.sw.halfClose() {
+			return
+		}
+		s.CloseWithError(err)
+	}()
 	errors.LogInfo(ctx, "dispatching request to ", s.target)
 	if err = writeFirstPayload(s); err != nil {
 		errors.LogInfoInner(ctx, err, "failed to write first payload")
@@ -270,6 +275,9 @@ func fetchInput(ctx context.Context, s *Session) {
 	}
 	if err = buf.Copy(s.input, s); err != nil {
 		errors.LogInfoInner(ctx, err, "failed to fetch all input")
+	}
+	if s.sw != nil {
+		s.sw.drain()
 	}
 }
 

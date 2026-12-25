@@ -28,13 +28,14 @@ type carrier struct {
 	ctx        context.Context
 	cancel     context.CancelCauseFunc
 	timer      *time.Timer
+	idle       time.Duration
 }
 
 func newCarrier(parent context.Context, link buf.Link, idle time.Duration, client bool) *carrier {
 	ctx, cancel := context.WithCancelCause(parent)
 	c := &carrier{
 		sessions: make(map[uint16]*Session, 16), link: link, ctx: ctx, cancel: cancel,
-		client: client,
+		client: client, idle: idle,
 	}
 	c.control = sync.NewCond(&c.RWMutex)
 	c.ready = make(map[uint16]*Session)
@@ -52,7 +53,7 @@ func newCarrier(parent context.Context, link buf.Link, idle time.Duration, clien
 			return
 		}
 		checkSize, checkCount = c.active, c.count
-		c.timer.Reset(idle)
+		c.timer.Reset(c.idle)
 	})
 	c.Unlock()
 	context.AfterFunc(c.ctx, c.shutdown)
@@ -112,29 +113,40 @@ func (c *carrier) unknownEnd(id uint16) {
 }
 
 func (c *carrier) controlLoop() {
-	c.Lock()
-	defer c.Unlock()
-	for !c.Closed() {
-		if len(c.ready) == 0 {
+	type turn struct {
+		id uint16
+		s  *Session
+	}
+	for {
+		c.Lock()
+		for !c.Closed() && len(c.ready) == 0 {
 			c.control.Wait()
-			continue
 		}
-		// Advance the iterator under the lock. Physical sends never hold it.
-		for id, selected := range c.ready {
+		if c.Closed() {
 			c.Unlock()
+			return
+		}
+		turns := make([]turn, 0, len(c.ready))
+		for id, s := range c.ready {
+			turns = append(turns, turn{id, s})
+		}
+		c.Unlock()
+		for _, t := range turns {
+			if c.Closed() {
+				return
+			}
 			c.writeMutex.Lock()
 			var frames buf.MultiBuffer
 			var err error
-			raw, terminal := c.responseTurn(id, selected)
+			raw, terminal, failed := c.responseTurn(t.id, t.s)
 			if terminal {
-				frames = endFrame(id, selected != nil && selected.endFailed)
+				frames = endFrame(t.id, failed)
 			} else if len(raw) != 0 {
-				frames, err = selected.encodeBatch(&raw)
+				frames, err = t.s.encodeBatch(&raw)
 				buf.ReleaseMulti(raw)
 			}
 			err = c.writeAndUnlock(frames, err)
-			c.Lock()
-			if err != nil || c.Closed() {
+			if err != nil {
 				return
 			}
 		}
@@ -150,6 +162,9 @@ func (c *carrier) writeAndUnlock(frames buf.MultiBuffer, err error) error {
 			r.activity.Update()
 		}
 		err = c.link.Writer.WriteMultiBuffer(frames)
+		if err == nil {
+			err = flushWriter(c.link.Writer)
+		}
 	}
 	if err != nil {
 		c.cancel(err)
@@ -206,6 +221,9 @@ func (c *carrier) readFrame(ctx context.Context, meta *FrameMetadata, reader *bu
 		if c.client {
 			return errors.New("unexpected switch request on client carrier")
 		}
+		if data {
+			return errors.New("switch request with payload")
+		}
 		if accept != nil {
 			return accept(ctx, meta, reader)
 		}
@@ -213,6 +231,9 @@ func (c *carrier) readFrame(ctx context.Context, meta *FrameMetadata, reader *bu
 	case SessionStatusSwitchAck, SessionStatusSwitchReady, SessionStatusSwitchCancel:
 		if !c.client {
 			return errors.New("unexpected switch control status on server carrier")
+		}
+		if data {
+			return errors.New("switch control with payload")
 		}
 		c.RLock()
 		s := c.sessions[meta.SessionID]
@@ -224,6 +245,9 @@ func (c *carrier) readFrame(ctx context.Context, meta *FrameMetadata, reader *bu
 	case SessionStatusPlux, SessionStatusPluxClose:
 		if c.client {
 			return errors.New("unexpected PLUX frame on client Mux carrier")
+		}
+		if meta.SessionStatus == SessionStatusPluxClose && data {
+			return errors.New("PLUX close with payload")
 		}
 		if accept != nil {
 			return accept(ctx, meta, reader)
@@ -243,6 +267,9 @@ func (c *carrier) readFrame(ctx context.Context, meta *FrameMetadata, reader *bu
 			c.unknownEnd(meta.SessionID)
 		}
 	case SessionStatusEnd:
+		if data {
+			return errors.New("end with payload")
+		}
 		c.RLock()
 		s := c.sessions[meta.SessionID]
 		c.RUnlock()
@@ -250,6 +277,9 @@ func (c *carrier) readFrame(ctx context.Context, meta *FrameMetadata, reader *bu
 			s.abort()
 		}
 	case SessionStatusKeepAlive:
+		if data {
+			return errors.New("keepalive with payload")
+		}
 	default:
 		return errors.New("unknown status: ", meta.SessionStatus)
 	}

@@ -19,24 +19,28 @@ import (
 	"github.com/xtls/xray-core/proxy/vless"
 )
 
-// PLUX is frame-level UDP redundancy carried on XUDP/Mux control frames. It
-// does not open extra TCP payload tunnels: each configured carrier is itself a
-// Mux connection (or any other transport that carries a VLESS Mux link), and
-// the same UDP datagram is replicated over those carriers with a stable group
-// identity and sequence number.
-
 const (
-	pluxEmptyGroupGrace   = 60 * time.Second
-	pluxServerIdlePeriod  = 10 * time.Minute
-	pluxKeepalivePeriod   = 30 * time.Second
-	pluxServerDedupWindow = 4096
-	pluxMemberQueueSize   = 1024
-	pluxFlushTimeout      = time.Second
+	pluxEmptyGroupGrace = 60 * time.Second
+	pluxServerIdle      = 10 * time.Minute
+	pluxKeepalivePeriod = 30 * time.Second
+	pluxDedupWindow     = 256
+	pluxMemberQueueSize = 256
+	pluxMaxGroups       = 4096
+	pluxMaxGroupsUser   = 512
+	pluxMaxClientGroups = 4096
+	pluxFlushTimeout    = time.Second
 )
 
 type pluxClient struct {
 	c   *Client
 	cfg *vless.Plux
+	ctx context.Context
+
+	mu       sync.Mutex
+	carriers []*pluxCarrier
+	groups   map[[8]byte]*pluxGroup
+	cancel   context.CancelFunc
+	idle     *time.Timer
 }
 
 func copyPluxConfig(config *vless.Multiplex) *vless.Plux {
@@ -72,6 +76,9 @@ func copyPluxConfig(config *vless.Multiplex) *vless.Plux {
 	if p.QueuePackets == 0 {
 		p.QueuePackets = vless.DefaultPluxQueuePackets
 	}
+	if p.QueuePackets < 1 {
+		p.QueuePackets = 1
+	}
 	if p.QueuePackets > vless.MaxPluxQueuePackets {
 		p.QueuePackets = vless.MaxPluxQueuePackets
 	}
@@ -106,7 +113,20 @@ func copyPluxConfig(config *vless.Multiplex) *vless.Plux {
 }
 
 func newPluxClient(ctx context.Context, c *Client) *pluxClient {
-	return &pluxClient{c: c, cfg: copyPluxConfig(c.config)}
+	return &pluxClient{c: c, cfg: copyPluxConfig(c.config), ctx: ctx, groups: make(map[[8]byte]*pluxGroup)}
+}
+
+type pluxFrame struct {
+	g    *pluxGroup
+	data []byte
+}
+
+type pluxCarrier struct {
+	pc        *pluxClient
+	queue     chan pluxFrame
+	closeMu   sync.Mutex
+	closes    [][]byte
+	closeWake chan struct{}
 }
 
 type pluxGroup struct {
@@ -122,9 +142,7 @@ type pluxGroup struct {
 	seq          atomic.Uint64
 	lastActivity atomic.Int64
 	pending      atomic.Int64
-	wg           sync.WaitGroup
-
-	carriers []*pluxCarrier
+	closing      atomic.Bool
 
 	outMu sync.Mutex
 
@@ -154,6 +172,7 @@ func (g *pluxGroup) getError() error {
 }
 
 func (g *pluxGroup) finish(err error) {
+	g.closing.Store(true)
 	g.setError(err)
 	g.cancel()
 }
@@ -162,8 +181,8 @@ func (g *pluxGroup) touch() {
 	g.lastActivity.Store(time.Now().UnixNano())
 }
 
-func (c *pluxClient) Dispatch(ctx context.Context, link *buf.Link) (bool, error) {
-	if c == nil || c.c == nil || c.c.open == nil || link == nil || link.Reader == nil || link.Writer == nil {
+func (p *pluxClient) Dispatch(ctx context.Context, link *buf.Link) (bool, error) {
+	if p == nil || p.c == nil || p.c.open == nil || link == nil || link.Reader == nil || link.Writer == nil {
 		return false, nil
 	}
 	outbounds := session.OutboundsFromContext(ctx)
@@ -171,12 +190,15 @@ func (c *pluxClient) Dispatch(ctx context.Context, link *buf.Link) (bool, error)
 		return false, nil
 	}
 	target := outbounds[len(outbounds)-1].Target
-	if target.Network != net.Network_UDP {
+	target, ok := pluxDest(target, nil)
+	if !ok {
 		return false, nil
 	}
 	gctx, cancel := context.WithCancel(ctx)
+	stopParent := context.AfterFunc(p.ctx, cancel)
+	defer stopParent()
 	g := &pluxGroup{
-		pc: c, ctx: gctx, cancel: cancel, link: link, target: target, cfg: c.cfg,
+		pc: p, ctx: gctx, cancel: cancel, link: link, target: target, cfg: p.cfg,
 		seen: make(map[uint64]struct{}),
 	}
 	g.globalID = xudp.GetGlobalID(ctx)
@@ -185,22 +207,20 @@ func (c *pluxClient) Dispatch(ctx context.Context, link *buf.Link) (bool, error)
 			cancel()
 			return true, err
 		}
-		if g.groupID != ([8]byte{}) {
+		if g.groupID == ([8]byte{}) {
+			continue
+		}
+		added, retry := p.addGroup(g)
+		if added {
 			break
+		}
+		if !retry {
+			cancel()
+			return true, io.ErrClosedPipe
 		}
 	}
 	g.touch()
-	conns := int(c.cfg.Connections)
-	for i := 0; i < conns; i++ {
-		carrier := &pluxCarrier{
-			g:     g,
-			queue: make(chan []byte, int(c.cfg.QueuePackets)),
-		}
-		g.carriers = append(g.carriers, carrier)
-		g.wg.Add(1)
-		go carrier.run(gctx)
-	}
-	g.wg.Add(1)
+	p.ensureCarriers()
 	go g.idleLoop()
 
 	appDone := make(chan struct{})
@@ -208,20 +228,13 @@ func (c *pluxClient) Dispatch(ctx context.Context, link *buf.Link) (bool, error)
 		defer close(appDone)
 		for {
 			mb, err := link.Reader.ReadMultiBuffer()
-			if !mb.IsEmpty() {
+			if len(mb) != 0 {
 				g.sendMultiBuffer(mb)
-			} else {
-				buf.ReleaseMulti(mb)
 			}
 			if err != nil {
-				// Once the group has been finished (server close, idle stop or
-				// teardown), interrupting the application reader produces a
-				// synthetic pipe error that is not a group failure.
 				if g.ctx.Err() == nil {
 					if errors.Cause(err) != io.EOF {
 						g.setError(err)
-					} else {
-						g.setError(nil)
 					}
 				}
 				return
@@ -231,67 +244,141 @@ func (c *pluxClient) Dispatch(ctx context.Context, link *buf.Link) (bool, error)
 
 	select {
 	case <-gctx.Done():
-		cancel()
 	case <-appDone:
-		// Let carriers flush the datagrams already queued by the application
-		// before tearing down their Mux links. UDP loss is still possible on a
-		// broken carrier; this only avoids dropping locally queued frames on a
-		// normal stream EOF.
 		deadline := time.Now().Add(pluxFlushTimeout)
 		for g.pending.Load() > 0 && time.Now().Before(deadline) {
 			time.Sleep(5 * time.Millisecond)
 		}
-		cancel()
 	}
+	g.sendClose()
 	common.Interrupt(link.Reader)
 	select {
 	case <-appDone:
 	case <-time.After(200 * time.Millisecond):
 	}
-	g.wg.Wait()
+	p.removeGroup(g)
+	cancel()
 	if ctx.Err() != nil {
 		return true, ctx.Err()
 	}
 	return true, g.getError()
 }
 
-// sendMultiBuffer copies every datagram out of the application buffer before
-// releasing it and replicates the resulting immutable wire frame over all
-// carriers.
+func (p *pluxClient) addGroup(g *pluxGroup) (bool, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ctx.Err() != nil || len(p.groups) >= pluxMaxClientGroups {
+		return false, false
+	}
+	if p.groups[g.groupID] != nil {
+		return false, true
+	}
+	p.groups[g.groupID] = g
+	return true, false
+}
+
+func (p *pluxClient) removeGroup(g *pluxGroup) {
+	p.mu.Lock()
+	if p.groups[g.groupID] == g {
+		delete(p.groups, g.groupID)
+	}
+	if len(p.groups) == 0 && p.idle == nil && p.ctx.Err() == nil {
+		p.idle = time.AfterFunc(time.Duration(p.cfg.IdleTimeoutMs)*time.Millisecond, p.expireCarriers)
+	}
+	p.mu.Unlock()
+}
+
+func (p *pluxClient) expireCarriers() {
+	p.mu.Lock()
+	if len(p.groups) != 0 {
+		p.idle = nil
+		p.mu.Unlock()
+		return
+	}
+	p.idle = nil
+	if p.cancel != nil {
+		p.cancel()
+		p.cancel = nil
+	}
+	p.carriers = nil
+	p.mu.Unlock()
+}
+
+func (p *pluxClient) ensureCarriers() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ctx.Err() != nil || len(p.carriers) != 0 {
+		return
+	}
+	if p.idle != nil {
+		p.idle.Stop()
+		p.idle = nil
+	}
+	cctx, cancel := context.WithCancel(p.ctx)
+	p.cancel = cancel
+	for i := 0; i < int(p.cfg.Connections); i++ {
+		carrier := &pluxCarrier{
+			pc:        p,
+			queue:     make(chan pluxFrame, int(p.cfg.QueuePackets)),
+			closeWake: make(chan struct{}, 1),
+		}
+		p.carriers = append(p.carriers, carrier)
+		go carrier.run(cctx)
+	}
+}
+
+func (p *pluxClient) carrierList() []*pluxCarrier {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]*pluxCarrier(nil), p.carriers...)
+}
+
+func (p *pluxClient) group(id [8]byte) *pluxGroup {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.groups[id]
+}
+
 func (g *pluxGroup) sendMultiBuffer(mb buf.MultiBuffer) {
 	defer buf.ReleaseMulti(mb)
+	if g.closing.Load() || g.ctx.Err() != nil {
+		return
+	}
 	for _, b := range mb {
-		if b == nil || b.Len() == 0 {
+		if b == nil {
 			continue
 		}
 		if b.Len() > int32(g.cfg.MaxPacketBytes) {
 			continue
 		}
-		target := g.target
-		if b.UDP != nil && b.UDP.IsValid() {
-			target = *b.UDP
-			if target.Network == net.Network_Unknown {
-				target.Network = net.Network_UDP
-			}
-		}
-		if target.Network != net.Network_UDP {
+		target, ok := pluxDest(g.target, b)
+		if !ok {
 			continue
 		}
-		payload := append([]byte(nil), b.Bytes()...)
 		seq := g.seq.Add(1)
-		frame, err := encodePluxFrame(SessionStatusPlux, target, g.globalID, g.groupID, seq, payload)
+		frame, err := encodePluxFrame(SessionStatusPlux, target, g.globalID, g.groupID, seq, b.Bytes())
 		if err != nil {
 			continue
 		}
 		g.touch()
-		for _, carrier := range g.carriers {
-			carrier.enqueue(frame)
+		for _, carrier := range g.pc.carrierList() {
+			carrier.enqueue(g, frame)
 		}
 	}
 }
 
+func (g *pluxGroup) sendClose() {
+	g.closing.Store(true)
+	frame, err := encodePluxClose(g.target, g.globalID, g.groupID)
+	if err != nil {
+		return
+	}
+	for _, carrier := range g.pc.carrierList() {
+		carrier.enqueueClose(frame)
+	}
+}
+
 func (g *pluxGroup) idleLoop() {
-	defer g.wg.Done()
 	idle := time.Duration(g.cfg.IdleTimeoutMs) * time.Millisecond
 	timer := time.NewTimer(idle)
 	defer timer.Stop()
@@ -311,22 +398,17 @@ func (g *pluxGroup) idleLoop() {
 	}
 }
 
-func (g *pluxGroup) onResponse(meta *FrameMetadata, payload []byte) {
-	if meta == nil || meta.GlobalID != g.globalID || meta.GroupID != g.groupID {
+func (g *pluxGroup) onResponse(meta *FrameMetadata, b *buf.Buffer) {
+	if meta == nil || meta.GlobalID != g.globalID || meta.GroupID != g.groupID || meta.PluxSeq == 0 {
+		b.Release()
 		return
 	}
-	if meta.Target.Network != net.Network_UDP || !meta.Target.IsValid() {
-		return
-	}
-	if meta.PluxSeq == 0 || !g.acceptSeq(meta.PluxSeq) {
+	dest, ok := pluxDest(meta.Target, nil)
+	if !ok || !g.acceptSeq(meta.PluxSeq) {
+		b.Release()
 		return
 	}
 	g.touch()
-	b := buf.New()
-	if len(payload) != 0 {
-		_, _ = b.Write(payload)
-	}
-	dest := meta.Target
 	b.UDP = &dest
 	g.outMu.Lock()
 	select {
@@ -337,6 +419,9 @@ func (g *pluxGroup) onResponse(meta *FrameMetadata, payload []byte) {
 	default:
 	}
 	err := g.link.Writer.WriteMultiBuffer(buf.MultiBuffer{b})
+	if err == nil {
+		err = flushWriter(g.link.Writer)
+	}
 	g.outMu.Unlock()
 	if err != nil {
 		g.finish(err)
@@ -359,28 +444,49 @@ func (g *pluxGroup) acceptSeq(seq uint64) bool {
 	return true
 }
 
-type pluxCarrier struct {
-	g     *pluxGroup
-	queue chan []byte
-}
-
-func (c *pluxCarrier) enqueue(frame []byte) {
-	g := c.g
+func (c *pluxCarrier) enqueue(g *pluxGroup, frame []byte) {
 	if g == nil || g.ctx.Err() != nil {
 		return
 	}
 	g.pending.Add(1)
 	select {
-	case c.queue <- frame:
+	case c.queue <- pluxFrame{g: g, data: frame}:
 	default:
 		g.pending.Add(-1)
 	}
 }
 
+func (c *pluxCarrier) enqueueClose(frame []byte) {
+	c.closeMu.Lock()
+	if len(c.closes) >= pluxMaxClientGroups {
+		copy(c.closes, c.closes[1:])
+		c.closes[len(c.closes)-1] = frame
+	} else {
+		c.closes = append(c.closes, frame)
+	}
+	c.closeMu.Unlock()
+	select {
+	case c.closeWake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *pluxCarrier) drain() {
+	for {
+		select {
+		case f := <-c.queue:
+			if f.g != nil {
+				f.g.pending.Add(-1)
+			}
+		default:
+			return
+		}
+	}
+}
+
 func (c *pluxCarrier) run(ctx context.Context) {
-	defer c.g.wg.Done()
 	defer c.drain()
-	retry := time.Duration(c.g.cfg.RetryIntervalMs) * time.Millisecond
+	retry := time.Duration(c.pc.cfg.RetryIntervalMs) * time.Millisecond
 	if retry <= 0 {
 		retry = time.Duration(vless.DefaultPluxRetryIntervalMs) * time.Millisecond
 	}
@@ -389,11 +495,9 @@ func (c *pluxCarrier) run(ctx context.Context) {
 			return
 		}
 		dctx, dcancel := context.WithCancel(ctx)
-		linkCtx, link, err := c.g.pc.c.open(dctx)
+		_, link, err := c.pc.c.open(dctx)
 		if err != nil || link == nil {
-			if dcancel != nil {
-				dcancel()
-			}
+			dcancel()
 			if link != nil {
 				common.Interrupt(link.Reader)
 				common.Interrupt(link.Writer)
@@ -404,17 +508,25 @@ func (c *pluxCarrier) run(ctx context.Context) {
 			}
 			continue
 		}
+		if ctx.Err() != nil {
+			common.Interrupt(link.Reader)
+			common.Interrupt(link.Writer)
+			dcancel()
+			return
+		}
+		stop := context.AfterFunc(dctx, func() {
+			common.Interrupt(link.Reader)
+			common.Interrupt(link.Writer)
+		})
 		readerDone := make(chan error, 1)
 		go func() {
 			readerDone <- c.readLink(dctx, link)
 		}()
-		_ = linkCtx
 		linkErr := c.writeLoop(ctx, link, readerDone)
+		stop()
 		dcancel()
 		common.Interrupt(link.Writer)
 		common.Interrupt(link.Reader)
-		// Drop queued frames from the dead carrier; the next carrier attempt
-		// starts from a clean queue instead of replaying stale datagrams.
 		c.drain()
 		if linkErr != nil && ctx.Err() == nil {
 			errors.LogDebug(ctx, "PLUX carrier reconnecting: ", linkErr)
@@ -425,39 +537,65 @@ func (c *pluxCarrier) run(ctx context.Context) {
 	}
 }
 
-func (c *pluxCarrier) drain() {
-	g := c.g
-	for {
-		select {
-		case <-c.queue:
-			if g != nil {
-				g.pending.Add(-1)
-			}
-		default:
-			return
-		}
+func (c *pluxCarrier) writeFrames(link *buf.Link, frames [][]byte) error {
+	if len(frames) == 0 {
+		return nil
 	}
+	mb := make(buf.MultiBuffer, 0, len(frames))
+	for _, frame := range frames {
+		b := buf.NewWithSize(int32(len(frame)))
+		if _, err := b.Write(frame); err != nil {
+			b.Release()
+			buf.ReleaseMulti(mb)
+			return err
+		}
+		mb = append(mb, b)
+	}
+	if err := link.Writer.WriteMultiBuffer(mb); err != nil {
+		return err
+	}
+	return flushWriter(link.Writer)
+}
+
+func (c *pluxCarrier) closesSnapshot() [][]byte {
+	c.closeMu.Lock()
+	defer c.closeMu.Unlock()
+	if len(c.closes) == 0 {
+		return nil
+	}
+	n := len(c.closes)
+	if n > 64 {
+		n = 64
+	}
+	return append([][]byte(nil), c.closes[:n]...)
+}
+
+func (c *pluxCarrier) dropCloses(n int) {
+	c.closeMu.Lock()
+	if n > len(c.closes) {
+		n = len(c.closes)
+	}
+	for i := 0; i < n; i++ {
+		c.closes[i] = nil
+	}
+	c.closes = c.closes[n:]
+	c.closeMu.Unlock()
 }
 
 func (c *pluxCarrier) writeLoop(ctx context.Context, link *buf.Link, readerDone <-chan error) error {
-	keepalive, keepaliveErr := encodePluxKeepalive(c.g.target, c.g.globalID, c.g.groupID)
-	if keepaliveErr != nil {
-		return keepaliveErr
-	}
 	ticker := time.NewTicker(pluxKeepalivePeriod)
 	defer ticker.Stop()
-	writeFrame := func(frame []byte) error {
-		b := buf.NewWithSize(int32(len(frame)) + 16)
-		if _, err := b.Write(frame); err != nil {
-			b.Release()
-			return err
-		}
-		if err := link.Writer.WriteMultiBuffer(buf.MultiBuffer{b}); err != nil {
-			return err
-		}
-		return nil
-	}
 	for {
+		for {
+			frames := c.closesSnapshot()
+			if len(frames) == 0 {
+				break
+			}
+			if err := c.writeFrames(link, frames); err != nil {
+				return err
+			}
+			c.dropCloses(len(frames))
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -467,13 +605,18 @@ func (c *pluxCarrier) writeLoop(ctx context.Context, link *buf.Link, readerDone 
 			}
 			return err
 		case <-ticker.C:
-			if err := writeFrame(keepalive); err != nil {
+			if err := c.writeFrames(link, c.pc.keepalives()); err != nil {
 				return err
 			}
-		case frame := <-c.queue:
-			err := writeFrame(frame)
-			c.g.pending.Add(-1)
-			if err != nil {
+		case <-c.closeWake:
+		case f := <-c.queue:
+			if f.g != nil {
+				f.g.pending.Add(-1)
+				if f.g.closing.Load() {
+					continue
+				}
+			}
+			if err := c.writeFrames(link, [][]byte{f.data}); err != nil {
 				return err
 			}
 		}
@@ -500,10 +643,7 @@ func (c *pluxCarrier) readLink(ctx context.Context, link *buf.Link) error {
 			if err != nil {
 				return err
 			}
-			if int(size) > int(c.g.cfg.MaxPacketBytes) {
-				// The server's response limit is the protocol maximum, which
-				// may be larger than this client's configured limit. Consume
-				// the frame and drop it instead of breaking the carrier.
+			if int(size) > int(c.pc.cfg.MaxPacketBytes) {
 				if _, err := io.CopyN(io.Discard, reader, int64(size)); err != nil {
 					return err
 				}
@@ -519,20 +659,46 @@ func (c *pluxCarrier) readLink(ctx context.Context, link *buf.Link) error {
 					return err
 				}
 			}
-			payload := append([]byte(nil), b.Bytes()...)
-			b.Release()
 			if ctx.Err() != nil {
+				b.Release()
 				return ctx.Err()
 			}
-			c.g.onResponse(&meta, payload)
+			if g := c.pc.group(meta.GroupID); g != nil {
+				g.onResponse(&meta, b)
+			} else {
+				b.Release()
+			}
 		case SessionStatusPluxClose:
-			c.g.finish(nil)
-			return io.EOF
+			if meta.Option.Has(OptionData) {
+				return errors.New("PLUX close with payload")
+			}
+			if g := c.pc.group(meta.GroupID); g != nil && g.globalID == meta.GlobalID {
+				g.finish(nil)
+			}
 		case SessionStatusKeepAlive:
+			if meta.Option.Has(OptionData) {
+				return errors.New("PLUX keepalive with payload")
+			}
 		default:
 			return errors.New("unexpected PLUX carrier frame status: ", meta.SessionStatus)
 		}
 	}
+}
+
+func (p *pluxClient) keepalives() [][]byte {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	frames := make([][]byte, 0, len(p.groups))
+	for _, g := range p.groups {
+		if g.closing.Load() {
+			continue
+		}
+		frame, err := encodePluxKeepalive(g.target, g.globalID, g.groupID)
+		if err == nil {
+			frames = append(frames, frame)
+		}
+	}
+	return frames
 }
 
 func sleepPlux(ctx context.Context, d time.Duration) bool {
@@ -546,7 +712,34 @@ func sleepPlux(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+func pluxDest(def net.Destination, b *buf.Buffer) (net.Destination, bool) {
+	d := def
+	if b != nil && b.UDP != nil {
+		d = *b.UDP
+	}
+	if d.Network == net.Network_Unknown {
+		d.Network = net.Network_UDP
+	}
+	if d.Network != net.Network_UDP || d.Address == nil || d.Port == 0 {
+		return net.Destination{}, false
+	}
+	switch d.Address.Family() {
+	case net.AddressFamilyIPv4, net.AddressFamilyIPv6:
+	case net.AddressFamilyDomain:
+		if d.Address.Domain() == "" {
+			return net.Destination{}, false
+		}
+	default:
+		return net.Destination{}, false
+	}
+	return d, true
+}
+
 func encodePluxFrame(status SessionStatus, target net.Destination, globalID, groupID [8]byte, seq uint64, payload []byte) ([]byte, error) {
+	target, ok := pluxDest(target, nil)
+	if !ok {
+		return nil, errors.New("invalid PLUX target")
+	}
 	if len(payload) > int(^uint16(0)) {
 		return nil, errors.New("PLUX payload too large")
 	}
@@ -558,7 +751,7 @@ func encodePluxFrame(status SessionStatus, target net.Destination, globalID, gro
 		GroupID:       groupID,
 		PluxSeq:       seq,
 	}
-	frame := buf.NewWithSize(int32(len(payload)) + 1024)
+	frame := buf.NewWithSize(int32(len(payload)) + 128)
 	if err := meta.WriteTo(frame); err != nil {
 		frame.Release()
 		return nil, err
@@ -581,6 +774,10 @@ func encodePluxFrame(status SessionStatus, target net.Destination, globalID, gro
 }
 
 func encodePluxKeepalive(target net.Destination, globalID, groupID [8]byte) ([]byte, error) {
+	target, ok := pluxDest(target, nil)
+	if !ok {
+		return nil, errors.New("invalid PLUX target")
+	}
 	meta := FrameMetadata{
 		SessionStatus: SessionStatusPlux,
 		Target:        target,
@@ -598,6 +795,10 @@ func encodePluxKeepalive(target net.Destination, globalID, groupID [8]byte) ([]b
 }
 
 func encodePluxClose(target net.Destination, globalID, groupID [8]byte) ([]byte, error) {
+	target, ok := pluxDest(target, nil)
+	if !ok {
+		return nil, errors.New("invalid PLUX target")
+	}
 	meta := FrameMetadata{
 		SessionStatus: SessionStatusPluxClose,
 		Target:        target,
@@ -613,8 +814,6 @@ func encodePluxClose(target net.Destination, globalID, groupID [8]byte) ([]byte,
 	frame.Release()
 	return out, nil
 }
-
-// ---- server-side PLUX ----------------------------------------------------
 
 type pluxKey struct {
 	user     [16]byte
@@ -643,7 +842,18 @@ func pluxUserKey(ctx context.Context) ([16]byte, bool) {
 var pluxGroupsRegistry = struct {
 	sync.Mutex
 	groups map[pluxKey]*pluxServerGroup
-}{groups: make(map[pluxKey]*pluxServerGroup)}
+	users  map[[16]byte]int
+	dead   map[pluxKey]time.Time
+}{
+	groups: make(map[pluxKey]*pluxServerGroup),
+	users:  make(map[[16]byte]int),
+	dead:   make(map[pluxKey]time.Time),
+}
+
+const (
+	pluxDeadTTL = time.Minute
+	pluxMaxDead = 4096
+)
 
 type pluxServerGroup struct {
 	key    pluxKey
@@ -673,14 +883,13 @@ type pluxMember struct {
 	g     *pluxServerGroup
 	w     *ServerWorker
 	queue chan []byte
-	done  chan struct{}
 }
 
 type pluxOutput struct {
 	g *pluxServerGroup
 }
 
-func getOrCreatePluxGroup(ctx context.Context, w *ServerWorker, meta *FrameMetadata) (*pluxServerGroup, error) {
+func pluxGroupFor(ctx context.Context, w *ServerWorker, meta *FrameMetadata) (*pluxServerGroup, error) {
 	userKey, ok := pluxUserKey(ctx)
 	if !ok {
 		return nil, errors.New("PLUX requires an authenticated VLESS user")
@@ -691,6 +900,17 @@ func getOrCreatePluxGroup(ctx context.Context, w *ServerWorker, meta *FrameMetad
 		pluxGroupsRegistry.Unlock()
 		return g, nil
 	}
+	if t, ok := pluxGroupsRegistry.dead[key]; ok {
+		if time.Since(t) < pluxDeadTTL {
+			pluxGroupsRegistry.Unlock()
+			return nil, nil
+		}
+		delete(pluxGroupsRegistry.dead, key)
+	}
+	if len(pluxGroupsRegistry.groups) >= pluxMaxGroups || pluxGroupsRegistry.users[userKey] >= pluxMaxGroupsUser {
+		pluxGroupsRegistry.Unlock()
+		return nil, nil
+	}
 	gctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	g := &pluxServerGroup{
 		key: key, ctx: gctx, cancel: cancel, target: meta.Target,
@@ -700,14 +920,13 @@ func getOrCreatePluxGroup(ctx context.Context, w *ServerWorker, meta *FrameMetad
 	}
 	g.flow = newInboundFlow(gctx, key.globalID)
 	g.flow.binding = nil
-	g.idleTimer = time.AfterFunc(pluxServerIdlePeriod, g.expireIdle)
+	g.idleTimer = time.AfterFunc(pluxServerIdle, g.expireIdle)
 	pluxGroupsRegistry.groups[key] = g
+	pluxGroupsRegistry.users[userKey]++
 	pluxGroupsRegistry.Unlock()
 	return g, nil
 }
 
-// startDispatch starts the backend flow only after a carrier has joined the
-// group, so responses cannot race ahead of the first member registration.
 func (g *pluxServerGroup) startDispatch(w *ServerWorker) {
 	g.start.Do(func() {
 		go g.dispatch(w)
@@ -742,7 +961,7 @@ func (g *pluxServerGroup) acceptSeq(seq uint64) bool {
 	}
 	g.seen[seq] = struct{}{}
 	g.order = append(g.order, seq)
-	if len(g.order) > pluxServerDedupWindow {
+	if len(g.order) > pluxDedupWindow {
 		delete(g.seen, g.order[0])
 		g.order = g.order[1:]
 	}
@@ -755,7 +974,7 @@ func (g *pluxServerGroup) touchLocked() {
 	}
 	g.lastActivity = time.Now()
 	if g.idleTimer != nil {
-		g.idleTimer.Reset(pluxServerIdlePeriod)
+		g.idleTimer.Reset(pluxServerIdle)
 	}
 }
 
@@ -770,15 +989,11 @@ func (g *pluxServerGroup) addMember(w *ServerWorker) (*pluxMember, error) {
 		return m, nil
 	}
 	if len(g.members) >= vless.MaxPluxConnections {
-		return nil, errors.New("too many PLUX carriers in group")
+		return nil, io.ErrClosedPipe
 	}
 	m := &pluxMember{
 		g: g, w: w,
-		// The server queues responses for up to MaxPluxConnections carriers;
-		// this queue is independent from the client's plux.queuePackets
-		// setting, which bounds its local send queue.
 		queue: make(chan []byte, pluxMemberQueueSize),
-		done:  make(chan struct{}),
 	}
 	g.members[w] = m
 	if g.emptyTimer != nil {
@@ -824,13 +1039,11 @@ func (g *pluxServerGroup) expireIdle() {
 		return
 	}
 	elapsed := time.Since(g.lastActivity)
-	if elapsed < pluxServerIdlePeriod {
-		g.idleTimer.Reset(pluxServerIdlePeriod - elapsed)
+	if elapsed < pluxServerIdle {
+		g.idleTimer.Reset(pluxServerIdle - elapsed)
 		g.mu.Unlock()
 		return
 	}
-	// Close while holding the group lock so a carrier that is joining at the
-	// same instant either becomes a member before the check or sees closed.
 	flow, closed := g.closeLocked(nil)
 	g.mu.Unlock()
 	if closed {
@@ -852,8 +1065,6 @@ func (g *pluxServerGroup) expireEmpty() {
 	}
 }
 
-// closeLocked marks the group closed and returns the backend flow. The caller
-// must hold g.mu and call completeClose after unlocking.
 func (g *pluxServerGroup) closeLocked(err error) (*inboundFlow, bool) {
 	if g.closed {
 		return nil, false
@@ -880,6 +1091,21 @@ func (g *pluxServerGroup) completeClose(flow *inboundFlow) {
 	pluxGroupsRegistry.Lock()
 	if pluxGroupsRegistry.groups[g.key] == g {
 		delete(pluxGroupsRegistry.groups, g.key)
+		if len(pluxGroupsRegistry.dead) >= pluxMaxDead {
+			for k, t := range pluxGroupsRegistry.dead {
+				if time.Since(t) >= pluxDeadTTL {
+					delete(pluxGroupsRegistry.dead, k)
+				}
+			}
+		}
+		if len(pluxGroupsRegistry.dead) < pluxMaxDead {
+			pluxGroupsRegistry.dead[g.key] = time.Now()
+		}
+		if n := pluxGroupsRegistry.users[g.key.user]; n <= 1 {
+			delete(pluxGroupsRegistry.users, g.key.user)
+		} else {
+			pluxGroupsRegistry.users[g.key.user] = n - 1
+		}
 	}
 	pluxGroupsRegistry.Unlock()
 	g.cancel()
@@ -939,7 +1165,6 @@ func (g *pluxServerGroup) broadcast(frame []byte) {
 }
 
 func (m *pluxMember) run() {
-	defer close(m.done)
 	defer m.g.removeMember(m)
 	for {
 		select {
@@ -962,9 +1187,6 @@ func (m *pluxMember) run() {
 	}
 }
 
-// drainAndClose flushes queued responses before telling the client that the
-// server-side group is finished. The close frame is best-effort like any
-// other carrier write.
 func (m *pluxMember) drainAndClose() {
 	for {
 		select {
@@ -983,7 +1205,7 @@ func (m *pluxMember) drainAndClose() {
 }
 
 func (m *pluxMember) write(frame []byte) error {
-	b := buf.NewWithSize(int32(len(frame)) + 16)
+	b := buf.NewWithSize(int32(len(frame)))
 	if _, err := b.Write(frame); err != nil {
 		b.Release()
 		return err
@@ -1002,28 +1224,18 @@ func (o *pluxOutput) WriteMultiBuffer(data buf.MultiBuffer) error {
 		return io.ErrClosedPipe
 	}
 	for _, b := range data {
-		if b == nil || b.Len() == 0 {
+		if b == nil {
 			continue
 		}
 		if b.Len() > int32(vless.MaxPluxPacketBytes) {
 			continue
 		}
-		target := g.target
-		if b.UDP != nil && b.UDP.IsValid() {
-			dest := *b.UDP
-			if dest.Network == net.Network_Unknown {
-				dest.Network = net.Network_UDP
-			}
-			if dest.Network == net.Network_UDP {
-				target = dest
-			}
-		}
-		if target.Network != net.Network_UDP || !target.IsValid() {
+		target, ok := pluxDest(g.target, b)
+		if !ok {
 			continue
 		}
-		payload := append([]byte(nil), b.Bytes()...)
 		seq := g.seq.Add(1)
-		frame, err := encodePluxFrame(SessionStatusPlux, target, g.key.globalID, g.key.groupID, seq, payload)
+		frame, err := encodePluxFrame(SessionStatusPlux, target, g.key.globalID, g.key.groupID, seq, b.Bytes())
 		if err != nil {
 			continue
 		}
@@ -1059,9 +1271,7 @@ func (x *inboundFlow) acceptPlux(data buf.MultiBuffer) error {
 		buf.ReleaseMulti(data)
 		return x.requestErr
 	}
-	if x.limit >= 0 && len(x.request) > 0 && x.request.Len() > x.limit {
-		// UDP is droppable. Never hold the flow lock waiting for a slow
-		// backend while a concurrent Interrupt/close needs the same lock.
+	if x.limit >= 0 && len(x.request) > 0 && flowBytes(x.request) > x.limit {
 		buf.ReleaseMulti(data)
 		return nil
 	}
@@ -1076,8 +1286,8 @@ func (x *inboundFlow) acceptPlux(data buf.MultiBuffer) error {
 
 func (w *ServerWorker) touchPluxCarrier() {
 	w.Lock()
-	if !w.Closed() && w.timer != nil {
-		w.timer.Reset(pluxServerIdlePeriod)
+	if !w.Closed() && w.timer != nil && w.idle > 0 {
+		w.timer.Reset(w.idle)
 	}
 	w.Unlock()
 }
@@ -1086,13 +1296,19 @@ func (w *ServerWorker) handlePluxFrame(ctx context.Context, meta *FrameMetadata,
 	if !w.switchEnabled {
 		return errors.New("PLUX frame on non-switch flow")
 	}
-	if meta == nil || meta.Target.Network != net.Network_UDP || !meta.Target.IsValid() {
+	if meta == nil {
+		return errors.New("invalid PLUX target")
+	}
+	if _, ok := pluxDest(meta.Target, nil); !ok {
 		return errors.New("invalid PLUX target")
 	}
 	if meta.GroupID == ([8]byte{}) {
 		return errors.New("PLUX frame without group id")
 	}
 	if meta.SessionStatus == SessionStatusPluxClose {
+		if meta.Option.Has(OptionData) {
+			return errors.New("PLUX close with payload")
+		}
 		w.touchPluxCarrier()
 		if userKey, ok := pluxUserKey(ctx); ok {
 			key := pluxKey{user: userKey, globalID: meta.GlobalID, groupID: meta.GroupID}
@@ -1106,8 +1322,6 @@ func (w *ServerWorker) handlePluxFrame(ctx context.Context, meta *FrameMetadata,
 		return nil
 	}
 	if !meta.Option.Has(OptionData) {
-		// Data-less PLUX frames are carrier keepalives: refresh the physical
-		// carrier and any existing group without creating a backend flow.
 		w.touchPluxCarrier()
 		if userKey, ok := pluxUserKey(ctx); ok {
 			key := pluxKey{user: userKey, globalID: meta.GlobalID, groupID: meta.GroupID}
@@ -1115,7 +1329,9 @@ func (w *ServerWorker) handlePluxFrame(ctx context.Context, meta *FrameMetadata,
 			g := pluxGroupsRegistry.groups[key]
 			pluxGroupsRegistry.Unlock()
 			if g != nil {
-				g.touch()
+				if _, err := g.addMember(w); err == nil {
+					g.touch()
+				}
 			}
 		}
 		return nil
@@ -1144,10 +1360,14 @@ func (w *ServerWorker) handlePluxFrame(ctx context.Context, meta *FrameMetadata,
 	dest := meta.Target
 	b.UDP = &dest
 	w.touchPluxCarrier()
-	g, err := getOrCreatePluxGroup(ctx, w, meta)
+	g, err := pluxGroupFor(ctx, w, meta)
 	if err != nil {
 		b.Release()
 		return err
+	}
+	if g == nil {
+		b.Release()
+		return nil
 	}
 	if g.isClosedOrDraining() {
 		b.Release()

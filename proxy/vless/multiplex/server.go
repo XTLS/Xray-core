@@ -52,7 +52,9 @@ func (w *ServerWorker) dispatchFlow(ctx context.Context, dest net.Destination, f
 		flow.Interrupt()
 		flow.finish(true)
 		errors.LogInfoInner(ctx, err, "failed to dispatch request to ", dest)
+		return
 	}
+	flow.finish(false)
 }
 
 func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata, reader *buf.BufferedReader) error {

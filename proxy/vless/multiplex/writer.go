@@ -11,6 +11,7 @@ import (
 // An offer without buffers contains metadata only.
 func (s *Session) encodeBatch(mb *buf.MultiBuffer) (frames buf.MultiBuffer, err error) {
 	stream := s.target.Network != net.Network_UDP
+	*mb = prune(*mb)
 	if stream && (*mb).IsEmpty() {
 		*mb = buf.ReleaseMulti(*mb)
 	}

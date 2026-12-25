@@ -622,9 +622,6 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		if account.Flow != vless.XTS {
 			return errors.New("account " + account.ID.String() + " is not able to use the flow " + requestAddons.Flow)
 		}
-		// xtls-rprx-switch runs on Mux first and only accepts dedicated
-		// connections for an explicit switch request. Never enable direct
-		// splice copying here: Mux and PLUX frames must stay observable.
 		switch request.Command {
 		case protocol.RequestCommandMux:
 		case protocol.RequestCommandSwitch:
@@ -673,9 +670,6 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	clientWriter := encoding.EncodeBodyAddons(bufferWriter, request, requestAddons, trafficState, false, ctx, connection, nil)
 	bufferWriter.SetFlushNext()
 	if request.Command == protocol.RequestCommandSwitch {
-		// A dedicated switch connection may carry no response until much later.
-		// Flush the VLESS header now so the peer can decode it without deadlock.
-		// Emit the same initial Vision padding as a regular Vision response.
 		if requestAddons.Flow == vless.XRV || requestAddons.Flow == vless.XTS {
 			if err := clientWriter.WriteMultiBuffer(buf.MultiBuffer{nil}); err != nil {
 				return errors.New("failed to write switch response padding").Base(err)
@@ -707,6 +701,9 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	}
 
 	if request.Command == protocol.RequestCommandSwitch {
+		if requestAddons.Flow != vless.XTS || account.Flow != vless.XTS {
+			return errors.New("switch request requires flow " + vless.XTS)
+		}
 		return multiplex.AcceptSwitch(ctx, dispatch.DispatchLink, link, requestAddons)
 	}
 

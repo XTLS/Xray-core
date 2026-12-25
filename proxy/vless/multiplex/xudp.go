@@ -96,6 +96,32 @@ func (x *inboundFlow) readLocked(timedOut *bool) (buf.MultiBuffer, error) {
 	return nil, buf.ErrReadTimeout
 }
 
+func prune(mb buf.MultiBuffer) buf.MultiBuffer {
+	n := 0
+	for _, b := range mb {
+		if b != nil {
+			mb[n] = b
+			n++
+		}
+	}
+	for i := n; i < len(mb); i++ {
+		mb[i] = nil
+	}
+	return mb[:n]
+}
+
+func flowBytes(mb buf.MultiBuffer) int32 {
+	var n int32
+	for _, b := range mb {
+		if b == nil || b.IsEmpty() {
+			n++
+		} else {
+			n += b.Len()
+		}
+	}
+	return n
+}
+
 // accept leaves rejected data with the parser so a failed retained route can
 // restart with the very same first packet and destination.
 func (x *inboundFlow) accept(data buf.MultiBuffer, binding *Session) error {
@@ -112,7 +138,7 @@ func (x *inboundFlow) accept(data buf.MultiBuffer, binding *Session) error {
 		if x.requestErr != nil || x.binding != binding || binding.parent.Closed() {
 			return io.ErrClosedPipe
 		}
-		if x.limit < 0 || x.request.Len() <= x.limit {
+		if x.limit < 0 || flowBytes(x.request) <= x.limit {
 			if len(x.request) == 0 {
 				x.request = data
 			} else {
@@ -201,28 +227,27 @@ func (x *inboundFlow) expire() {
 // WriteMultiBuffer admits the whole raw offer under the original soft policy.
 // Response-capacity waiters are separate from request readers.
 func (w *flowOutput) WriteMultiBuffer(data buf.MultiBuffer) error {
+	data = prune(data)
+	if len(data) == 0 {
+		return nil
+	}
 	x := w.inboundFlow
 	x.access.Lock()
-	if sink := x.switchSink; sink != nil {
-		limit := x.limit
-		x.access.Unlock()
-		if data.IsEmpty() {
-			buf.ReleaseMulti(data)
-			return nil
+	for {
+		if sink := x.switchSink; sink != nil {
+			limit := x.limit
+			x.access.Unlock()
+			return sink.enqueue(data, limit)
 		}
-		return sink.enqueue(data, limit)
-	}
-	defer x.access.Unlock()
-	for x.responseErr == nil && x.limit >= 0 && x.response.Len() > x.limit {
+		if x.responseErr != nil {
+			x.access.Unlock()
+			buf.ReleaseMulti(data)
+			return io.ErrClosedPipe
+		}
+		if x.limit < 0 || flowBytes(x.response) <= x.limit {
+			break
+		}
 		x.responseWake.Wait()
-	}
-	if x.responseErr != nil {
-		buf.ReleaseMulti(data)
-		return io.ErrClosedPipe
-	}
-	if data.IsEmpty() {
-		buf.ReleaseMulti(data)
-		return nil
 	}
 	if len(x.response) == 0 {
 		x.response = data
@@ -234,6 +259,7 @@ func (w *flowOutput) WriteMultiBuffer(data buf.MultiBuffer) error {
 		s.parent.scheduleLocked(s)
 		s.parent.Unlock()
 	}
+	x.access.Unlock()
 	return nil
 }
 
@@ -247,7 +273,7 @@ func (s *Session) packetReady() bool {
 
 // One gated actor claims packet data or retires one exact terminal identity.
 // It returns custody only; the sender encodes after both logical locks release.
-func (c *carrier) responseTurn(id uint16, s *Session) (buf.MultiBuffer, bool) {
+func (c *carrier) responseTurn(id uint16, s *Session) (buf.MultiBuffer, bool, bool) {
 	if s != nil && s.flow != nil {
 		s.flow.access.Lock()
 		defer s.flow.access.Unlock()
@@ -255,13 +281,13 @@ func (c *carrier) responseTurn(id uint16, s *Session) (buf.MultiBuffer, bool) {
 	c.Lock()
 	defer c.Unlock()
 	if c.Closed() {
-		return nil, false
+		return nil, false, false
 	}
 	if s == nil {
-		return nil, c.invalidateUnknownLocked(id)
+		return nil, c.invalidateUnknownLocked(id), false
 	}
 	if c.sessions[id] != s {
-		return nil, false
+		return nil, false, false
 	}
 	x := s.flow
 	ready := s.packetReady()
@@ -271,11 +297,11 @@ func (c *carrier) responseTurn(id uint16, s *Session) (buf.MultiBuffer, bool) {
 	if s.phase == outputDone {
 		delete(c.ready, s.ID)
 		delete(c.sessions, s.ID)
-		return nil, true
+		return nil, true, s.endFailed
 	}
 	if !ready {
 		delete(c.ready, s.ID)
-		return nil, false
+		return nil, false, false
 	}
 	n := min(4, len(x.response))
 	data := x.response[:n:n]
@@ -288,7 +314,7 @@ func (c *carrier) responseTurn(id uint16, s *Session) (buf.MultiBuffer, bool) {
 	if !s.packetReady() {
 		delete(c.ready, s.ID)
 	}
-	return data, false
+	return data, false, false
 }
 
 func (w *ServerWorker) bindXUDP(ctx context.Context, meta *FrameMetadata, reader *buf.BufferedReader) error {

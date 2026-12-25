@@ -94,16 +94,13 @@ type TrafficState struct {
 	UserUUID               []byte
 	NumberOfPacketToFilter int
 	EnableXtls             bool
-	// DisableDirectCopy keeps Vision padding and commands but forbids replacing
-	// the underlying reader/writer with the raw connection. XTS runs inside a
-	// Mux/PLUX frame layer, so direct-copy bypass would corrupt the carrier.
-	DisableDirectCopy    bool
-	IsTLS12orAbove       bool
-	IsTLS                bool
-	Cipher               uint16
-	RemainingServerHello int32
-	Inbound              InboundState
-	Outbound             OutboundState
+	DisableDirectCopy      bool
+	IsTLS12orAbove         bool
+	IsTLS                  bool
+	Cipher                 uint16
+	RemainingServerHello   int32
+	Inbound                InboundState
+	Outbound               OutboundState
 }
 
 type InboundState struct {
@@ -317,6 +314,38 @@ func NewVisionWriter(writer buf.Writer, trafficState *TrafficState, isUplink boo
 		ob:                ob,
 		testseed:          testseed,
 	}
+}
+
+type halfCloser interface {
+	CloseWrite() error
+}
+
+func (w *VisionWriter) Flush() error {
+	if f, ok := w.Writer.(interface{ Flush() error }); ok {
+		return f.Flush()
+	}
+	return nil
+}
+
+func (w *VisionWriter) CloseWrite() error {
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	c := w.conn
+	for c != nil {
+		if cw, ok := c.(halfCloser); ok {
+			return cw.CloseWrite()
+		}
+		switch v := c.(type) {
+		case *stat.CounterConnection:
+			c = v.Connection
+		case *encryption.CommonConn:
+			c = v.Conn
+		default:
+			return errors.New("vision: transport does not support close write")
+		}
+	}
+	return errors.New("vision: no transport")
 }
 
 func (w *VisionWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
