@@ -116,7 +116,7 @@ func DecodeRequestHeader(isfb bool, first *buf.Buffer, reader io.Reader, validat
 			request.Address = net.DomainAddress("v1.mux.cool")
 		case protocol.RequestCommandRvs:
 			request.Address = net.DomainAddress("v1.rvs.cool")
-		case protocol.RequestCommandTCP, protocol.RequestCommandUDP:
+		case protocol.RequestCommandTCP, protocol.RequestCommandUDP, protocol.RequestCommandSwitch:
 			if addr, port, err := addrParser.ReadAddressPort(&buffer, reader); err == nil {
 				request.Address = addr
 				request.Port = port
@@ -174,6 +174,9 @@ func DecodeResponseHeader(reader io.Reader, request *protocol.RequestHeader) (*A
 
 // XtlsRead can switch to splice copy
 func XtlsRead(reader buf.Reader, writer buf.Writer, timer *signal.ActivityTimer, conn net.Conn, trafficState *proxy.TrafficState, isUplink bool, ctx context.Context) error {
+	if trafficState != nil && trafficState.DisableDirectCopy {
+		return buf.Copy(reader, writer, buf.UpdateActivity(timer))
+	}
 	err := func() error {
 		for {
 			if isUplink && trafficState.Inbound.UplinkReaderDirectCopy || !isUplink && trafficState.Outbound.DownlinkReaderDirectCopy {

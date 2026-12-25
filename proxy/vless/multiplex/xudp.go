@@ -28,6 +28,8 @@ type inboundFlow struct {
 	uplinkBound               bool
 	limit                     int32
 	binding                   *Session
+	switchSink                *switchSink
+	switched                  bool
 	GlobalID                  [8]byte
 	Expire                    time.Time
 }
@@ -139,6 +141,33 @@ func (w *flowOutput) Interrupt()   { w.finish(true) }
 func (w *flowOutput) Close() error { w.finish(false); return nil }
 func (x *inboundFlow) finish(abort bool) {
 	x.access.Lock()
+	if sink := x.switchSink; sink != nil {
+		x.switchSink = nil
+		if abort {
+			if x.requestErr == nil {
+				x.requestErr = io.ErrClosedPipe
+			}
+			if x.responseErr == nil {
+				x.responseErr = io.ErrClosedPipe
+			}
+			x.response = buf.ReleaseMulti(x.response)
+		} else if x.responseErr == nil {
+			x.responseErr = io.EOF
+		}
+		err := x.responseErr
+		if err == nil {
+			err = io.ErrClosedPipe
+		}
+		x.responseWake.Broadcast()
+		x.requestWake.Broadcast()
+		x.access.Unlock()
+		if abort {
+			sink.abort(err)
+		} else {
+			sink.finish()
+		}
+		return
+	}
 	if abort {
 		x.responseErr = io.ErrClosedPipe
 		x.response = buf.ReleaseMulti(x.response)
@@ -174,6 +203,15 @@ func (x *inboundFlow) expire() {
 func (w *flowOutput) WriteMultiBuffer(data buf.MultiBuffer) error {
 	x := w.inboundFlow
 	x.access.Lock()
+	if sink := x.switchSink; sink != nil {
+		limit := x.limit
+		x.access.Unlock()
+		if data.IsEmpty() {
+			buf.ReleaseMulti(data)
+			return nil
+		}
+		return sink.enqueue(data, limit)
+	}
 	defer x.access.Unlock()
 	for x.responseErr == nil && x.limit >= 0 && x.response.Len() > x.limit {
 		x.responseWake.Wait()

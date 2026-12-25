@@ -618,10 +618,28 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		} else {
 			return errors.New("account " + account.ID.String() + " is not able to use the flow " + requestAddons.Flow)
 		}
+	case vless.XTS:
+		if account.Flow != vless.XTS {
+			return errors.New("account " + account.ID.String() + " is not able to use the flow " + requestAddons.Flow)
+		}
+		// xtls-rprx-switch runs on Mux first and only accepts dedicated
+		// connections for an explicit switch request. Never enable direct
+		// splice copying here: Mux and PLUX frames must stay observable.
+		switch request.Command {
+		case protocol.RequestCommandMux:
+		case protocol.RequestCommandSwitch:
+		case protocol.RequestCommandUDP:
+			return errors.New(requestAddons.Flow + " doesn't support raw UDP")
+		default:
+			return errors.New(requestAddons.Flow + " must use Mux or a switch request")
+		}
 	case "":
 		inbound.CanSpliceCopy = 3
 		if account.Flow == vless.XRV && (request.Command == protocol.RequestCommandTCP || isMuxAndNotXUDP(request, first)) {
 			return errors.New("account " + account.ID.String() + " is rejected since the client flow is empty. Note that the pure TLS proxy has certain TLS in TLS characters.")
+		}
+		if account.Flow == vless.XTS {
+			return errors.New("account " + account.ID.String() + " requires flow " + vless.XTS)
 		}
 	default:
 		return errors.New("unknown request flow " + requestAddons.Flow)
@@ -640,8 +658,11 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	}
 
 	trafficState := proxy.NewTrafficState(userSentID)
+	if requestAddons.Flow == vless.XTS {
+		trafficState.DisableDirectCopy = true
+	}
 	clientReader := encoding.DecodeBodyAddons(reader, request, requestAddons)
-	if requestAddons.Flow == vless.XRV {
+	if requestAddons.Flow == vless.XRV || requestAddons.Flow == vless.XTS {
 		clientReader = proxy.NewVisionReader(clientReader, trafficState, true, ctx, connection, input, rawInput, nil)
 	}
 
@@ -651,6 +672,19 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	}
 	clientWriter := encoding.EncodeBodyAddons(bufferWriter, request, requestAddons, trafficState, false, ctx, connection, nil)
 	bufferWriter.SetFlushNext()
+	if request.Command == protocol.RequestCommandSwitch {
+		// A dedicated switch connection may carry no response until much later.
+		// Flush the VLESS header now so the peer can decode it without deadlock.
+		// Emit the same initial Vision padding as a regular Vision response.
+		if requestAddons.Flow == vless.XRV || requestAddons.Flow == vless.XTS {
+			if err := clientWriter.WriteMultiBuffer(buf.MultiBuffer{nil}); err != nil {
+				return errors.New("failed to write switch response padding").Base(err)
+			}
+		}
+		if err := bufferWriter.SetBuffered(false); err != nil {
+			return errors.New("failed to flush switch response header").Base(err)
+		}
+	}
 	link := &buf.Link{Reader: clientReader, Writer: clientWriter}
 
 	if request.Command == protocol.RequestCommandRvs {
@@ -662,9 +696,18 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	}
 
 	if request.Command == protocol.RequestCommandMux {
-		worker := multiplex.NewServerWorker(ctx, dispatch.DispatchLink, link)
+		var worker *multiplex.ServerWorker
+		if account.Flow == vless.XTS {
+			worker = multiplex.NewSwitchServerWorker(ctx, dispatch.DispatchLink, link)
+		} else {
+			worker = multiplex.NewServerWorker(ctx, dispatch.DispatchLink, link)
+		}
 		<-worker.WaitClosed()
 		return nil
+	}
+
+	if request.Command == protocol.RequestCommandSwitch {
+		return multiplex.AcceptSwitch(ctx, dispatch.DispatchLink, link, requestAddons)
 	}
 
 	if err := dispatch.DispatchLink(ctx, request.Destination(), link); err != nil {

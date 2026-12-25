@@ -30,10 +30,49 @@ message Account {
   repeated uint32 testseed = 9;
 }
 
+message Switch {
+  // Switch is enabled implicitly by flow "xtls-rprx-switch".
+  // Set enabled=false to keep the stream on multiplex after admission.
+  optional bool enabled = 1;
+  // Try to move a TCP stream to a dedicated connection after this many bytes.
+  // Unset uses the default; 0 disables the byte trigger.
+  optional uint32 afterBytes = 2;
+  // Or after this many milliseconds, whichever comes first.
+  // Unset uses the default; 0 disables the timer trigger.
+  optional uint32 afterDelayMs = 3;
+  // Timeout for the switch-request and ready handshake. A timeout falls back
+  // only when fallback is set and the server has not bound the dedicated
+  // connection yet; after binding, the stream fails closed.
+  uint32 timeoutMs = 4;
+  // Bound on data buffered while a switch is pending.
+  uint32 maxPendingBytes = 5;
+  // Keep using multiplex when the dedicated connection cannot be established.
+  bool fallback = 6;
+}
+
+message Plux {
+  // PLUX sends each XUDP datagram over multiple independent Mux carriers.
+  optional bool enabled = 1;
+  // Number of redundant carriers/copies (2..8).
+  uint32 connections = 2;
+  // Number of recently seen sequence numbers retained for duplicate detection.
+  uint32 dedupWindow = 3;
+  // Response packets buffered per direction.
+  uint32 queuePackets = 4;
+  // Idle timeout for a PLUX group, in milliseconds.
+  uint32 idleTimeoutMs = 5;
+  // Delay before reconnecting a failed carrier, in milliseconds.
+  uint32 retryIntervalMs = 6;
+  // Largest UDP payload accepted in one PLUX datagram.
+  uint32 maxPacketBytes = 7;
+}
+
 message Multiplex {
   int32 maxInnerConns = 1;
   int32 xudpMaxInnerConns = 2;
   string xudpProxyUDP443 = 3;
   int32 maxReuseTimes = 4;
   int32 xudpMaxReuseTimes = 5;
+  Switch switch = 6;
+  Plux plux = 7;
 }

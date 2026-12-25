@@ -94,12 +94,16 @@ type TrafficState struct {
 	UserUUID               []byte
 	NumberOfPacketToFilter int
 	EnableXtls             bool
-	IsTLS12orAbove         bool
-	IsTLS                  bool
-	Cipher                 uint16
-	RemainingServerHello   int32
-	Inbound                InboundState
-	Outbound               OutboundState
+	// DisableDirectCopy keeps Vision padding and commands but forbids replacing
+	// the underlying reader/writer with the raw connection. XTS runs inside a
+	// Mux/PLUX frame layer, so direct-copy bypass would corrupt the carrier.
+	DisableDirectCopy    bool
+	IsTLS12orAbove       bool
+	IsTLS                bool
+	Cipher               uint16
+	RemainingServerHello int32
+	Inbound              InboundState
+	Outbound             OutboundState
 }
 
 type InboundState struct {
@@ -245,7 +249,7 @@ func (w *VisionReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 		XtlsFilterTls(buffer, w.trafficState, w.ctx)
 	}
 
-	if *switchToDirectCopy {
+	if *switchToDirectCopy && !w.trafficState.DisableDirectCopy {
 		// XTLS Vision processes TLS-like conn's input and rawInput
 		if inputBuffer, err := buf.ReadFrom(w.input); err == nil && !inputBuffer.IsEmpty() {
 			buffer, _ = buf.MergeMulti(buffer, inputBuffer)
@@ -328,7 +332,7 @@ func (w *VisionWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		switchToDirectCopy = &w.trafficState.Inbound.DownlinkWriterDirectCopy
 	}
 
-	if *switchToDirectCopy {
+	if *switchToDirectCopy && !w.trafficState.DisableDirectCopy {
 		if inbound := session.InboundFromContext(w.ctx); inbound != nil {
 			if !w.isUplink && inbound.CanSpliceCopy == 2 {
 				spliceReadyInbound = inbound

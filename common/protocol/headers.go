@@ -16,11 +16,14 @@ const (
 	RequestCommandUDP = RequestCommand(0x02)
 	RequestCommandMux = RequestCommand(0x03)
 	RequestCommandRvs = RequestCommand(0x04)
+	// RequestCommandSwitch is a dedicated VLESS connection that takes over
+	// an existing Mux stream identified by the addons seed token.
+	RequestCommandSwitch = RequestCommand(0x05)
 )
 
 func (c RequestCommand) TransferType() TransferType {
 	switch c {
-	case RequestCommandTCP, RequestCommandMux, RequestCommandRvs:
+	case RequestCommandTCP, RequestCommandMux, RequestCommandRvs, RequestCommandSwitch:
 		return TransferTypeStream
 	case RequestCommandUDP:
 		return TransferTypePacket

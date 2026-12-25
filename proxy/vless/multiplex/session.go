@@ -32,6 +32,7 @@ type Session struct {
 	producer  sync.Mutex
 
 	writingResponse atomic.Bool
+	sw              *clientSwitch
 }
 
 const (
@@ -42,8 +43,10 @@ const (
 
 // NewSession prepares initiating metadata before any physical admission lock.
 func NewSession(ctx context.Context, link *buf.Link) *Session {
-	outbounds := session.OutboundsFromContext(ctx)
-	target := outbounds[len(outbounds)-1].Target
+	var target net.Destination
+	if outbounds := session.OutboundsFromContext(ctx); len(outbounds) > 0 {
+		target = outbounds[len(outbounds)-1].Target
+	}
 	s := &Session{
 		input: link.Reader, output: link.Writer, target: target,
 		globalID: xudp.GetGlobalID(ctx), first: true,
@@ -57,6 +60,33 @@ func NewSession(ctx context.Context, link *buf.Link) *Session {
 // Initiating input is serial; native server callbacks are serialized per offer.
 // Existing producers own DATA through direct physical admission.
 func (s *Session) WriteMultiBuffer(raw buf.MultiBuffer) error {
+	if s.sw != nil {
+		return s.sw.write(raw, s.writeMux)
+	}
+	if s.flow != nil && s.parent != nil && !s.parent.client {
+		s.producer.Lock()
+		defer s.producer.Unlock()
+		x := s.flow
+		x.access.Lock()
+		sink := x.switchSink
+		x.access.Unlock()
+		if sink != nil {
+			return sink.enqueue(raw, x.limit)
+		}
+		return s.writeMuxLocked(raw)
+	}
+	return s.writeMux(raw)
+}
+
+func (s *Session) writeMux(raw buf.MultiBuffer) error {
+	if !s.parent.client {
+		s.producer.Lock()
+		defer s.producer.Unlock()
+	}
+	return s.writeMuxLocked(raw)
+}
+
+func (s *Session) writeMuxLocked(raw buf.MultiBuffer) error {
 	c := s.parent
 	c.RLock()
 	live := !c.Closed() && s.phase == outputOpen && c.sessions[s.ID] == s
@@ -64,10 +94,6 @@ func (s *Session) WriteMultiBuffer(raw buf.MultiBuffer) error {
 	if !live {
 		buf.ReleaseMulti(raw)
 		return io.ErrClosedPipe
-	}
-	if !c.client {
-		s.producer.Lock()
-		defer s.producer.Unlock()
 	}
 	defer func() { buf.ReleaseMulti(raw) }()
 	for {
@@ -149,6 +175,14 @@ func (s *Session) seal(failed, local bool) {
 // producer or carrier sender owns END; the first local failure flag is immutable.
 func (s *Session) closeLocked(x *inboundFlow, failed, local bool) {
 	c := s.parent
+	if x != nil && x.switchSink != nil {
+		sink := x.switchSink
+		if failed {
+			sink.abort(io.ErrClosedPipe)
+		} else {
+			sink.finish()
+		}
+	}
 	first := s.phase != outputDone
 	// A borrowed peer pointer must not rewrite a client's first terminal state.
 	if !first && (local || c.client) {
@@ -168,6 +202,9 @@ func (s *Session) closeLocked(x *inboundFlow, failed, local bool) {
 		delete(c.sessions, s.ID)
 	}
 	if first {
+		if s.sw != nil {
+			s.sw.markClosed()
+		}
 		if s.done != nil {
 			close(s.done)
 		}

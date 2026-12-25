@@ -16,7 +16,7 @@ import (
 
 func EncodeHeaderAddons(buffer *buf.Buffer, addons *Addons) error {
 	switch addons.Flow {
-	case vless.XRV:
+	case vless.XRV, vless.XTS:
 		bytes, err := proto.Marshal(addons)
 		if err != nil {
 			return errors.New("failed to marshal addons protobuf value").Base(err)
@@ -67,7 +67,7 @@ func EncodeBodyAddons(writer buf.Writer, request *protocol.RequestHeader, reques
 	if request.Command == protocol.RequestCommandUDP {
 		return NewMultiLengthPacketWriter(writer)
 	}
-	if requestAddons.Flow == vless.XRV {
+	if requestAddons.Flow == vless.XRV || requestAddons.Flow == vless.XTS {
 		return proxy.NewVisionWriter(writer, state, isUplink, context, conn, ob, request.User.Account.(*vless.MemoryAccount).Testseed)
 	}
 	return writer

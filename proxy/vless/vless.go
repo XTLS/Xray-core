@@ -16,6 +16,9 @@ import (
 const (
 	None = "none"
 	XRV  = "xtls-rprx-vision"
+	// XTS is the switch flow: streams start on VLESS Multiplex and can move
+	// to dedicated TCP connections; XUDP gains PLUX redundant carriers.
+	XTS = "xtls-rprx-switch"
 )
 
 // Old TLS lib holds bytes.Buffer, but new TLS lib holds *bytes.Buffer

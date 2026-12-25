@@ -117,7 +117,31 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 			})
 	}
 
-	if config.Multiplex != nil {
+	flow := a.Flow
+	if flow == vless.XTS || flow == vless.XTS+"-udp443" {
+		flow = vless.XTS
+	}
+	if flow == vless.XTS {
+		switchConfig, err := vless.NormalizeForFlow(config.Multiplex, vless.XTS)
+		if err != nil {
+			return nil, err
+		}
+		network := ""
+		if streamSettings != nil {
+			network = streamSettings.ProtocolName
+		}
+		handler.multiplex = multiplex.NewSwitchClient(handler.ctx, switchConfig, network,
+			func(ctx context.Context) (context.Context, *buf.Link, error) {
+				return handler.process(ctx, nil, protocol.RequestCommandMux)
+			},
+			func(ctx context.Context, token []byte, target net.Destination) (context.Context, *buf.Link, error) {
+				ctx = multiplex.ContextWithSwitchToken(ctx, token)
+				ob := &session.Outbound{Target: target}
+				handler.parent.SetOutboundGateway(ctx, ob)
+				ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
+				return handler.process(ctx, nil, protocol.RequestCommandSwitch)
+			})
+	} else if config.Multiplex != nil {
 		network := ""
 		if streamSettings != nil {
 			network = streamSettings.ProtocolName
@@ -152,9 +176,17 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.RequestCommand) (nativeCtx context.Context, nativeLink *buf.Link, err error) {
 	native := command != 0
 	if native {
-		ob := &session.Outbound{Target: h.server.Destination}
-		h.parent.SetOutboundGateway(ctx, ob)
-		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
+		var ob *session.Outbound
+		if command == protocol.RequestCommandSwitch {
+			if existing := session.OutboundsFromContext(ctx); len(existing) > 0 && existing[len(existing)-1].Target.IsValid() {
+				ob = existing[len(existing)-1]
+			}
+		}
+		if ob == nil {
+			ob = &session.Outbound{Target: h.server.Destination}
+			h.parent.SetOutboundGateway(ctx, ob)
+			ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	var rawConn stat.Connection
@@ -273,17 +305,22 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 			request.Command = protocol.RequestCommandUDP
 		}
 		request.Address, request.Port = target.Address, target.Port
+	} else if command == protocol.RequestCommandSwitch {
+		request.Address, request.Port = target.Address, target.Port
 	}
 
 	requestAddons := &encoding.Addons{
 		Flow: account.Flow,
+	}
+	if command == protocol.RequestCommandSwitch {
+		requestAddons.Seed = multiplex.SwitchTokenFromContext(ctx)
 	}
 
 	var input *bytes.Reader
 	var rawInput **bytes.Buffer
 	switch requestAddons.Flow {
 	case vless.XRV + "-udp443":
-		requestAddons.Flow = requestAddons.Flow[:16]
+		requestAddons.Flow = requestAddons.Flow[:len(vless.XRV)]
 		fallthrough
 	case vless.XRV:
 		ob.CanSpliceCopy = 2
@@ -309,6 +346,13 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		default:
 			panic("unknown VLESS request command")
 		}
+	case vless.XTS + "-udp443":
+		requestAddons.Flow = vless.XTS
+		fallthrough
+	case vless.XTS:
+		// Keep Vision-style padding, but never splice: Mux/PLUX framing is
+		// processed above this connection.
+		ob.CanSpliceCopy = 0
 	default:
 		ob.CanSpliceCopy = 3
 	}
@@ -316,7 +360,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 	sessionPolicy := h.policyManager.ForLevel(request.User.Level)
 	timer = signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 
-	if requestAddons.Flow == vless.XRV {
+	if requestAddons.Flow == vless.XRV || requestAddons.Flow == vless.XTS {
 		if outerTLS, ok := iConn.(interface {
 			tls.Interface
 			ConnectionState() gotls.ConnectionState
@@ -331,7 +375,10 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 	}
 
 	trafficState := proxy.NewTrafficState(account.ID.Bytes())
-	singleXUDP := request.Command == protocol.RequestCommandUDP && (requestAddons.Flow == vless.XRV || request.Port != 53 && request.Port != 443)
+	if requestAddons.Flow == vless.XTS {
+		trafficState.DisableDirectCopy = true
+	}
+	singleXUDP := request.Command == protocol.RequestCommandUDP && (requestAddons.Flow == vless.XRV || requestAddons.Flow == vless.XTS || request.Port != 53 && request.Port != 443)
 	if singleXUDP {
 		request.Command = protocol.RequestCommandMux
 	}
@@ -355,11 +402,11 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 
 		// default: serverReader := buf.NewReader(conn)
 		serverReader := encoding.DecodeBodyAddons(conn, request, responseAddons)
-		if requestAddons.Flow == vless.XRV {
+		if requestAddons.Flow == vless.XRV || requestAddons.Flow == vless.XTS {
 			serverReader = proxy.NewVisionReader(serverReader, trafficState, false, ctx, conn, input, rawInput, ob)
 		}
 		if singleXUDP {
-			if requestAddons.Flow == vless.XRV {
+			if requestAddons.Flow == vless.XRV || requestAddons.Flow == vless.XTS {
 				serverReader = xudp.NewPacketReader(&buf.BufferedReader{Reader: serverReader})
 			} else {
 				serverReader = xudp.NewPacketReader(conn)
@@ -371,9 +418,12 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 
 	if native {
 		bufferWriter.SetFlushNext()
-		if request.Command == protocol.RequestCommandRvs {
+		if request.Command == protocol.RequestCommandRvs || request.Command == protocol.RequestCommandSwitch {
 			timer.Update()
-			if requestAddons.Flow == vless.XRV {
+			if requestAddons.Flow == vless.XRV || requestAddons.Flow == vless.XTS {
+				// Reuse Vision's normal initial padding so the VLESS header of
+				// a dedicated switch connection has the same camouflage as a
+				// regular Vision request with no first payload.
 				if err := serverWriter.WriteMultiBuffer(buf.MultiBuffer{nil}); err != nil {
 					return nil, nil, err
 				}
@@ -433,7 +483,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 			return err
 		}
 
-		if requestAddons.Flow == vless.XRV {
+		if requestAddons.Flow == vless.XRV || requestAddons.Flow == vless.XTS {
 			err = encoding.XtlsRead(serverReader, clientWriter, timer, conn, trafficState, false, ctx)
 		} else {
 			// from serverReader.ReadMultiBuffer to clientWriter.WriteMultiBuffer

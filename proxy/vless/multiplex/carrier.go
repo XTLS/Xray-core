@@ -202,6 +202,33 @@ func (c *carrier) readFrame(ctx context.Context, meta *FrameMetadata, reader *bu
 		if accept != nil {
 			return accept(session.ContextWithIsReverseMux(ctx, false), meta, reader)
 		}
+	case SessionStatusSwitchRequest:
+		if c.client {
+			return errors.New("unexpected switch request on client carrier")
+		}
+		if accept != nil {
+			return accept(ctx, meta, reader)
+		}
+		return errors.New("switch request without handler")
+	case SessionStatusSwitchAck, SessionStatusSwitchReady, SessionStatusSwitchCancel:
+		if !c.client {
+			return errors.New("unexpected switch control status on server carrier")
+		}
+		c.RLock()
+		s := c.sessions[meta.SessionID]
+		c.RUnlock()
+		if s != nil {
+			s.onSwitchControl(meta)
+		}
+		return nil
+	case SessionStatusPlux, SessionStatusPluxClose:
+		if c.client {
+			return errors.New("unexpected PLUX frame on client Mux carrier")
+		}
+		if accept != nil {
+			return accept(ctx, meta, reader)
+		}
+		return errors.New("PLUX frame without handler")
 	case SessionStatusKeep:
 		if !data {
 			return nil
