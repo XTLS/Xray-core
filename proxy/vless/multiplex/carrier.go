@@ -155,9 +155,21 @@ func (c *carrier) controlLoop() {
 
 // No logical lock spans physical I/O or a codec/address callback.
 func (c *carrier) writeAndUnlock(frames buf.MultiBuffer, err error) error {
-	if err != nil || c.Closed() {
+	if c.Closed() {
 		buf.ReleaseMulti(frames)
-	} else if len(frames) != 0 {
+		if err == nil {
+			err = io.ErrClosedPipe
+		}
+		c.writeMutex.Unlock()
+		return err
+	}
+	if err != nil {
+		buf.ReleaseMulti(frames)
+		c.cancel(err)
+		c.writeMutex.Unlock()
+		return err
+	}
+	if len(frames) != 0 {
 		if r, ok := c.link.Reader.(*responseReader); ok {
 			r.activity.Update()
 		}

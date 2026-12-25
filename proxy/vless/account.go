@@ -189,7 +189,7 @@ func NormalizeForFlow(config *Multiplex, flow string) (*Multiplex, error) {
 	if err := validateMultiplexPools(config); err != nil {
 		return nil, err
 	}
-	if flow == XTS {
+	if flow == XTS || flow == XTS+"-udp443" {
 		if config.MaxInnerConns == 0 {
 			config.MaxInnerConns = 128
 		}
@@ -202,8 +202,12 @@ func NormalizeForFlow(config *Multiplex, flow string) (*Multiplex, error) {
 		if config.XudpMaxReuseTimes == 0 {
 			config.XudpMaxReuseTimes = 1024
 		}
-		if config.XudpProxyUDP443 == "" {
+		if flow == XTS+"-udp443" {
+			config.XudpProxyUDP443 = "allow"
+		} else if config.XudpProxyUDP443 == "" {
 			config.XudpProxyUDP443 = "reject"
+		} else if config.XudpProxyUDP443 == "skip" {
+			return nil, errors.New(`xtls-rprx-switch doesn't support "xudpProxyUDP443":"skip"`)
 		}
 		if config.Switch == nil {
 			config.Switch = &Switch{}

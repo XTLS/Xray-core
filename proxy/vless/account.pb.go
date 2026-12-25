@@ -185,26 +185,15 @@ func (x *Account) GetTestseed() []uint32 {
 }
 
 type Switch struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Switch is enabled implicitly by flow "xtls-rprx-switch".
-	// Set enabled=false to keep the stream on multiplex after admission.
-	Enabled *bool `protobuf:"varint,1,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
-	// Try to move a TCP stream to a dedicated connection after this many bytes.
-	// Unset uses the default; 0 disables the byte trigger.
-	AfterBytes *uint32 `protobuf:"varint,2,opt,name=afterBytes,proto3,oneof" json:"afterBytes,omitempty"`
-	// Or after this many milliseconds, whichever comes first.
-	// Unset uses the default; 0 disables the timer trigger.
-	AfterDelayMs *uint32 `protobuf:"varint,3,opt,name=afterDelayMs,proto3,oneof" json:"afterDelayMs,omitempty"`
-	// Timeout for the switch-request and ready handshake. A timeout falls back
-	// only when fallback is set and the server has not bound the dedicated
-	// connection yet; after binding, the stream fails closed.
-	TimeoutMs uint32 `protobuf:"varint,4,opt,name=timeoutMs,proto3" json:"timeoutMs,omitempty"`
-	// Bound on data buffered while a switch is pending.
-	MaxPendingBytes uint32 `protobuf:"varint,5,opt,name=maxPendingBytes,proto3" json:"maxPendingBytes,omitempty"`
-	// Keep using multiplex when the dedicated connection cannot be established.
-	Fallback      bool `protobuf:"varint,6,opt,name=fallback,proto3" json:"fallback,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Enabled         *bool                  `protobuf:"varint,1,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
+	AfterBytes      *uint32                `protobuf:"varint,2,opt,name=afterBytes,proto3,oneof" json:"afterBytes,omitempty"`
+	AfterDelayMs    *uint32                `protobuf:"varint,3,opt,name=afterDelayMs,proto3,oneof" json:"afterDelayMs,omitempty"`
+	TimeoutMs       uint32                 `protobuf:"varint,4,opt,name=timeoutMs,proto3" json:"timeoutMs,omitempty"`
+	MaxPendingBytes uint32                 `protobuf:"varint,5,opt,name=maxPendingBytes,proto3" json:"maxPendingBytes,omitempty"`
+	Fallback        bool                   `protobuf:"varint,6,opt,name=fallback,proto3" json:"fallback,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *Switch) Reset() {
@@ -280,23 +269,16 @@ func (x *Switch) GetFallback() bool {
 }
 
 type Plux struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// PLUX sends each XUDP datagram over multiple independent Mux carriers.
-	Enabled *bool `protobuf:"varint,1,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
-	// Number of redundant carriers/copies (2..8).
-	Connections uint32 `protobuf:"varint,2,opt,name=connections,proto3" json:"connections,omitempty"`
-	// Number of recently seen sequence numbers retained for duplicate detection.
-	DedupWindow uint32 `protobuf:"varint,3,opt,name=dedupWindow,proto3" json:"dedupWindow,omitempty"`
-	// Response packets buffered per direction.
-	QueuePackets uint32 `protobuf:"varint,4,opt,name=queuePackets,proto3" json:"queuePackets,omitempty"`
-	// Idle timeout for a PLUX group, in milliseconds.
-	IdleTimeoutMs uint32 `protobuf:"varint,5,opt,name=idleTimeoutMs,proto3" json:"idleTimeoutMs,omitempty"`
-	// Delay before reconnecting a failed carrier, in milliseconds.
-	RetryIntervalMs uint32 `protobuf:"varint,6,opt,name=retryIntervalMs,proto3" json:"retryIntervalMs,omitempty"`
-	// Largest UDP payload accepted in one PLUX datagram.
-	MaxPacketBytes uint32 `protobuf:"varint,7,opt,name=maxPacketBytes,proto3" json:"maxPacketBytes,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Enabled         *bool                  `protobuf:"varint,1,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
+	Connections     uint32                 `protobuf:"varint,2,opt,name=connections,proto3" json:"connections,omitempty"`
+	DedupWindow     uint32                 `protobuf:"varint,3,opt,name=dedupWindow,proto3" json:"dedupWindow,omitempty"`
+	QueuePackets    uint32                 `protobuf:"varint,4,opt,name=queuePackets,proto3" json:"queuePackets,omitempty"`
+	IdleTimeoutMs   uint32                 `protobuf:"varint,5,opt,name=idleTimeoutMs,proto3" json:"idleTimeoutMs,omitempty"`
+	RetryIntervalMs uint32                 `protobuf:"varint,6,opt,name=retryIntervalMs,proto3" json:"retryIntervalMs,omitempty"`
+	MaxPacketBytes  uint32                 `protobuf:"varint,7,opt,name=maxPacketBytes,proto3" json:"maxPacketBytes,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *Plux) Reset() {

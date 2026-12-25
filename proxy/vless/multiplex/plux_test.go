@@ -1,7 +1,9 @@
 package multiplex
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"sync"
@@ -706,5 +708,103 @@ func TestPluxKeepaliveKeepsAllGroupsAlive(t *testing.T) {
 	}
 	for _, g := range p.groups {
 		g.cancel()
+	}
+}
+
+func TestPluxLongDomainControlFrames(t *testing.T) {
+	target := net.UDPDestination(net.DomainAddress(stringsRepeat("k", 255)), 5353)
+	global := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
+	group := [8]byte{8, 7, 6, 5, 4, 3, 2, 1}
+	for _, status := range []SessionStatus{SessionStatusPlux, SessionStatusPluxClose} {
+		var frame []byte
+		var err error
+		if status == SessionStatusPlux {
+			frame, err = encodePluxKeepalive(target, global, group)
+		} else {
+			frame, err = encodePluxClose(target, global, group)
+		}
+		if err != nil {
+			t.Fatalf("status %d: %v", status, err)
+		}
+		reader := bytes.NewReader(frame)
+		var meta FrameMetadata
+		if err := meta.Unmarshal(reader, false); err != nil {
+			t.Fatalf("status %d decode: %v", status, err)
+		}
+		if meta.SessionStatus != status || meta.Target != target || meta.GlobalID != global || meta.GroupID != group || meta.PluxSeq != 0 {
+			t.Fatalf("status %d metadata mismatch: %+v", status, meta)
+		}
+		if rest, err := io.ReadAll(reader); err != nil || len(rest) != 0 {
+			t.Fatalf("status %d tail: %x, err = %v", status, rest, err)
+		}
+	}
+}
+
+func TestPluxEncodeLongDomainPayload(t *testing.T) {
+	domain := stringsRepeat("a", 255)
+	target := net.UDPDestination(net.DomainAddress(domain), 5353)
+	global := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
+	group := [8]byte{8, 7, 6, 5, 4, 3, 2, 1}
+	for _, n := range []int{0, 700, 734, 735, 800, 896, 1024, 8192} {
+		payload := bytes.Repeat([]byte{'z'}, n)
+		frame, err := encodePluxFrame(SessionStatusPlux, target, global, group, 7, payload)
+		if err != nil {
+			t.Fatalf("payload %d: %v", n, err)
+		}
+		reader := bytes.NewReader(frame)
+		var meta FrameMetadata
+		if err := meta.Unmarshal(reader, false); err != nil {
+			t.Fatalf("payload %d decode: %v", n, err)
+		}
+		if meta.Target != target || meta.GlobalID != global || meta.GroupID != group || meta.PluxSeq != 7 {
+			t.Fatalf("payload %d metadata mismatch: %+v", n, meta)
+		}
+		rest, err := io.ReadAll(reader)
+		if err != nil {
+			t.Fatalf("payload %d tail: %v", n, err)
+		}
+		if len(rest) != n+2 || binary.BigEndian.Uint16(rest[:2]) != uint16(n) || !bytes.Equal(rest[2:], payload) {
+			t.Fatalf("payload %d tail length %d", n, len(rest))
+		}
+	}
+}
+
+func TestPluxLongDomainPacketRoundTrip(t *testing.T) {
+	target := net.UDPDestination(net.DomainAddress(stringsRepeat("d", 255)), 5353)
+	cfg := pluxTestConfig(2, 8192, 60000)
+	env := newPluxTestEnv(t, testUserID, target, cfg, "", func(p string) []string {
+		return []string{p}
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := env.client.Dispatch(env.ctx, env.app.link)
+		done <- err
+	}()
+	waitUntil(t, 3*time.Second, "two PLUX carriers", func() bool { return env.opened.Load() == 2 })
+
+	payload := stringsRepeat("P", 800)
+	b := buf.NewWithSize(int32(len(payload)))
+	if _, err := b.WriteString(payload); err != nil {
+		b.Release()
+		t.Fatal(err)
+	}
+	if err := env.app.inW.WriteMultiBuffer(buf.MultiBuffer{b}); err != nil {
+		t.Fatal(err)
+	}
+	env.app.waitData(t, payload, 5*time.Second)
+	env.app.expectNoData(t, 100*time.Millisecond)
+	if got := env.log.calls.Load(); got != 1 {
+		t.Fatalf("server dispatched %d packets, want 1", got)
+	}
+	if err := env.app.closeInput(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Dispatch returned %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Dispatch did not finish")
 	}
 }

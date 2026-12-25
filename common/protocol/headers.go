@@ -12,16 +12,15 @@ import (
 type RequestCommand byte
 
 const (
-	RequestCommandTCP    = RequestCommand(0x01)
-	RequestCommandUDP    = RequestCommand(0x02)
-	RequestCommandMux    = RequestCommand(0x03)
-	RequestCommandRvs    = RequestCommand(0x04)
-	RequestCommandSwitch = RequestCommand(0x05)
+	RequestCommandTCP = RequestCommand(0x01)
+	RequestCommandUDP = RequestCommand(0x02)
+	RequestCommandMux = RequestCommand(0x03)
+	RequestCommandRvs = RequestCommand(0x04)
 )
 
 func (c RequestCommand) TransferType() TransferType {
 	switch c {
-	case RequestCommandTCP, RequestCommandMux, RequestCommandRvs, RequestCommandSwitch:
+	case RequestCommandTCP, RequestCommandMux, RequestCommandRvs:
 		return TransferTypeStream
 	case RequestCommandUDP:
 		return TransferTypePacket

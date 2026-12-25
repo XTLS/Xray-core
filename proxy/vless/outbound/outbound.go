@@ -122,7 +122,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		flow = vless.XTS
 	}
 	if flow == vless.XTS {
-		switchConfig, err := vless.NormalizeForFlow(config.Multiplex, vless.XTS)
+		switchConfig, err := vless.NormalizeForFlow(config.Multiplex, a.Flow)
 		if err != nil {
 			return nil, err
 		}
@@ -139,7 +139,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 				ob := &session.Outbound{Target: target}
 				handler.parent.SetOutboundGateway(ctx, ob)
 				ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
-				return handler.process(ctx, nil, protocol.RequestCommandSwitch)
+				return handler.process(ctx, nil, protocol.RequestCommandTCP)
 			})
 	} else if config.Multiplex != nil {
 		network := ""
@@ -177,7 +177,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 	native := command != 0
 	if native {
 		var ob *session.Outbound
-		if command == protocol.RequestCommandSwitch {
+		if command == protocol.RequestCommandTCP {
 			if existing := session.OutboundsFromContext(ctx); len(existing) > 0 && existing[len(existing)-1].Target.IsValid() {
 				ob = existing[len(existing)-1]
 			}
@@ -305,15 +305,12 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 			request.Command = protocol.RequestCommandUDP
 		}
 		request.Address, request.Port = target.Address, target.Port
-	} else if command == protocol.RequestCommandSwitch {
+	} else if command == protocol.RequestCommandTCP {
 		request.Address, request.Port = target.Address, target.Port
 	}
 
 	requestAddons := &encoding.Addons{
 		Flow: account.Flow,
-	}
-	if command == protocol.RequestCommandSwitch {
-		requestAddons.Seed = multiplex.SwitchTokenFromContext(ctx)
 	}
 
 	var input *bytes.Reader
@@ -416,9 +413,22 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 
 	if native {
 		bufferWriter.SetFlushNext()
-		if request.Command == protocol.RequestCommandRvs || request.Command == protocol.RequestCommandSwitch {
+		if request.Command == protocol.RequestCommandRvs || requestAddons.Flow == vless.XTS && request.Command == protocol.RequestCommandTCP {
 			timer.Update()
-			if requestAddons.Flow == vless.XRV || requestAddons.Flow == vless.XTS {
+			if requestAddons.Flow == vless.XTS && request.Command == protocol.RequestCommandTCP {
+				token := multiplex.SwitchTokenFromContext(ctx)
+				if len(token) != 8 {
+					return nil, nil, errors.New("missing switch token")
+				}
+				b := buf.NewWithSize(8)
+				if _, err := b.Write(token); err != nil {
+					b.Release()
+					return nil, nil, err
+				}
+				if err := serverWriter.WriteMultiBuffer(buf.MultiBuffer{b}); err != nil {
+					return nil, nil, err
+				}
+			} else if requestAddons.Flow == vless.XRV || requestAddons.Flow == vless.XTS {
 				if err := serverWriter.WriteMultiBuffer(buf.MultiBuffer{nil}); err != nil {
 					return nil, nil, err
 				}

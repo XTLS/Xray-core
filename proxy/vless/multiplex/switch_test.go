@@ -776,9 +776,9 @@ func TestSwitchOpenKeepsLinkContext(c *testing.T) {
 func TestSwitchOpenTimeoutCancelsDial(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var got context.Context
+	gotCh := make(chan context.Context, 1)
 	client := &Client{openSwitch: func(c context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
-		got = c
+		gotCh <- c
 		<-c.Done()
 		return c, nil, c.Err()
 	}}
@@ -790,6 +790,7 @@ func TestSwitchOpenTimeoutCancelsDial(t *testing.T) {
 	if time.Since(start) > 2*time.Second {
 		t.Fatal("open did not respect the timeout")
 	}
+	got := <-gotCh
 	if got == nil || got.Err() == nil {
 		t.Fatal("dial context was not canceled")
 	}

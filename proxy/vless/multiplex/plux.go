@@ -520,7 +520,9 @@ func (c *pluxCarrier) run(ctx context.Context) {
 		})
 		readerDone := make(chan error, 1)
 		go func() {
-			readerDone <- c.readLink(dctx, link)
+			err := c.readLink(dctx, link)
+			dcancel()
+			readerDone <- err
 		}()
 		linkErr := c.writeLoop(ctx, link, readerDone)
 		stop()
@@ -610,13 +612,15 @@ func (c *pluxCarrier) writeLoop(ctx context.Context, link *buf.Link, readerDone 
 			}
 		case <-c.closeWake:
 		case f := <-c.queue:
+			if f.g != nil && f.g.closing.Load() {
+				f.g.pending.Add(-1)
+				continue
+			}
+			err := c.writeFrames(link, [][]byte{f.data})
 			if f.g != nil {
 				f.g.pending.Add(-1)
-				if f.g.closing.Load() {
-					continue
-				}
 			}
-			if err := c.writeFrames(link, [][]byte{f.data}); err != nil {
+			if err != nil {
 				return err
 			}
 		}
@@ -735,6 +739,8 @@ func pluxDest(def net.Destination, b *buf.Buffer) (net.Destination, bool) {
 	return d, true
 }
 
+const pluxFrameOverhead = 292
+
 func encodePluxFrame(status SessionStatus, target net.Destination, globalID, groupID [8]byte, seq uint64, payload []byte) ([]byte, error) {
 	target, ok := pluxDest(target, nil)
 	if !ok {
@@ -751,7 +757,7 @@ func encodePluxFrame(status SessionStatus, target net.Destination, globalID, gro
 		GroupID:       groupID,
 		PluxSeq:       seq,
 	}
-	frame := buf.NewWithSize(int32(len(payload)) + 128)
+	frame := buf.NewWithSize(int32(len(payload)) + pluxFrameOverhead)
 	if err := meta.WriteTo(frame); err != nil {
 		frame.Release()
 		return nil, err
@@ -784,7 +790,7 @@ func encodePluxKeepalive(target net.Destination, globalID, groupID [8]byte) ([]b
 		GlobalID:      globalID,
 		GroupID:       groupID,
 	}
-	frame := buf.NewWithSize(256)
+	frame := buf.NewWithSize(pluxFrameOverhead)
 	if err := meta.WriteTo(frame); err != nil {
 		frame.Release()
 		return nil, err
@@ -805,7 +811,7 @@ func encodePluxClose(target net.Destination, globalID, groupID [8]byte) ([]byte,
 		GlobalID:      globalID,
 		GroupID:       groupID,
 	}
-	frame := buf.NewWithSize(256)
+	frame := buf.NewWithSize(pluxFrameOverhead)
 	if err := meta.WriteTo(frame); err != nil {
 		frame.Release()
 		return nil, err

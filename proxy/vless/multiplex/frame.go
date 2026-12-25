@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"io"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/bitmask"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -44,20 +43,15 @@ var addrParser = xudp.AddrParser
 
 /*
 Frame format
-2 bytes - metadata length (excluding these two bytes)
+2 bytes - length
 2 bytes - session id
-1 byte  - status
-1 byte  - option
+1 bytes - status
+1 bytes - option
 
-Status-specific metadata:
-  New            network + address + port, optional inbound endpoints / GlobalID
-  SwitchRequest  4-byte pending byte limit (absent in older peers => 0/default)
-  SwitchAck      8-byte one-time switch token
-  Plux/PluxClose network + address + port, GlobalID [8], GroupID [8], sequence [8]
+1 byte - network
+2 bytes - port
+n bytes - address
 
-For New UDP/Plux frames an optional 2-byte payload length and payload follow
-the metadata; other stream statuses carry payload bytes as indicated by
-OptionData and the session target.
 */
 
 type FrameMetadata struct {
@@ -74,45 +68,70 @@ type FrameMetadata struct {
 }
 
 func (f FrameMetadata) WriteTo(b *buf.Buffer) error {
+	if b.Available() < 4 {
+		return buf.ErrBufferFull
+	}
 	lenBytes := b.Extend(2)
 
 	len0 := b.Len()
 	sessionBytes := b.Extend(2)
 	binary.BigEndian.PutUint16(sessionBytes, f.SessionID)
 
-	common.Must(b.WriteByte(byte(f.SessionStatus)))
-	common.Must(b.WriteByte(byte(f.Option)))
+	if err := b.WriteByte(byte(f.SessionStatus)); err != nil {
+		return err
+	}
+	if err := b.WriteByte(byte(f.Option)); err != nil {
+		return err
+	}
 
 	switch f.SessionStatus {
 	case SessionStatusSwitchAck:
-		b.Write(f.Token[:])
+		if _, err := b.Write(f.Token[:]); err != nil {
+			return err
+		}
 	case SessionStatusSwitchRequest:
 		var limit [4]byte
 		binary.BigEndian.PutUint32(limit[:], f.PendingLimit)
-		b.Write(limit[:])
+		if _, err := b.Write(limit[:]); err != nil {
+			return err
+		}
 	case SessionStatusPlux, SessionStatusPluxClose:
 		switch f.Target.Network {
 		case net.Network_TCP:
-			common.Must(b.WriteByte(byte(TargetNetworkTCP)))
+			if err := b.WriteByte(byte(TargetNetworkTCP)); err != nil {
+				return err
+			}
 		case net.Network_UDP:
-			common.Must(b.WriteByte(byte(TargetNetworkUDP)))
+			if err := b.WriteByte(byte(TargetNetworkUDP)); err != nil {
+				return err
+			}
 		default:
 			return errors.New("invalid PLUX target network")
 		}
 		if err := addrParser.WriteAddressPort(b, f.Target.Address, f.Target.Port); err != nil {
 			return err
 		}
-		b.Write(f.GlobalID[:])
-		b.Write(f.GroupID[:])
+		if _, err := b.Write(f.GlobalID[:]); err != nil {
+			return err
+		}
+		if _, err := b.Write(f.GroupID[:]); err != nil {
+			return err
+		}
 		var seq [8]byte
 		binary.BigEndian.PutUint64(seq[:], f.PluxSeq)
-		b.Write(seq[:])
+		if _, err := b.Write(seq[:]); err != nil {
+			return err
+		}
 	case SessionStatusNew:
 		switch f.Target.Network {
 		case net.Network_TCP:
-			common.Must(b.WriteByte(byte(TargetNetworkTCP)))
+			if err := b.WriteByte(byte(TargetNetworkTCP)); err != nil {
+				return err
+			}
 		case net.Network_UDP:
-			common.Must(b.WriteByte(byte(TargetNetworkUDP)))
+			if err := b.WriteByte(byte(TargetNetworkUDP)); err != nil {
+				return err
+			}
 		}
 		if err := addrParser.WriteAddressPort(b, f.Target.Address, f.Target.Port); err != nil {
 			return err
@@ -122,18 +141,26 @@ func (f FrameMetadata) WriteTo(b *buf.Buffer) error {
 				if dst.Network != net.Network_TCP && dst.Network != net.Network_UDP {
 					break
 				}
-				common.Must(b.WriteByte(byte(dst.Network - 1)))
+				if err := b.WriteByte(byte(dst.Network - 1)); err != nil {
+					return err
+				}
 				if err := addrParser.WriteAddressPort(b, dst.Address, dst.Port); err != nil {
 					return err
 				}
 			}
-		} else if b.UDP != nil { // make sure it's user's proxy request
-			b.Write(f.GlobalID[:]) // no need to check whether it's empty
+		} else if b.UDP != nil {
+			if _, err := b.Write(f.GlobalID[:]); err != nil {
+				return err
+			}
 		}
 	default:
 		if b.UDP != nil {
-			b.WriteByte(byte(TargetNetworkUDP))
-			addrParser.WriteAddressPort(b, b.UDP.Address, b.UDP.Port)
+			if err := b.WriteByte(byte(TargetNetworkUDP)); err != nil {
+				return err
+			}
+			if err := addrParser.WriteAddressPort(b, b.UDP.Address, b.UDP.Port); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -159,9 +186,10 @@ func (f *FrameMetadata) UnmarshalFromBuffer(b *buf.Buffer, readSourceAndLocal bo
 		return errors.New("insufficient buffer: ", b.Len())
 	}
 
-	f.SessionID = binary.BigEndian.Uint16(b.BytesTo(2))
-	f.SessionStatus = SessionStatus(b.Byte(2))
-	f.Option = bitmask.Byte(b.Byte(3))
+	sid := binary.BigEndian.Uint16(b.BytesTo(2))
+	status := SessionStatus(b.Byte(2))
+	option := bitmask.Byte(b.Byte(3))
+	*f = FrameMetadata{SessionID: sid, SessionStatus: status, Option: option}
 	f.Target.Network = net.Network_Unknown
 
 	if f.SessionStatus == SessionStatusSwitchAck {

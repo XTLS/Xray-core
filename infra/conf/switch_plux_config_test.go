@@ -266,3 +266,32 @@ func TestNormalizeConfigDoesNotMutatePools(t *testing.T) {
 		t.Fatalf("NormalizeConfig mutated caller: %+v", cfg)
 	}
 }
+
+func TestNormalizeForFlowXTSUDP443Policy(t *testing.T) {
+	m, err := vless.NormalizeForFlow(nil, vless.XTS+"-udp443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.XudpProxyUDP443 != "allow" {
+		t.Fatalf("XTS-udp443 default = %q", m.XudpProxyUDP443)
+	}
+	for _, config := range []*vless.Multiplex{
+		{XudpProxyUDP443: "reject"},
+		{XudpProxyUDP443: "skip"},
+	} {
+		normalized, err := vless.NormalizeForFlow(config, vless.XTS+"-udp443")
+		if err != nil {
+			t.Fatalf("%+v: %v", config, err)
+		}
+		if normalized.XudpProxyUDP443 != "allow" || normalized == config || config.XudpProxyUDP443 == "allow" {
+			t.Fatalf("%+v normalized to %+v", config, normalized)
+		}
+	}
+	if _, err := vless.NormalizeForFlow(&vless.Multiplex{XudpProxyUDP443: "skip"}, vless.XTS); err == nil {
+		t.Fatal("XTS accepted skip UDP443 policy")
+	}
+	m, err = vless.NormalizeForFlow(&vless.Multiplex{XudpProxyUDP443: "allow"}, vless.XTS)
+	if err != nil || m.XudpProxyUDP443 != "allow" {
+		t.Fatalf("XTS allow = %+v, %v", m, err)
+	}
+}

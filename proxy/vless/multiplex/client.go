@@ -263,7 +263,7 @@ func writeFirstPayload(s *Session) error {
 func fetchInput(ctx context.Context, s *Session) {
 	var err error
 	defer func() {
-		if err == nil && s.sw != nil && s.sw.halfClose() {
+		if sw := s.sw.Load(); err == nil && sw != nil && sw.halfClose() {
 			return
 		}
 		s.CloseWithError(err)
@@ -276,8 +276,8 @@ func fetchInput(ctx context.Context, s *Session) {
 	if err = buf.Copy(s.input, s); err != nil {
 		errors.LogInfoInner(ctx, err, "failed to fetch all input")
 	}
-	if s.sw != nil {
-		s.sw.drain()
+	if sw := s.sw.Load(); sw != nil {
+		sw.drain()
 	}
 }
 

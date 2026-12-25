@@ -21,8 +21,6 @@ func NewServerWorker(ctx context.Context, dispatch func(context.Context, net.Des
 	return newServerWorker(ctx, dispatch, link, false)
 }
 
-// NewSwitchServerWorker accepts server-side XTS control and PLUX frames in
-// addition to ordinary Mux sessions.
 func NewSwitchServerWorker(ctx context.Context, dispatch func(context.Context, net.Destination, *buf.Link) error, link *buf.Link) *ServerWorker {
 	return newServerWorker(ctx, dispatch, link, true)
 }

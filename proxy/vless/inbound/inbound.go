@@ -624,7 +624,7 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		}
 		switch request.Command {
 		case protocol.RequestCommandMux:
-		case protocol.RequestCommandSwitch:
+		case protocol.RequestCommandTCP:
 		case protocol.RequestCommandUDP:
 			return errors.New(requestAddons.Flow + " doesn't support raw UDP")
 		default:
@@ -669,11 +669,9 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	}
 	clientWriter := encoding.EncodeBodyAddons(bufferWriter, request, requestAddons, trafficState, false, ctx, connection, nil)
 	bufferWriter.SetFlushNext()
-	if request.Command == protocol.RequestCommandSwitch {
-		if requestAddons.Flow == vless.XRV || requestAddons.Flow == vless.XTS {
-			if err := clientWriter.WriteMultiBuffer(buf.MultiBuffer{nil}); err != nil {
-				return errors.New("failed to write switch response padding").Base(err)
-			}
+	if requestAddons.Flow == vless.XTS && request.Command == protocol.RequestCommandTCP {
+		if err := clientWriter.WriteMultiBuffer(buf.MultiBuffer{nil}); err != nil {
+			return errors.New("failed to write switch response padding").Base(err)
 		}
 		if err := bufferWriter.SetBuffered(false); err != nil {
 			return errors.New("failed to flush switch response header").Base(err)
@@ -700,11 +698,17 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		return nil
 	}
 
-	if request.Command == protocol.RequestCommandSwitch {
-		if requestAddons.Flow != vless.XTS || account.Flow != vless.XTS {
+	if requestAddons.Flow == vless.XTS && request.Command == protocol.RequestCommandTCP {
+		if account.Flow != vless.XTS {
 			return errors.New("switch request requires flow " + vless.XTS)
 		}
-		return multiplex.AcceptSwitch(ctx, dispatch.DispatchLink, link, requestAddons)
+		reader := &buf.BufferedReader{Reader: link.Reader}
+		var token [8]byte
+		if _, err := io.ReadFull(reader, token[:]); err != nil {
+			return errors.New("failed to read switch token").Base(err)
+		}
+		link.Reader = reader
+		return multiplex.AcceptSwitch(ctx, dispatch.DispatchLink, link, &encoding.Addons{Seed: token[:]})
 	}
 
 	if err := dispatch.DispatchLink(ctx, request.Destination(), link); err != nil {

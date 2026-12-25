@@ -427,3 +427,185 @@ func TestSwitchOpenDoneCancelsDial(t *testing.T) {
 		t.Fatal("session close did not cancel dedicated link context")
 	}
 }
+
+func TestSwitchOpenTimeoutIgnoresDialer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv, cli := testLinkPair()
+	t.Cleanup(func() {
+		common.Interrupt(srv.Reader)
+		common.Interrupt(srv.Writer)
+	})
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	client := &Client{openSwitch: func(c context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
+		started <- struct{}{}
+		<-release
+		return c, cli, nil
+	}}
+	sw := &clientSwitch{c: client, s: &Session{}, ctx: ctx, cfg: &vless.Switch{TimeoutMs: 100}, done: make(chan struct{})}
+	begin := time.Now()
+	link, err := sw.open(make([]byte, 8))
+	if err != context.DeadlineExceeded || link != nil {
+		t.Fatalf("open returned %v, %v", link, err)
+	}
+	if elapsed := time.Since(begin); elapsed < 60*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("open took %v", elapsed)
+	}
+	select {
+	case <-started:
+	default:
+		t.Fatal("dialer did not start")
+	}
+	readErr := make(chan error, 1)
+	go func() {
+		mb, err := srv.Reader.ReadMultiBuffer()
+		buf.ReleaseMulti(mb)
+		readErr <- err
+	}()
+	close(release)
+	select {
+	case err := <-readErr:
+		if err == nil {
+			t.Fatal("late dedicated link was not interrupted")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("late dedicated link was not interrupted")
+	}
+}
+
+func TestFrameMetadataUnmarshalResetsState(t *testing.T) {
+	encode := func(meta FrameMetadata) *buf.Buffer {
+		t.Helper()
+		b := buf.New()
+		if err := meta.WriteTo(b); err != nil {
+			b.Release()
+			t.Fatal(err)
+		}
+		b.Advance(2)
+		return b
+	}
+	var f FrameMetadata
+	ack := encode(FrameMetadata{SessionID: 1, SessionStatus: SessionStatusSwitchAck, Token: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}})
+	if err := f.UnmarshalFromBuffer(ack, false); err != nil {
+		ack.Release()
+		t.Fatal(err)
+	}
+	ack.Release()
+	if f.Token == ([8]byte{}) {
+		t.Fatal("ack token was not decoded")
+	}
+
+	short := buf.NewWithSize(4)
+	if _, err := short.Write([]byte{0, 2, 0x05, 0}); err != nil {
+		short.Release()
+		t.Fatal(err)
+	}
+	if err := f.UnmarshalFromBuffer(short, false); err != nil {
+		short.Release()
+		t.Fatal(err)
+	}
+	short.Release()
+	if f.Token != ([8]byte{}) || f.PendingLimit != 0 || f.SessionID != 2 {
+		t.Fatalf("switch request kept stale fields: %+v", f)
+	}
+
+	target := net.UDPDestination(net.DomainAddress("example.test"), 53)
+	plux := encode(FrameMetadata{
+		SessionID: 3, SessionStatus: SessionStatusPlux, Target: target,
+		GlobalID: [8]byte{1}, GroupID: [8]byte{2}, PluxSeq: 99, PendingLimit: 777,
+		Token: [8]byte{9},
+	})
+	if err := f.UnmarshalFromBuffer(plux, false); err != nil {
+		plux.Release()
+		t.Fatal(err)
+	}
+	plux.Release()
+	if f.Target != target || f.GlobalID != ([8]byte{1}) || f.GroupID != ([8]byte{2}) || f.PluxSeq != 99 {
+		t.Fatalf("PLUX metadata not decoded: %+v", f)
+	}
+
+	tcp := net.TCPDestination(net.DomainAddress("next.test"), 443)
+	fresh := encode(FrameMetadata{SessionID: 4, SessionStatus: SessionStatusNew, Target: tcp})
+	if err := f.UnmarshalFromBuffer(fresh, false); err != nil {
+		fresh.Release()
+		t.Fatal(err)
+	}
+	fresh.Release()
+	if f.Target != tcp || f.GlobalID != ([8]byte{}) || f.GroupID != ([8]byte{}) ||
+		f.PluxSeq != 0 || f.PendingLimit != 0 || f.Token != ([8]byte{}) || f.Inbound != nil {
+		t.Fatalf("New metadata kept stale fields: %+v", f)
+	}
+}
+
+func TestFrameMetadataWriteToBounds(t *testing.T) {
+	meta := FrameMetadata{
+		SessionID: 1, SessionStatus: SessionStatusPlux,
+		Target:   net.UDPDestination(net.DomainAddress(stringsRepeat("x", 255)), 5353),
+		GlobalID: [8]byte{1}, GroupID: [8]byte{2}, PluxSeq: 3,
+	}
+	tightBuf := func(n int32) *buf.Buffer {
+		b := buf.FromBytes(make([]byte, n))
+		b.Clear()
+		return b
+	}
+	for _, size := range []int32{3, 4, 16, 256} {
+		b := tightBuf(size)
+		err := meta.WriteTo(b)
+		if err != buf.ErrBufferFull {
+			t.Fatalf("buffer size %d returned %v", size, err)
+		}
+	}
+	full := buf.NewWithSize(pluxFrameOverhead)
+	if err := meta.WriteTo(full); err != nil {
+		full.Release()
+		t.Fatal(err)
+	}
+	if full.Len() > pluxFrameOverhead {
+		t.Fatalf("frame length %d exceeds overhead", full.Len())
+	}
+	n := full.Len()
+	full.Release()
+	tight := tightBuf(n)
+	if err := meta.WriteTo(tight); err != nil {
+		t.Fatalf("tight buffer %d failed: %v", n, err)
+	}
+	short := tightBuf(n - 1)
+	err := meta.WriteTo(short)
+	if err != buf.ErrBufferFull {
+		t.Fatalf("buffer %d returned %v", n-1, err)
+	}
+}
+
+func TestFrameMetadataRejectsTruncated(t *testing.T) {
+	var f FrameMetadata
+	for _, raw := range [][]byte{
+		{0, 1, 0x06, 0},
+		{0, 1, 0x09, 0, 2, 1},
+		{0, 1, 0x01, 0, 1, 0, 1},
+	} {
+		b := buf.NewWithSize(int32(len(raw)))
+		if _, err := b.Write(raw); err != nil {
+			b.Release()
+			t.Fatal(err)
+		}
+		err := f.UnmarshalFromBuffer(b, false)
+		b.Release()
+		if err == nil {
+			t.Fatalf("truncated metadata %x accepted", raw)
+		}
+	}
+}
+
+func TestCarrierClosedWriteReturnsError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c := &carrier{ctx: ctx}
+	b := buf.New()
+	_, _ = b.WriteString("frame")
+	c.writeMutex.Lock()
+	err := c.writeAndUnlock(buf.MultiBuffer{b}, nil)
+	if err != io.ErrClosedPipe {
+		t.Fatalf("writeAndUnlock closed carrier = %v, want %v", err, io.ErrClosedPipe)
+	}
+}

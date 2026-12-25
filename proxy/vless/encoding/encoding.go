@@ -116,7 +116,7 @@ func DecodeRequestHeader(isfb bool, first *buf.Buffer, reader io.Reader, validat
 			request.Address = net.DomainAddress("v1.mux.cool")
 		case protocol.RequestCommandRvs:
 			request.Address = net.DomainAddress("v1.rvs.cool")
-		case protocol.RequestCommandTCP, protocol.RequestCommandUDP, protocol.RequestCommandSwitch:
+		case protocol.RequestCommandTCP, protocol.RequestCommandUDP:
 			if addr, port, err := addrParser.ReadAddressPort(&buffer, reader); err == nil {
 				request.Address = addr
 				request.Port = port

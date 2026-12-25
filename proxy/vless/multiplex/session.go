@@ -32,7 +32,7 @@ type Session struct {
 	producer  sync.Mutex
 
 	writingResponse atomic.Bool
-	sw              *clientSwitch
+	sw              atomic.Pointer[clientSwitch]
 }
 
 const (
@@ -60,8 +60,8 @@ func NewSession(ctx context.Context, link *buf.Link) *Session {
 // Initiating input is serial; native server callbacks are serialized per offer.
 // Existing producers own DATA through direct physical admission.
 func (s *Session) WriteMultiBuffer(raw buf.MultiBuffer) error {
-	if s.sw != nil {
-		return s.sw.write(raw, s.writeMux)
+	if sw := s.sw.Load(); sw != nil {
+		return sw.write(raw, s.writeMux)
 	}
 	if s.flow != nil && s.parent != nil && !s.parent.client {
 		raw = prune(raw)
@@ -203,8 +203,8 @@ func (s *Session) closeLocked(x *inboundFlow, failed, local bool) {
 		delete(c.sessions, s.ID)
 	}
 	if first {
-		if s.sw != nil {
-			s.sw.markClosed()
+		if sw := s.sw.Load(); sw != nil {
+			sw.markClosed()
 		}
 		if s.done != nil {
 			close(s.done)

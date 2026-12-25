@@ -86,10 +86,20 @@ func (c *Client) startClientSwitch(ctx context.Context, s *Session) {
 		cancel: make(chan struct{}), wake: make(chan struct{}),
 		done: make(chan struct{}),
 	}
+	car := s.parent
+	car.Lock()
+	if car.Closed() || s.phase != outputOpen || car.sessions[s.ID] != s || s.sw.Load() != nil {
+		car.Unlock()
+		return
+	}
+	s.sw.Store(sw)
+	car.Unlock()
 	if ms := cfg.GetAfterDelayMs(); ms > 0 {
 		sw.timer.Store(time.AfterFunc(time.Duration(ms)*time.Millisecond, sw.tick))
+		if sw.closed.Load() {
+			sw.timer.Load().Stop()
+		}
 	}
-	s.sw = sw
 }
 
 func (sw *clientSwitch) markClosed() {
@@ -130,8 +140,8 @@ func (sw *clientSwitch) onControl(meta *FrameMetadata) {
 }
 
 func (s *Session) onSwitchControl(meta *FrameMetadata) {
-	if s.sw != nil {
-		s.sw.onControl(meta)
+	if sw := s.sw.Load(); sw != nil {
+		sw.onControl(meta)
 	}
 }
 
@@ -363,30 +373,61 @@ func (sw *clientSwitch) open(token []byte) (*buf.Link, error) {
 		select {
 		case <-sw.done:
 			cancel()
+		case <-sw.ctx.Done():
+			cancel()
 		case <-stop:
 		}
 	}()
 	tick := time.AfterFunc(sw.timeout(), cancel)
-	_, link, err := sw.c.openSwitch(ctx, token, sw.s.target)
+	type opened struct {
+		link *buf.Link
+		err  error
+	}
+	ch := make(chan opened, 1)
+	go func() {
+		_, link, err := sw.c.openSwitch(ctx, token, sw.s.target)
+		ch <- opened{link, err}
+	}()
+	intr := func(l *buf.Link) {
+		if l != nil {
+			common.Interrupt(l.Reader)
+			common.Interrupt(l.Writer)
+		}
+	}
 	fail := func(err error) (*buf.Link, error) {
 		cancel()
 		close(stop)
-		if link != nil {
-			common.Interrupt(link.Reader)
-			common.Interrupt(link.Writer)
-		}
 		return nil, err
 	}
-	if !tick.Stop() {
-		return fail(context.DeadlineExceeded)
-	}
-	if err != nil {
+	select {
+	case res := <-ch:
+		if !tick.Stop() {
+			intr(res.link)
+			return fail(context.DeadlineExceeded)
+		}
+		if res.err != nil {
+			intr(res.link)
+			return fail(res.err)
+		}
+		if res.link == nil {
+			return fail(io.ErrClosedPipe)
+		}
+		if err := ctx.Err(); err != nil {
+			intr(res.link)
+			return fail(err)
+		}
+		return res.link, nil
+	case <-ctx.Done():
+		err := ctx.Err()
+		if !tick.Stop() {
+			err = context.DeadlineExceeded
+		}
+		go func() {
+			res := <-ch
+			intr(res.link)
+		}()
 		return fail(err)
 	}
-	if link == nil {
-		return fail(io.ErrClosedPipe)
-	}
-	return link, nil
 }
 
 func (sw *clientSwitch) run() {
