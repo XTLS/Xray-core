@@ -132,10 +132,12 @@ func (d *DokodemoDoor) Process(ctx context.Context, network net.Network, conn st
 			}
 		}
 		iConn := stat.TryUnwrapStatsConn(conn)
-		if tlsConn, ok := iConn.(tls.Interface); ok { // TLS is decrypted (MITM), so SNI takes priority over the original dest
+		if tlsConn, ok := iConn.(tls.Interface); ok {
 			if serverName := tlsConn.HandshakeContextServerName(ctx); serverName != "" {
-				dest.Address = net.DomainAddress(serverName)
-				destinationOverridden = true
+				if !destinationOverridden { // original dest is unknown, use SNI instead
+					dest.Address = net.DomainAddress(serverName)
+					destinationOverridden = true
+				}
 				ctx = session.ContextWithMitmServerName(ctx, serverName)
 			}
 			if tlsConn.NegotiatedProtocol() != "h2" {
