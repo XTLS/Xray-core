@@ -118,6 +118,8 @@ func Watch(ctx context.Context, opts WatchOptions) (*Watcher, error) {
 	w.wg.Go(func() { w.watchSubscription(ctx, "routes", w.watchRoutes) })
 	w.wg.Go(func() { w.watchSubscription(ctx, "rules", w.watchRules) })
 
+	register(w)
+
 	return w, nil
 }
 
@@ -401,6 +403,7 @@ func (w *Watcher) list() ([]netlink.Link, error) {
 
 // Close stops the watcher and detaches programs. Call again to retry failed cleanup.
 func (w *Watcher) Close() error {
+	unregister(w)
 	w.cancel()
 	w.wg.Wait()
 	return w.close()
