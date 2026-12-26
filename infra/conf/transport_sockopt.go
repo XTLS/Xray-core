@@ -42,6 +42,12 @@ func (h *HappyEyeballsConfig) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// EbpfConfig is sockopt.ebpfSettings, used with "tproxy": "ebpf".
+type EbpfConfig struct {
+	Interfaces             []string `json:"interfaces"`
+	InterfacesSyncInterval int32    `json:"interfacesSyncInterval"`
+}
+
 type SocketConfig struct {
 	Mark                  int32                  `json:"mark"`
 	TFO                   interface{}            `json:"tcpFastOpen"`
@@ -63,6 +69,7 @@ type SocketConfig struct {
 	AddressPortStrategy   string                 `json:"addressPortStrategy"`
 	HappyEyeballsSettings *HappyEyeballsConfig   `json:"happyEyeballs"`
 	TrustedXForwardedFor  []string               `json:"trustedXForwardedFor"`
+	EbpfSettings          *EbpfConfig            `json:"ebpfSettings"`
 }
 
 // Build implements Buildable.
@@ -88,6 +95,8 @@ func (c *SocketConfig) Build() (*internet.SocketConfig, error) {
 		tproxy = internet.SocketConfig_TProxy
 	case "redirect":
 		tproxy = internet.SocketConfig_Redirect
+	case "ebpf":
+		tproxy = internet.SocketConfig_EBPF
 	default:
 		tproxy = internet.SocketConfig_Off
 	}
@@ -162,6 +171,14 @@ func (c *SocketConfig) Build() (*internet.SocketConfig, error) {
 		happyEyeballs.MaxConcurrentTry = c.HappyEyeballsSettings.MaxConcurrentTry
 	}
 
+	var ebpfSettings *internet.EbpfConfig
+	if c.EbpfSettings != nil {
+		ebpfSettings = &internet.EbpfConfig{
+			Interfaces:             c.EbpfSettings.Interfaces,
+			InterfacesSyncInterval: c.EbpfSettings.InterfacesSyncInterval,
+		}
+	}
+
 	return &internet.SocketConfig{
 		Mark:                 c.Mark,
 		Tfo:                  tfo,
@@ -183,5 +200,6 @@ func (c *SocketConfig) Build() (*internet.SocketConfig, error) {
 		AddressPortStrategy:  addressPortStrategy,
 		HappyEyeballs:        happyEyeballs,
 		TrustedXForwardedFor: c.TrustedXForwardedFor,
+		EbpfSettings:         ebpfSettings,
 	}, nil
 }

@@ -2,7 +2,10 @@ package inbound
 
 import (
 	"context"
+	"net/netip"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
@@ -15,6 +18,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/ebpf"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -66,7 +70,7 @@ type AlwaysOnInboundHandler struct {
 	receiverConfig *proxyman.ReceiverConfig
 	dispatcher     routing.Dispatcher
 	mu             sync.Mutex
-	workers        []*inboundWorker
+	workers        []worker
 	cancel         context.CancelFunc
 	closeOnce      func() error
 }
@@ -118,6 +122,13 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 		h.cancel()
 		return nil, err
 	}
+	initialized := false
+	defer func() {
+		if !initialized {
+			h.cancel()
+			_ = common.Close(p)
+		}
+	}()
 	h.Proxy = p
 	h.proxyConfig = proxyConfig
 
@@ -128,20 +139,14 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 		address = net.AnyIP
 	}
 
-	fail := func(err error) (*AlwaysOnInboundHandler, error) {
-		h.cancel()
-		_ = common.Close(p)
-		return nil, err
-	}
-
 	var listenFunc internet.ListenFunc
 	if pl == nil && net.HasNetwork(nl, net.Network_UNIX) {
 		if !address.Family().IsDomain() || address.Domain() == "localhost" {
-			return fail(errors.New("unix socket requires a socket path listen address"))
+			return nil, errors.New("unix socket requires a socket path listen address")
 		}
 		listenFunc = internet.Transports[mss.ProtocolName].Listen
 		if listenFunc == nil {
-			return fail(errors.New(mss.ProtocolName, " listener not registered."))
+			return nil, errors.New(mss.ProtocolName, " listener not registered.")
 		}
 		h.workers = append(h.workers, &inboundWorker{
 			gateway:    net.Destination{Network: net.Network_UNIX, Address: address, Port: 0},
@@ -152,7 +157,7 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 	if pl != nil {
 		if address.Family().IsDomain() {
 			if address.Domain() != "localhost" {
-				return fail(errors.New("domain address is not allowed for listening: ", address.Domain()))
+				return nil, errors.New("domain address is not allowed for listening: ", address.Domain())
 			}
 			address = net.LocalHostIP
 		}
@@ -161,14 +166,14 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 		if hasTCP {
 			listenFunc = internet.Transports[mss.ProtocolName].Listen
 			if listenFunc == nil {
-				return fail(errors.New(mss.ProtocolName, " listener not registered."))
+				return nil, errors.New(mss.ProtocolName, " listener not registered.")
 			}
 		}
 		for _, pr := range pl.Range {
 			for port := pr.From; port <= pr.To; port++ {
 				if hasTCP {
 					if port == 0 {
-						return fail(errors.New("port 0 is not allowed for listening on TCP"))
+						return nil, errors.New("port 0 is not allowed for listening on TCP")
 					}
 					h.workers = append(h.workers, &inboundWorker{
 						gateway:    net.Destination{Network: net.Network_TCP, Address: address, Port: net.Port(port)},
@@ -186,7 +191,71 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 		}
 	}
 
+	if mss.SocketSettings.GetTproxy() == internet.SocketConfig_EBPF {
+		ew := "tproxy ebpf in inbound [" + tag + "]"
+
+		errors.LogDebug(ctx, "creating "+ew)
+
+		if uint32(mss.SocketSettings.Mark) == ebpf.Mark {
+			return nil, errors.New(
+				ew+" reserves socket mark ", ebpf.Mark, " for local delivery",
+			)
+		}
+
+		if pl == nil || len(pl.Range) != 1 ||
+			pl.Range[0].From != pl.Range[0].To {
+			return nil, errors.New(
+				ew + " requires a single port, not a range",
+			)
+		}
+
+		port, err := net.PortFromInt(pl.Range[0].From)
+		if err != nil {
+			return nil, errors.New(
+				ew + " requires a valid port",
+			).Base(err)
+		}
+
+		if !address.Family().IsIP() {
+			return nil, errors.New(
+				ew + " requires an IP listen address",
+			)
+		}
+		// IsIP guarantees a 4- or 16-byte address.
+		ip, _ := netip.AddrFromSlice(address.IP())
+
+		if !receiverConfig.ReceiveOriginalDestination {
+			return nil, errors.New(
+				ew + " requires followRedirect: true",
+			)
+		}
+
+		es := mss.SocketSettings.GetEbpfSettings()
+
+		wo := ebpf.WatchOptions{
+			Patterns: es.GetInterfaces(),
+			ListenOn: netip.AddrPortFrom(ip.Unmap(), port.Value()),
+			Networks: nl,
+			SyncInterval: time.Duration(
+				es.GetInterfacesSyncInterval(),
+			) * time.Second,
+		}
+
+		if err := wo.Check(); err != nil {
+			return nil, errors.New(ew).Base(err)
+		}
+
+		worker := ebpfWorker{
+			ctx:  h.Ctx,
+			opts: wo,
+		}
+
+		// Start the watcher last so it stops before the listeners.
+		h.workers = append(h.workers, &worker)
+	}
+
 	h.closeOnce = sync.OnceValue(h.closeResources)
+	initialized = true
 	context.AfterFunc(h.Ctx, func() { _ = h.Close() })
 	return h, nil
 }
@@ -218,7 +287,7 @@ func (h *AlwaysOnInboundHandler) start() error {
 			return err
 		}
 		if err := worker.Start(); err != nil {
-			return err
+			return errors.New("failed to start inbound worker").Base(err)
 		}
 	}
 	return h.Ctx.Err()
@@ -237,7 +306,8 @@ func (h *AlwaysOnInboundHandler) closeResources() error {
 	defer h.mu.Unlock()
 
 	var errs []error
-	for _, worker := range h.workers {
+	// Attempt eBPF detachment before closing its listeners.
+	for _, worker := range slices.Backward(h.workers) {
 		errs = append(errs, worker.Close())
 	}
 	errs = append(errs, common.Close(h.Proxy))

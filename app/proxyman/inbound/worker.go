@@ -9,8 +9,14 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/ebpf"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
+
+type worker interface {
+	Start() error
+	Close() error
+}
 
 type inboundWorker struct {
 	gateway       net.Destination
@@ -22,7 +28,12 @@ type inboundWorker struct {
 
 func (w *inboundWorker) Start() error {
 	// Each worker owns one listener and shares its lifetime with that listener.
-	workerCtx, cancel := context.WithCancel(w.handler.Ctx)
+	listenerCtx := w.handler.Ctx
+	if w.handler.StreamSettings.SocketSettings.GetTproxy() == internet.SocketConfig_EBPF {
+		// Keep listeners alive until Close attempts eBPF detachment.
+		listenerCtx = context.WithoutCancel(listenerCtx)
+	}
+	workerCtx, cancel := context.WithCancel(listenerCtx)
 	ctx := workerCtx
 	if provider, ok := w.handler.Proxy.(interface {
 		ListenerContext(context.Context) context.Context
@@ -140,4 +151,31 @@ func IsLocal(ip net.IP) bool {
 		}
 	}
 	return false
+}
+
+var _ worker = (*ebpfWorker)(nil)
+
+// ebpfWorker manages attachments. The other workers own the sockets.
+type ebpfWorker struct {
+	ctx  context.Context
+	opts ebpf.WatchOptions
+	w    *ebpf.Watcher
+}
+
+func (w *ebpfWorker) Start() error {
+	ew, err := ebpf.Watch(w.ctx, w.opts)
+	if err != nil {
+		return err
+	}
+	w.w = ew
+	return nil
+}
+
+func (w *ebpfWorker) Close() error {
+	if w.w == nil {
+		return nil
+	}
+	err := w.w.Close()
+	w.w = nil
+	return err
 }
