@@ -155,6 +155,100 @@ func sender(t *testing.T, far netlink.Link) func(mac, dst, payload string) {
 	}
 }
 
+func broadcast(t *testing.T, payload string) {
+	t.Helper()
+	c, err := net.ListenUDP(
+		"udp4", &net.UDPAddr{IP: net.IPv4(198, 18, 0, 1)},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	rc, err := c.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var serr error
+	err = rc.Control(func(fd uintptr) {
+		serr = unix.SetsockoptInt(
+			int(fd), unix.SOL_SOCKET, unix.SO_BROADCAST, 1,
+		)
+	})
+	if err != nil || serr != nil {
+		t.Fatal(err, serr)
+	}
+	_, err = c.WriteToUDP(
+		[]byte(payload), &net.UDPAddr{IP: net.IPv4bcast, Port: 9999},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestNotForwarded checks that broadcast and multicast traffic bypass Xray.
+func TestNotForwarded(t *testing.T) {
+	for _, listen := range []string{"127.0.0.1", "198.18.0.1", "0.0.0.0"} {
+		t.Run(listen, func(t *testing.T) {
+			testNotForwarded(t, listen, "to_xray_udp")
+		})
+	}
+	// An IPv4 packet can't go to an IPv6 listener.
+	t.Run("::1", func(t *testing.T) {
+		testNotForwarded(t, "::1", "fail_no_listener")
+	})
+}
+
+func testNotForwarded(t *testing.T, listen string, want string) {
+	isolate(t)
+	near, far := veth(t)
+	l, a := attachUDP(t, near, listen, xnet.Network_UDP)
+	write := sender(t, far)
+
+	broadcast(t, "host broadcast")
+	write("ff:ff:ff:ff:ff:ff", "255.255.255.255:9999", "LAN broadcast")
+	write("01:00:5e:7f:ff:fa", "239.255.255.250:1900", "LAN multicast")
+	write("02:00:00:00:00:01", "203.0.113.7:9999", "another host's MAC")
+	// Use unicast as a control for the expected decision.
+	write(near.Attrs().HardwareAddr.String(), "203.0.113.7:9999", "unicast")
+
+	buf := make([]byte, 64)
+	if want == "to_xray_udp" {
+		_ = l.SetReadDeadline(time.Now().Add(2 * time.Second))
+		n, err := l.Read(buf)
+		if err != nil {
+			t.Fatal("the unicast control did not arrive:", err)
+		}
+		if got := string(buf[:n]); got != "unicast" {
+			t.Fatalf("%q reached xray", got)
+		}
+	}
+	_ = l.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if n, err := l.Read(buf); err == nil {
+		t.Fatalf("%q reached xray", buf[:n])
+	}
+
+	d, err := a.Decisions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log("decisions:", d)
+	// IPv6 neighbour discovery on the veth may add more.
+	if d["skip_other_mac"] < 4 {
+		t.Errorf("skip_other_mac = %d, want >= 4", d["skip_other_mac"])
+	}
+	for _, f := range []string{
+		"to_xray_udp", "fail_no_listener", "fail_assign",
+	} {
+		var n uint64
+		if f == want {
+			n = 1
+		}
+		if d[f] != n {
+			t.Errorf("%s = %d, want %d", f, d[f], n)
+		}
+	}
+}
+
 // TestRulePorts checks that interception respects port-based policy rules.
 func TestRulePorts(t *testing.T) {
 	isolate(t)
@@ -196,6 +290,34 @@ func TestRulePorts(t *testing.T) {
 	t.Log("decisions:", d)
 	for f, want := range map[string]uint64{
 		"to_xray_udp": 1, "skip_local_or_no_route": 1,
+	} {
+		if d[f] != want {
+			t.Errorf("%s = %d, want %d", f, d[f], want)
+		}
+	}
+}
+
+func TestOtherNetwork(t *testing.T) {
+	isolate(t)
+	near, far := veth(t)
+	l, a := attachUDP(t, near, "0.0.0.0", xnet.Network_TCP)
+	write := sender(t, far)
+
+	write(near.Attrs().HardwareAddr.String(), "203.0.113.7:9999", "udp")
+
+	buf := make([]byte, 64)
+	_ = l.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if n, err := l.Read(buf); err == nil {
+		t.Fatalf("%q reached xray", buf[:n])
+	}
+
+	d, err := a.Decisions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log("decisions:", d)
+	for f, want := range map[string]uint64{
+		"skip_other_network": 1, "fail_no_listener": 0, "to_xray_udp": 0,
 	} {
 		if d[f] != want {
 			t.Errorf("%s = %d, want %d", f, d[f], want)
