@@ -76,7 +76,7 @@ func executeRun(cmd *base.Command, args []string) {
 	}
 	if *dump {
 		clog.ReplaceWithSeverityLogger(clog.Severity_Warning)
-		config, err := core.GetMergedConfig(getConfigFilePath(false))
+		config, err := core.GetMergedConfigWithFormat(getConfigFormat(), getConfigFilePath(false))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(23)
