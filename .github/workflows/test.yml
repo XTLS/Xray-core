@@ -54,6 +54,33 @@ jobs:
       - name: Check Protobuf
         run: go run ./infra/vprotogen/main.go -mode check -pwd ./
 
+  check-bpf:
+    runs-on: ubuntu-26.04
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name
+    permissions:
+      contents: read
+    env:
+      BPF2GO_CC: clang-21
+      BPF2GO_STRIP: llvm-strip-21
+    steps:
+      - name: Checkout codebase
+        uses: actions/checkout@v7
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Install BPF build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm-21 libbpf-dev
+      - name: Check eBPF objects match their C source
+        run: |
+          BPF2GO_CFLAGS="-I/usr/include/$(uname -m)-linux-gnu" go generate ./transport/internet/ebpf/...
+          git diff --exit-code
+      - name: Test eBPF attachment as root
+        run: go test -exec 'sudo -n' -race -count=1 -v ./transport/internet/ebpf/...
+
   test:
     needs: check-assets
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name
