@@ -101,6 +101,9 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		handler.testpre = a.Testpre
 	} else {
 		inboundUser := handler.user
+		if inboundUser == nil {
+		    inboundUser = &protocol.MemoryUser{}
+		}
 		inboundUser.Account = a
 		rvsCtx := session.ContextWithInbound(ctx, &session.Inbound{
 			Tag:           a.Reverse.Tag,

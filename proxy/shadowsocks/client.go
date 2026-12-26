@@ -170,6 +170,10 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		responseDone := func() error {
 			defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
 
+			// user is not guaranteed after user/auth seperation
+			if user = nil {
+				user = &protocol.MemoryUser{}
+			}
 			user.Account = authinfo
 			reader := &UDPReader{
 				Reader: conn,
