@@ -15,6 +15,10 @@ func (r *EndpointOverrideReader) Interrupt() {
 	common.Interrupt(r.Reader)
 }
 
+func (r *EndpointOverrideReader) Close() error {
+	return common.Close(r.Reader)
+}
+
 func (r *EndpointOverrideReader) ReadMultiBuffer() (MultiBuffer, error) {
 	mb, err := r.Reader.ReadMultiBuffer()
 	if err == nil {
