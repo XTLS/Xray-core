@@ -114,6 +114,23 @@ type PortMatcher struct {
 	asType MatcherAsType
 }
 
+type UserLevelMatcher struct {
+	levels net.MemoryPortList
+}
+
+func NewUserLevelMatcher(list *net.PortList) (*UserLevelMatcher, error) {
+	for _, r := range list.Range {
+		if r.From > 65535 || r.To > 65535 {
+			return nil, errors.New("invalid user level range: ", r.From, "-", r.To)
+		}
+	}
+	return &UserLevelMatcher{levels: net.PortListFromProto(list)}, nil
+}
+
+func (m *UserLevelMatcher) Apply(ctx routing.Context) bool {
+	return len(m.levels) == 0 || m.levels.Contains(0) || m.levels.Contains(net.Port(ctx.GetUserLevel()))
+}
+
 // NewPortMatcher create a new port matcher that can match source or local or destination port
 func NewPortMatcher(list *net.PortList, asType MatcherAsType) *PortMatcher {
 	return &PortMatcher{

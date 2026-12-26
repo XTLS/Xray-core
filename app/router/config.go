@@ -66,6 +66,14 @@ func (rr *RoutingRule) BuildCondition() (Condition, error) {
 		conds.Add(NewPortMatcher(rr.VlessRouteList, MatcherAsType_VlessRoute))
 	}
 
+	if rr.UserLevelList != nil {
+		matcher, err := NewUserLevelMatcher(rr.UserLevelList)
+		if err != nil {
+			return nil, err
+		}
+		conds.Add(matcher)
+	}
+
 	if len(rr.UserEmail) > 0 {
 		conds.Add(NewUserMatcher(rr.UserEmail))
 	}

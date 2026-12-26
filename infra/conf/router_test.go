@@ -238,6 +238,20 @@ func TestRouterConfig(t *testing.T) {
 	})
 }
 
+func TestRouterConfigUserLevel(t *testing.T) {
+	config := new(RouterConfig)
+	if err := json.Unmarshal([]byte(`{"rules":[{"userLevel":"1,3-5","outboundTag":"test"}]}`), config); err != nil {
+		t.Fatal(err)
+	}
+	built, err := config.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := built.Rule[0].UserLevelList.Range, []*net.PortRange{{From: 1, To: 1}, {From: 3, To: 5}}; !proto.Equal(&net.PortList{Range: got}, &net.PortList{Range: want}) {
+		t.Fatalf("userLevel ranges = %v, want %v", got, want)
+	}
+}
+
 func TestRouterScriptConfig(t *testing.T) {
 	for _, test := range []struct {
 		name      string

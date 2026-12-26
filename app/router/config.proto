@@ -59,6 +59,9 @@ message RoutingRule {
 
   // List of operating systems for matching the one Xray itself is running on.
   repeated string local_os = 23;
+
+  // List of user levels for matching.
+  xray.common.net.PortList user_level_list = 24;
 }
 
 message WebhookConfig {

@@ -180,6 +180,53 @@ func TestRoutingRule(t *testing.T) {
 		},
 		{
 			rule: &RoutingRule{
+				UserLevelList: &net.PortList{
+					Range: []*net.PortRange{
+						{From: 1, To: 1},
+						{From: 3, To: 5},
+						{From: 65535, To: 65535},
+					},
+				},
+			},
+			test: []ruleTest{
+				{
+					input:  withInbound(&session.Inbound{User: &protocol.MemoryUser{Level: 1}}),
+					output: true,
+				},
+				{
+					input:  withInbound(&session.Inbound{User: &protocol.MemoryUser{Level: 4}}),
+					output: true,
+				},
+				{
+					input:  withInbound(&session.Inbound{User: &protocol.MemoryUser{Level: 6}}),
+					output: false,
+				},
+				{
+					input:  withInbound(&session.Inbound{User: &protocol.MemoryUser{Level: 65535}}),
+					output: true,
+				},
+				{
+					input:  withBackground(),
+					output: false,
+				},
+			},
+		},
+		{
+			rule: &RoutingRule{
+				UserLevelList: &net.PortList{
+					Range: []*net.PortRange{{From: 0, To: 0}},
+				},
+			},
+			test: []ruleTest{
+				{input: withBackground(), output: true},
+				{
+					input:  withInbound(&session.Inbound{User: &protocol.MemoryUser{Level: 42}}),
+					output: true,
+				},
+			},
+		},
+		{
+			rule: &RoutingRule{
 				Protocol: []string{"http"},
 			},
 			test: []ruleTest{
@@ -299,6 +346,15 @@ func TestRoutingRule(t *testing.T) {
 				t.Error("test case failed: ", subtest.input, " expected ", subtest.output, " but got ", actual)
 			}
 		}
+	}
+}
+
+func TestUserLevelMatcherRejectsOverflow(t *testing.T) {
+	_, err := NewUserLevelMatcher(&net.PortList{
+		Range: []*net.PortRange{{From: 65536, To: 65536}},
+	})
+	if err == nil {
+		t.Fatal("expected user level overflow to be rejected")
 	}
 }
 

@@ -128,6 +128,14 @@ func (ctx *Context) GetUser() string {
 	return ctx.Inbound.User.Email
 }
 
+// GetUserLevel implements routing.Context.
+func (ctx *Context) GetUserLevel() uint16 {
+	if ctx.Inbound == nil || ctx.Inbound.User == nil {
+		return 0
+	}
+	return uint16(ctx.Inbound.User.Level)
+}
+
 // GetVlessRoute implements routing.Context.
 func (ctx *Context) GetVlessRoute() net.Port {
 	if ctx.Inbound == nil {

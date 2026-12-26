@@ -316,6 +316,10 @@ func TestServiceTestRoute(t *testing.T) {
 				TargetTag: &router.RoutingRule_Tag{Tag: "out"},
 			},
 			{
+				UserLevelList: &net.PortList{Range: []*net.PortRange{{From: 42, To: 42}}},
+				TargetTag:     &router.RoutingRule_Tag{Tag: "out"},
+			},
+			{
 				Networks:  []net.Network{net.Network_UDP, net.Network_TCP},
 				TargetTag: &router.RoutingRule_Tag{Tag: "out"},
 			},
@@ -353,6 +357,7 @@ func TestServiceTestRoute(t *testing.T) {
 			{SourcePort: 9999, TargetPort: 9999, OutboundTag: "out"},
 			{Network: net.Network_UDP, Protocol: "bittorrent", OutboundTag: "blocked"},
 			{User: "example@example.com", OutboundTag: "out"},
+			{UserLevel: 42, OutboundTag: "out"},
 			{SourceIPs: [][]byte{{127, 0, 0, 1}}, Attributes: map[string]string{"attr": "value"}, OutboundTag: "out"},
 		}
 

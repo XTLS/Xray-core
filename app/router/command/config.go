@@ -40,6 +40,10 @@ func (c routingContext) GetVlessRoute() net.Port {
 	return net.Port(c.RoutingContext.GetVlessRoute())
 }
 
+func (c routingContext) GetUserLevel() uint16 {
+	return uint16(c.RoutingContext.GetUserLevel())
+}
+
 func (c routingContext) GetRuleTag() string {
 	return ""
 }
@@ -69,6 +73,7 @@ var fieldMap = map[string]func(*RoutingContext, routing.Route){
 	"port_source":    func(s *RoutingContext, r routing.Route) { s.SourcePort = uint32(r.GetSourcePort()) },
 	"port_target":    func(s *RoutingContext, r routing.Route) { s.TargetPort = uint32(r.GetTargetPort()) },
 	"port_local":     func(s *RoutingContext, r routing.Route) { s.LocalPort = uint32(r.GetLocalPort()) },
+	"user_level":     func(s *RoutingContext, r routing.Route) { s.UserLevel = uint32(r.GetUserLevel()) },
 	"domain":         func(s *RoutingContext, r routing.Route) { s.TargetDomain = r.GetTargetDomain() },
 	"protocol":       func(s *RoutingContext, r routing.Route) { s.Protocol = r.GetProtocol() },
 	"user":           func(s *RoutingContext, r routing.Route) { s.User = r.GetUser() },
