@@ -92,19 +92,6 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	user := c.user
 	authinfo := c.authinfo
 
-	request := &protocol.RequestHeader{
-		Version:  Version,
-		Address:  destination.Address,
-		Port:     destination.Port,
-		User:     user,
-		Authinfo: authinfo,
-	}
-	if destination.Network == net.Network_TCP {
-		request.Command = protocol.RequestCommandTCP
-	} else {
-		request.Command = protocol.RequestCommandUDP
-	}
-
 	sessionPolicy := c.policyManager.ForLevel(0)
 	if user != nil {
 		sessionPolicy = c.policyManager.ForLevel(user.Level)
@@ -117,6 +104,19 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
+
+	request := &protocol.RequestHeader{
+		Version:  Version,
+		Address:  destination.Address,
+		Port:     destination.Port,
+		User:     user,
+		Authinfo: authinfo,
+	}
+	if destination.Network == net.Network_TCP {
+		request.Command = protocol.RequestCommandTCP
+	} else {
+		request.Command = protocol.RequestCommandUDP
+	}
 
 	if request.Command == protocol.RequestCommandTCP {
 		requestDone := func() error {
