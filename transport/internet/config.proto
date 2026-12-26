@@ -107,6 +107,8 @@ message SocketConfig {
     TProxy = 1;
     // Redirect mode.
     Redirect = 2;
+    // TProxy by an eBPF program (bpf_sk_assign), Linux 6.6+.
+    EBPF = 3;
   }
 
   // TProxy is for enabling TProxy socket option.
@@ -149,6 +151,16 @@ message SocketConfig {
   HappyEyeballsConfig happy_eyeballs = 22;
 
   repeated string trusted_x_forwarded_for = 23;
+
+  // Settings for tproxy: ebpf.
+  EbpfConfig ebpf_settings = 24;
+}
+
+message EbpfConfig {
+  // Interface names or globs (br-*), with !glob exclusions (!br-dev*).
+  repeated string interfaces = 1;
+  // Seconds between interface checks; 0 means 30.
+  int32 interfaces_sync_interval = 2;
 }
 
 message HappyEyeballsConfig {

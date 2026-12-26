@@ -39,7 +39,7 @@ func OriginalDestination(conn stat.Connection, sockopt *SocketConfig) (net.Desti
 				return GetOriginalDestination(conn)
 			}
 		}
-	case SocketConfig_TProxy:
+	case SocketConfig_TProxy, SocketConfig_EBPF:
 		return net.DestinationFromAddr(conn.LocalAddr()), nil
 	default:
 		return net.Destination{}, nil
