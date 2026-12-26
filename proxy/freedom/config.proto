@@ -6,15 +6,16 @@ option go_package = "github.com/xtls/xray-core/proxy/freedom";
 option java_package = "com.xray.proxy.freedom";
 option java_multiple_files = true;
 
-import "common/protocol/server_spec.proto";
 import "transport/internet/config.proto";
+import "common/net/address.proto";
 import "common/net/port.proto";
 import "common/net/network.proto";
 import "common/geodata/geodat.proto";
 import "common/log/log.proto";
 
 message DestinationOverride {
-  xray.common.protocol.ServerEndpoint server = 1;
+  xray.common.net.IPOrDomain address = 1;
+  uint32 port = 2;
 }
 
 message Fragment {

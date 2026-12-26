@@ -7,6 +7,7 @@
 package http
 
 import (
+	net "github.com/xtls/xray-core/common/net"
 	protocol "github.com/xtls/xray-core/common/protocol"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -189,10 +190,12 @@ func (x *Header) GetValue() string {
 
 // ClientConfig is the protobuf config for HTTP proxy client.
 type ClientConfig struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Sever is a list of HTTP server addresses.
-	Server        *protocol.ServerEndpoint `protobuf:"bytes,1,opt,name=server,proto3" json:"server,omitempty"`
-	Header        []*Header                `protobuf:"bytes,2,rep,name=header,proto3" json:"header,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Address       *net.IPOrDomain        `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
+	Port          uint32                 `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
+	User          *protocol.User         `protobuf:"bytes,3,opt,name=user,proto3" json:"user,omitempty"`
+	Authinfo      *Account               `protobuf:"bytes,4,opt,name=authinfo,proto3" json:"authinfo,omitempty"`
+	Header        []*Header              `protobuf:"bytes,5,rep,name=header,proto3" json:"header,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -227,9 +230,30 @@ func (*ClientConfig) Descriptor() ([]byte, []int) {
 	return file_proxy_http_config_proto_rawDescGZIP(), []int{3}
 }
 
-func (x *ClientConfig) GetServer() *protocol.ServerEndpoint {
+func (x *ClientConfig) GetAddress() *net.IPOrDomain {
 	if x != nil {
-		return x.Server
+		return x.Address
+	}
+	return nil
+}
+
+func (x *ClientConfig) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *ClientConfig) GetUser() *protocol.User {
+	if x != nil {
+		return x.User
+	}
+	return nil
+}
+
+func (x *ClientConfig) GetAuthinfo() *Account {
+	if x != nil {
+		return x.Authinfo
 	}
 	return nil
 }
@@ -245,7 +269,7 @@ var File_proxy_http_config_proto protoreflect.FileDescriptor
 
 const file_proxy_http_config_proto_rawDesc = "" +
 	"\n" +
-	"\x17proxy/http/config.proto\x12\x0fxray.proxy.http\x1a!common/protocol/server_spec.proto\"A\n" +
+	"\x17proxy/http/config.proto\x12\x0fxray.proxy.http\x1a\x18common/net/address.proto\x1a\x1acommon/protocol/user.proto\"A\n" +
 	"\aAccount\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x1a\n" +
 	"\bpassword\x18\x02 \x01(\tR\bpassword\"\xe0\x01\n" +
@@ -259,10 +283,13 @@ const file_proxy_http_config_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"0\n" +
 	"\x06Header\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value\"}\n" +
-	"\fClientConfig\x12<\n" +
-	"\x06server\x18\x01 \x01(\v2$.xray.common.protocol.ServerEndpointR\x06server\x12/\n" +
-	"\x06header\x18\x02 \x03(\v2\x17.xray.proxy.http.HeaderR\x06headerBO\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value\"\xf0\x01\n" +
+	"\fClientConfig\x125\n" +
+	"\aaddress\x18\x01 \x01(\v2\x1b.xray.common.net.IPOrDomainR\aaddress\x12\x12\n" +
+	"\x04port\x18\x02 \x01(\rR\x04port\x12.\n" +
+	"\x04user\x18\x03 \x01(\v2\x1a.xray.common.protocol.UserR\x04user\x124\n" +
+	"\bauthinfo\x18\x04 \x01(\v2\x18.xray.proxy.http.AccountR\bauthinfo\x12/\n" +
+	"\x06header\x18\x05 \x03(\v2\x17.xray.proxy.http.HeaderR\x06headerBO\n" +
 	"\x13com.xray.proxy.httpP\x01Z$github.com/xtls/xray-core/proxy/http\xaa\x02\x0fXray.Proxy.Httpb\x06proto3"
 
 var (
@@ -279,22 +306,25 @@ func file_proxy_http_config_proto_rawDescGZIP() []byte {
 
 var file_proxy_http_config_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_proxy_http_config_proto_goTypes = []any{
-	(*Account)(nil),                 // 0: xray.proxy.http.Account
-	(*ServerConfig)(nil),            // 1: xray.proxy.http.ServerConfig
-	(*Header)(nil),                  // 2: xray.proxy.http.Header
-	(*ClientConfig)(nil),            // 3: xray.proxy.http.ClientConfig
-	nil,                             // 4: xray.proxy.http.ServerConfig.AccountsEntry
-	(*protocol.ServerEndpoint)(nil), // 5: xray.common.protocol.ServerEndpoint
+	(*Account)(nil),        // 0: xray.proxy.http.Account
+	(*ServerConfig)(nil),   // 1: xray.proxy.http.ServerConfig
+	(*Header)(nil),         // 2: xray.proxy.http.Header
+	(*ClientConfig)(nil),   // 3: xray.proxy.http.ClientConfig
+	nil,                    // 4: xray.proxy.http.ServerConfig.AccountsEntry
+	(*net.IPOrDomain)(nil), // 5: xray.common.net.IPOrDomain
+	(*protocol.User)(nil),  // 6: xray.common.protocol.User
 }
 var file_proxy_http_config_proto_depIdxs = []int32{
 	4, // 0: xray.proxy.http.ServerConfig.accounts:type_name -> xray.proxy.http.ServerConfig.AccountsEntry
-	5, // 1: xray.proxy.http.ClientConfig.server:type_name -> xray.common.protocol.ServerEndpoint
-	2, // 2: xray.proxy.http.ClientConfig.header:type_name -> xray.proxy.http.Header
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	5, // 1: xray.proxy.http.ClientConfig.address:type_name -> xray.common.net.IPOrDomain
+	6, // 2: xray.proxy.http.ClientConfig.user:type_name -> xray.common.protocol.User
+	0, // 3: xray.proxy.http.ClientConfig.authinfo:type_name -> xray.proxy.http.Account
+	2, // 4: xray.proxy.http.ClientConfig.header:type_name -> xray.proxy.http.Header
+	5, // [5:5] is the sub-list for method output_type
+	5, // [5:5] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_proxy_http_config_proto_init() }

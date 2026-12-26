@@ -34,7 +34,7 @@ func EncodeRequestHeader(writer io.Writer, request *protocol.RequestHeader, requ
 		return errors.New("failed to write request version").Base(err)
 	}
 
-	if _, err := buffer.Write(request.User.Account.(*vless.MemoryAccount).ID.Bytes()); err != nil {
+	if _, err := buffer.Write(request.Authinfo.(*vless.MemoryAccount).ID.Bytes()); err != nil {
 		return errors.New("failed to write request user id").Base(err)
 	}
 

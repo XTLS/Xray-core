@@ -7,6 +7,7 @@
 package trojan
 
 import (
+	net "github.com/xtls/xray-core/common/net"
 	protocol "github.com/xtls/xray-core/common/protocol"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -151,8 +152,11 @@ func (x *Fallback) GetXver() uint64 {
 }
 
 type ClientConfig struct {
-	state         protoimpl.MessageState   `protogen:"open.v1"`
-	Server        *protocol.ServerEndpoint `protobuf:"bytes,1,opt,name=server,proto3" json:"server,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Address       *net.IPOrDomain        `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
+	Port          uint32                 `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
+	User          *protocol.User         `protobuf:"bytes,3,opt,name=user,proto3" json:"user,omitempty"`
+	Authinfo      *Account               `protobuf:"bytes,4,opt,name=authinfo,proto3" json:"authinfo,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -187,9 +191,30 @@ func (*ClientConfig) Descriptor() ([]byte, []int) {
 	return file_proxy_trojan_config_proto_rawDescGZIP(), []int{2}
 }
 
-func (x *ClientConfig) GetServer() *protocol.ServerEndpoint {
+func (x *ClientConfig) GetAddress() *net.IPOrDomain {
 	if x != nil {
-		return x.Server
+		return x.Address
+	}
+	return nil
+}
+
+func (x *ClientConfig) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *ClientConfig) GetUser() *protocol.User {
+	if x != nil {
+		return x.User
+	}
+	return nil
+}
+
+func (x *ClientConfig) GetAuthinfo() *Account {
+	if x != nil {
+		return x.Authinfo
 	}
 	return nil
 }
@@ -250,7 +275,7 @@ var File_proxy_trojan_config_proto protoreflect.FileDescriptor
 
 const file_proxy_trojan_config_proto_rawDesc = "" +
 	"\n" +
-	"\x19proxy/trojan/config.proto\x12\x11xray.proxy.trojan\x1a\x1acommon/protocol/user.proto\x1a!common/protocol/server_spec.proto\"%\n" +
+	"\x19proxy/trojan/config.proto\x12\x11xray.proxy.trojan\x1a\x18common/net/address.proto\x1a\x1acommon/protocol/user.proto\"%\n" +
 	"\aAccount\x12\x1a\n" +
 	"\bpassword\x18\x01 \x01(\tR\bpassword\"\x82\x01\n" +
 	"\bFallback\x12\x12\n" +
@@ -259,9 +284,12 @@ const file_proxy_trojan_config_proto_rawDesc = "" +
 	"\x04path\x18\x03 \x01(\tR\x04path\x12\x12\n" +
 	"\x04type\x18\x04 \x01(\tR\x04type\x12\x12\n" +
 	"\x04dest\x18\x05 \x01(\tR\x04dest\x12\x12\n" +
-	"\x04xver\x18\x06 \x01(\x04R\x04xver\"L\n" +
-	"\fClientConfig\x12<\n" +
-	"\x06server\x18\x01 \x01(\v2$.xray.common.protocol.ServerEndpointR\x06server\"{\n" +
+	"\x04xver\x18\x06 \x01(\x04R\x04xver\"\xc1\x01\n" +
+	"\fClientConfig\x125\n" +
+	"\aaddress\x18\x01 \x01(\v2\x1b.xray.common.net.IPOrDomainR\aaddress\x12\x12\n" +
+	"\x04port\x18\x02 \x01(\rR\x04port\x12.\n" +
+	"\x04user\x18\x03 \x01(\v2\x1a.xray.common.protocol.UserR\x04user\x126\n" +
+	"\bauthinfo\x18\x04 \x01(\v2\x1a.xray.proxy.trojan.AccountR\bauthinfo\"{\n" +
 	"\fServerConfig\x120\n" +
 	"\x05users\x18\x01 \x03(\v2\x1a.xray.common.protocol.UserR\x05users\x129\n" +
 	"\tfallbacks\x18\x02 \x03(\v2\x1b.xray.proxy.trojan.FallbackR\tfallbacksBU\n" +
@@ -281,22 +309,24 @@ func file_proxy_trojan_config_proto_rawDescGZIP() []byte {
 
 var file_proxy_trojan_config_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_proxy_trojan_config_proto_goTypes = []any{
-	(*Account)(nil),                 // 0: xray.proxy.trojan.Account
-	(*Fallback)(nil),                // 1: xray.proxy.trojan.Fallback
-	(*ClientConfig)(nil),            // 2: xray.proxy.trojan.ClientConfig
-	(*ServerConfig)(nil),            // 3: xray.proxy.trojan.ServerConfig
-	(*protocol.ServerEndpoint)(nil), // 4: xray.common.protocol.ServerEndpoint
-	(*protocol.User)(nil),           // 5: xray.common.protocol.User
+	(*Account)(nil),        // 0: xray.proxy.trojan.Account
+	(*Fallback)(nil),       // 1: xray.proxy.trojan.Fallback
+	(*ClientConfig)(nil),   // 2: xray.proxy.trojan.ClientConfig
+	(*ServerConfig)(nil),   // 3: xray.proxy.trojan.ServerConfig
+	(*net.IPOrDomain)(nil), // 4: xray.common.net.IPOrDomain
+	(*protocol.User)(nil),  // 5: xray.common.protocol.User
 }
 var file_proxy_trojan_config_proto_depIdxs = []int32{
-	4, // 0: xray.proxy.trojan.ClientConfig.server:type_name -> xray.common.protocol.ServerEndpoint
-	5, // 1: xray.proxy.trojan.ServerConfig.users:type_name -> xray.common.protocol.User
-	1, // 2: xray.proxy.trojan.ServerConfig.fallbacks:type_name -> xray.proxy.trojan.Fallback
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	4, // 0: xray.proxy.trojan.ClientConfig.address:type_name -> xray.common.net.IPOrDomain
+	5, // 1: xray.proxy.trojan.ClientConfig.user:type_name -> xray.common.protocol.User
+	0, // 2: xray.proxy.trojan.ClientConfig.authinfo:type_name -> xray.proxy.trojan.Account
+	5, // 3: xray.proxy.trojan.ServerConfig.users:type_name -> xray.common.protocol.User
+	1, // 4: xray.proxy.trojan.ServerConfig.fallbacks:type_name -> xray.proxy.trojan.Fallback
+	5, // [5:5] is the sub-list for method output_type
+	5, // [5:5] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_proxy_trojan_config_proto_init() }

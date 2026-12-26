@@ -342,13 +342,13 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	outGateway := ob.Gateway
 	UDPOverride := net.UDPDestination(nil, 0)
 	if h.config.DestinationOverride != nil {
-		server := h.config.DestinationOverride.Server
-		if isValidAddress(server.Address) {
-			destination.Address = server.Address.AsAddress()
+		destOverride := h.config.DestinationOverride
+		if isValidAddress(destOverride.Address) {
+			destination.Address = destOverride.Address.AsAddress()
 			UDPOverride.Address = destination.Address
 		}
-		if server.Port != 0 {
-			destination.Port = net.Port(server.Port)
+		if destOverride.Port != 0 {
+			destination.Port = net.Port(destOverride.Port)
 			UDPOverride.Port = destination.Port
 		}
 	}

@@ -21,24 +21,25 @@ import (
 // Client is a Socks5 client.
 type Client struct {
 	parent        *proxyman.Handler
-	server        *protocol.ServerSpec
+	destination   net.Destination
+	authinfo      *Account
+	user          *protocol.MemoryUser
 	policyManager *policy.Instance
 }
 
 // NewClient create a new Socks5 client based on the given config.
 func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	instance := runtime.MustFromContext(ctx)
-	if config.Server == nil {
-		return nil, errors.New(`no target server found`)
-	}
-	server, err := protocol.NewServerSpecFromPB(config.Server)
+	dest, err := protocol.NewServerDestination(config.Address, config.Port)
 	if err != nil {
-		return nil, errors.New("failed to get server spec").Base(err)
+		return nil, errors.New("failed to get server destination").Base(err)
 	}
 
 	c := &Client{
 		parent:        proxyman.FromContext(ctx),
-		server:        server,
+		destination:   dest,
+		authinfo:      config.Authinfo,
+		user:          config.User.ToOutboundMemoryUser(),
 		policyManager: instance.Policy,
 	}
 
@@ -59,9 +60,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	// Destination of the inner request.
 	destination := ob.Target
 
-	// Outbound server.
-	server := c.server
-	dest := server.Destination
+	dest := c.destination
 	// Connection to the outbound server.
 	var conn stat.Connection
 
@@ -83,23 +82,27 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		}
 	}()
 
+	user := c.user
 	p := c.policyManager.ForLevel(0)
+	if user != nil {
+		p = c.policyManager.ForLevel(c.user.Level)
+	}
 
 	request := &protocol.RequestHeader{
 		Version: socks5Version,
 		Command: protocol.RequestCommandTCP,
 		Address: destination.Address,
 		Port:    destination.Port,
+		User:    c.user,
 	}
 
 	if destination.Network == net.Network_UDP {
 		request.Command = protocol.RequestCommandUDP
 	}
 
-	user := server.User
-	if user != nil {
-		request.User = user
-		p = c.policyManager.ForLevel(user.Level)
+	authinfo := c.authinfo
+	if authinfo != nil {
+		request.Authinfo = authinfo
 	}
 
 	if err := conn.SetDeadline(time.Now().Add(p.Timeouts.Handshake)); err != nil {

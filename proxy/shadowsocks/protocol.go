@@ -132,8 +132,7 @@ func ReadTCPSession(validator *Validator, reader io.Reader) (*protocol.RequestHe
 
 // WriteTCPRequest writes Shadowsocks request into the given writer, and returns a writer for body.
 func WriteTCPRequest(request *protocol.RequestHeader, writer io.Writer) (buf.Writer, error) {
-	user := request.User
-	account := user.Account.(*MemoryAccount)
+	account := request.Authinfo.(*MemoryAccount)
 
 	var iv []byte
 	if account.Cipher.IVSize() > 0 {
@@ -162,8 +161,8 @@ func WriteTCPRequest(request *protocol.RequestHeader, writer io.Writer) (buf.Wri
 	return w, nil
 }
 
-func ReadTCPResponse(user *protocol.MemoryUser, reader io.Reader) (buf.Reader, error) {
-	account := user.Account.(*MemoryAccount)
+func ReadTCPResponse(authinfo *MemoryAccount, reader io.Reader) (buf.Reader, error) {
+	account := authinfo
 
 	hashkdf := hmac.New(sha256.New, []byte("SSBSKDF"))
 	hashkdf.Write(account.Key)

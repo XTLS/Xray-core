@@ -440,7 +440,7 @@ func (w *UDPWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 
 func ClientHandshake(request *protocol.RequestHeader, reader io.Reader, writer io.Writer) (*protocol.RequestHeader, error) {
 	authByte := byte(authNotRequired)
-	if request.User != nil {
+	if request.Authinfo != nil {
 		authByte = byte(authPassword)
 	}
 
@@ -466,7 +466,7 @@ func ClientHandshake(request *protocol.RequestHeader, reader io.Reader, writer i
 
 	if authByte == authPassword {
 		b.Clear()
-		account := request.User.Account.(*Account)
+		account := request.Authinfo.(*Account)
 		common.Must(b.WriteByte(0x01))
 		common.Must(b.WriteByte(byte(len(account.Username))))
 		common.Must2(b.WriteString(account.Username))

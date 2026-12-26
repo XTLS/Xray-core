@@ -36,7 +36,8 @@ const (
 
 type Client struct {
 	parent        *proxyman.Handler
-	server        *protocol.ServerSpec
+	destination   net.Destination
+	user          *protocol.MemoryUser
 	policyManager *policy.Instance
 	remoteDNS     []netip.Addr
 
@@ -67,12 +68,9 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	if tls.ConfigFromStreamSettings(streamSettings) == nil {
 		return nil, errors.New(`MASQUE requires "security": "tls"`)
 	}
-	if config.Server == nil {
-		return nil, errors.New(`no target server found`)
-	}
-	server, err := protocol.NewServerSpecFromPB(config.Server)
+	dest, err := protocol.NewServerDestination(config.Address, config.Port)
 	if err != nil {
-		return nil, errors.New("failed to get server spec").Base(err)
+		return nil, errors.New("failed to get server destination").Base(err)
 	}
 
 	dns := config.RemoteDns
@@ -90,7 +88,8 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 
 	c := &Client{
 		parent:        parent,
-		server:        server,
+		destination:   dest,
+		user:          config.User.ToOutboundMemoryUser(),
 		policyManager: instance.Policy,
 		remoteDNS:     remoteDNS,
 		tunnels:       make(map[*tunnel]struct{}),
@@ -121,6 +120,9 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	defer xmuxClient.DoneRunning()
 
 	sessionPolicy := c.policyManager.ForLevel(0)
+	if c.user != nil {
+		sessionPolicy = c.policyManager.ForLevel(c.user.Level)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 
@@ -256,7 +258,7 @@ func (c *Client) establish(ctx context.Context) (*tunnel, error) {
 			return nil
 		}
 		var err error
-		conn, err = c.parent.Transport.Dial(ctx, c.server.Destination)
+		conn, err = c.parent.Transport.Dial(ctx, c.destination)
 		if err != nil {
 			conn = nil
 			if ctx.Err() != nil || c.ctx.Err() != nil {

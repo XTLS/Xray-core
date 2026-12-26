@@ -14,6 +14,8 @@ import (
 type MasqueClientConfig struct {
 	Address   Address  `json:"address"`
 	Port      uint16   `json:"port"`
+	Level     uint32   `json:"level"`
+	Email     string   `json:"email"`
 	RemoteDNS []string `json:"remoteDNS"`
 }
 
@@ -27,11 +29,13 @@ func (c *MasqueClientConfig) Build() (proto.Message, error) {
 		}
 	}
 	return &masque.ClientConfig{
-		Server: &protocol.ServerEndpoint{
-			Address: c.Address.Build(),
-			Port:    uint32(c.Port),
-		},
+		Address:   c.Address.Build(),
+		Port:      uint32(c.Port),
 		RemoteDns: c.RemoteDNS,
+		User: &protocol.User{
+			Email: c.Email,
+			Level: c.Level,
+		},
 	}, nil
 }
 

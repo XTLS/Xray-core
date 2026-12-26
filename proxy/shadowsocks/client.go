@@ -21,24 +21,29 @@ import (
 // Client is a inbound handler for Shadowsocks protocol
 type Client struct {
 	parent        *proxyman.Handler
-	server        *protocol.ServerSpec
+	destination   net.Destination
+	authinfo      *MemoryAccount
+	user          *protocol.MemoryUser
 	policyManager *policy.Instance
 }
 
 // NewClient create a new Shadowsocks client.
 func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	instance := runtime.MustFromContext(ctx)
-	if config.Server == nil {
-		return nil, errors.New(`no target server found`)
-	}
-	server, err := protocol.NewServerSpecFromPB(config.Server)
+	dest, err := protocol.NewServerDestination(config.Address, config.Port)
 	if err != nil {
-		return nil, errors.New("failed to get server spec").Base(err)
+		return nil, errors.New("failed to get server destination").Base(err)
+	}
+	authinfo, err := config.Authinfo.AsAccount()
+	if err != nil {
+		return nil, errors.New("user account for authentication is not valid").Base(err)
 	}
 
 	client := &Client{
 		parent:        proxyman.FromContext(ctx),
-		server:        server,
+		destination:   dest,
+		authinfo:      authinfo.(*MemoryAccount),
+		user:          config.User.ToOutboundMemoryUser(),
 		policyManager: instance.Policy,
 	}
 	return client, nil
@@ -58,8 +63,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	destination := ob.Target
 	network := destination.Network
 
-	server := c.server
-	dest := server.Destination
+	dest := c.destination
 	dest.Network = network
 	var conn stat.Connection
 
@@ -81,14 +85,19 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	if err != nil {
 		return errors.New("failed to find an available destination").Base(err)
 	}
-	errors.LogInfo(ctx, "tunneling request to ", destination, " via ", network, ":", server.Destination.NetAddr())
+	errors.LogInfo(ctx, "tunneling request to ", destination, " via ", network, ":", dest.NetAddr())
 
 	defer conn.Close()
 
+	user := c.user
+	authinfo := c.authinfo
+
 	request := &protocol.RequestHeader{
-		Version: Version,
-		Address: destination.Address,
-		Port:    destination.Port,
+		Version:  Version,
+		Address:  destination.Address,
+		Port:     destination.Port,
+		User:     user,
+		Authinfo: authinfo,
 	}
 	if destination.Network == net.Network_TCP {
 		request.Command = protocol.RequestCommandTCP
@@ -96,14 +105,10 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		request.Command = protocol.RequestCommandUDP
 	}
 
-	user := server.User
-	_, ok := user.Account.(*MemoryAccount)
-	if !ok {
-		return errors.New("user account is not valid")
+	sessionPolicy := c.policyManager.ForLevel(0)
+	if user != nil {
+		sessionPolicy = c.policyManager.ForLevel(user.Level)
 	}
-	request.User = user
-
-	sessionPolicy := c.policyManager.ForLevel(user.Level)
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 
@@ -130,7 +135,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		responseDone := func() error {
 			defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
 
-			responseReader, err := ReadTCPResponse(user, conn)
+			responseReader, err := ReadTCPResponse(request.Authinfo.(*MemoryAccount), conn)
 			if err != nil {
 				return err
 			}
@@ -165,6 +170,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		responseDone := func() error {
 			defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
 
+			user.Account = authinfo
 			reader := &UDPReader{
 				Reader: conn,
 				User:   user,

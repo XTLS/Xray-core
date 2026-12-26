@@ -57,10 +57,8 @@ func TestWireguard(t *testing.T) {
 			Tag: tag,
 			ProxySettings: serial.ToTypedMessage(&freedom.Config{
 				DestinationOverride: &freedom.DestinationOverride{
-					Server: &protocol.ServerEndpoint{
-						Address: net.NewIPOrDomain(dest.Address),
-						Port:    uint32(dest.Port),
-					},
+					Address: net.NewIPOrDomain(dest.Address),
+					Port:    uint32(dest.Port),
 				},
 				Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 			}),

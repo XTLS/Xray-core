@@ -6,8 +6,8 @@ option go_package = "github.com/xtls/xray-core/proxy/trojan";
 option java_package = "com.xray.proxy.trojan";
 option java_multiple_files = true;
 
+import "common/net/address.proto";
 import "common/protocol/user.proto";
-import "common/protocol/server_spec.proto";
 
 message Account {
   string password = 1;
@@ -23,7 +23,10 @@ message Fallback {
 }
 
 message ClientConfig {
-  xray.common.protocol.ServerEndpoint server = 1;
+  xray.common.net.IPOrDomain address = 1;
+  uint32 port = 2;
+  xray.common.protocol.User user = 3;
+  Account authinfo = 4;
 }
 
 message ServerConfig {

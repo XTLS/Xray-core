@@ -24,7 +24,8 @@ import (
 
 type Client struct {
 	parent        *proxyman.Handler
-	server        *protocol.ServerSpec
+	destination   net.Destination
+	user          *protocol.MemoryUser
 	policyManager *policy.Instance
 }
 
@@ -38,17 +39,15 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	if _, ok := streamSettings.ProtocolSettings.(*hysteria.Config); !ok {
 		return nil, errors.New("not hysteria transport")
 	}
-	if config.Server == nil {
-		return nil, errors.New(`no target server found`)
-	}
-	server, err := protocol.NewServerSpecFromPB(config.Server)
+	dest, err := protocol.NewServerDestination(config.Address, config.Port)
 	if err != nil {
-		return nil, errors.New("failed to get server spec").Base(err)
+		return nil, errors.New("failed to get server destination").Base(err)
 	}
 
 	return &Client{
 		parent:        parent,
-		server:        server,
+		destination:   dest,
+		user:          config.User.ToOutboundMemoryUser(),
 		policyManager: instance.Policy,
 	}, nil
 }
@@ -65,15 +64,18 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 
 	target := ob.Target
 
-	conn, err := c.parent.Transport.Dial(hysteria.ContextWithDatagram(ctx, target.Network == net.Network_UDP), c.server.Destination)
+	conn, err := c.parent.Transport.Dial(hysteria.ContextWithDatagram(ctx, target.Network == net.Network_UDP), c.destination)
 	if err != nil {
 		return errors.New("failed to find an available destination").Base(err)
 	}
 	conn = c.parent.WrapStatConn(conn)
 	defer conn.Close()
-	errors.LogInfo(ctx, "tunneling request to ", target, " via ", target.Network, ":", c.server.Destination.NetAddr())
+	errors.LogInfo(ctx, "tunneling request to ", target, " via ", target.Network, ":", c.destination.NetAddr())
 
 	sessionPolicy := c.policyManager.ForLevel(0)
+	if c.user != nil {
+		sessionPolicy = c.policyManager.ForLevel(c.user.Level)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 

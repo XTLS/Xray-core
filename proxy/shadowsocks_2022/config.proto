@@ -14,7 +14,7 @@ message ServerConfig {
   string method = 1;
   string key = 2;
   string email = 3;
-  int32 level = 4;
+  uint32 level = 4;
   repeated xray.common.net.Network network = 5;
 }
 
@@ -30,7 +30,7 @@ message RelayDestination {
   xray.common.net.IPOrDomain address = 2;
   uint32 port = 3;
   string email = 4;
-  int32 level = 5;
+  uint32 level = 5;
 }
 
 message RelayServerConfig {

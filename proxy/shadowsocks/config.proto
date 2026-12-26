@@ -6,15 +6,13 @@ option go_package = "github.com/xtls/xray-core/proxy/shadowsocks";
 option java_package = "com.xray.proxy.shadowsocks";
 option java_multiple_files = true;
 
+import "common/net/address.proto";
 import "common/net/network.proto";
 import "common/protocol/user.proto";
-import "common/protocol/server_spec.proto";
 
 message Account {
   string password = 1;
   CipherType cipher_type = 2;
-
-  bool iv_check = 3;
 }
 
 enum CipherType {
@@ -31,5 +29,8 @@ message ServerConfig {
 }
 
 message ClientConfig {
-  xray.common.protocol.ServerEndpoint server = 1;
+  xray.common.net.IPOrDomain address = 1;
+  uint32 port = 2;
+  xray.common.protocol.User user = 3;
+  Account authinfo = 4;
 }

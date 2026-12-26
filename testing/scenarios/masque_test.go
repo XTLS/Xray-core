@@ -406,10 +406,8 @@ func masqueOutbound(serverPort net.Port, certHash [32]byte, h2 bool, authorizati
 	}
 	return &core.OutboundHandlerConfig{
 		ProxySettings: serial.ToTypedMessage(&masque.ClientConfig{
-			Server: &protocol.ServerEndpoint{
-				Address: net.NewIPOrDomain(net.LocalHostIP),
-				Port:    uint32(serverPort),
-			},
+			Address: net.NewIPOrDomain(net.LocalHostIP),
+			Port:    uint32(serverPort),
 		}),
 		SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{
 			StreamSettings: masqueStreamSettings(tlsConfig, &transmasque.Config{
@@ -496,10 +494,8 @@ func masqueServerConfig(serverPort net.Port, certificate *tls.Certificate, h2 bo
 			Tag: tag,
 			ProxySettings: serial.ToTypedMessage(&freedom.Config{
 				DestinationOverride: &freedom.DestinationOverride{
-					Server: &protocol.ServerEndpoint{
-						Address: net.NewIPOrDomain(dest.Address),
-						Port:    uint32(dest.Port),
-					},
+					Address: net.NewIPOrDomain(dest.Address),
+					Port:    uint32(dest.Port),
 				},
 				Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 			}),

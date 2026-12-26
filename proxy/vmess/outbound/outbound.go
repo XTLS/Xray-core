@@ -31,7 +31,9 @@ import (
 // Handler is an outbound connection handler for VMess protocol.
 type Handler struct {
 	parent        *proxyman.Handler
-	server        *protocol.ServerSpec
+	destination   net.Destination
+	authinfo      *vmess.MemoryAccount
+	user          *protocol.MemoryUser
 	policyManager *policy.Instance
 	multiplex     *multiplex.Client
 	stopMultiplex context.CancelFunc
@@ -41,17 +43,20 @@ type Handler struct {
 func New(ctx context.Context, config *Config) (*Handler, error) {
 	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
-	if config.Receiver == nil {
-		return nil, errors.New(`no vnext found`)
-	}
-	server, err := protocol.NewServerSpecFromPB(config.Receiver)
+	dest, err := protocol.NewServerDestination(config.Address, config.Port)
 	if err != nil {
-		return nil, errors.New("failed to get server spec").Base(err)
+		return nil, errors.New("failed to get server destination").Base(err)
+	}
+	authinfo, err := config.Authinfo.AsAccount()
+	if err != nil {
+		return nil, errors.New("user account for authentication is not valid").Base(err)
 	}
 
 	handler := &Handler{
 		parent:        parent,
-		server:        server,
+		destination:   dest,
+		authinfo:      authinfo.(*vmess.MemoryAccount),
+		user:          config.User.ToOutboundMemoryUser(),
 		policyManager: instance.Policy,
 	}
 	if config.Multiplex != nil {
@@ -88,18 +93,18 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.RequestCommand) (_ context.Context, _ *buf.Link, err error) {
 	native := command == protocol.RequestCommandMux
 	if native {
-		ctx = h.parent.NewDialContext(ctx, h, h.server.Destination)
+		ctx = h.parent.NewDialContext(ctx, h, h.destination)
 	}
 	ob := session.OutboundFromContext(ctx)
 	if !ob.Target.IsValid() {
 		return nil, nil, errors.New("target not specified")
 	}
 
-	rec := h.server
+	dest := h.destination
 	var conn stat.Connection
 
 	err = retry.ExponentialBackoff(5, 200).On(func() error {
-		rawConn, err := h.parent.Transport.Dial(ctx, rec.Destination)
+		rawConn, err := h.parent.Transport.Dial(ctx, dest)
 		if err != nil {
 			return err
 		}
@@ -116,16 +121,17 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 	}
 
 	target := ob.Target
-	errors.LogInfo(ctx, "tunneling request to ", target, " via ", rec.Destination.NetAddr())
+	errors.LogInfo(ctx, "tunneling request to ", target, " via ", dest.NetAddr())
 
 	singleXUDP := target.Network == net.Network_UDP && target.Port != 53 && target.Port != 443
 	request := &protocol.RequestHeader{
-		Version: encoding.Version,
-		User:    rec.User,
-		Command: protocol.RequestCommandTCP,
-		Address: target.Address,
-		Port:    target.Port,
-		Option:  protocol.RequestOptionChunkStream,
+		Version:  encoding.Version,
+		User:     h.user,
+		Authinfo: h.authinfo,
+		Command:  protocol.RequestCommandTCP,
+		Address:  target.Address,
+		Port:     target.Port,
+		Option:   protocol.RequestOptionChunkStream,
 	}
 	switch {
 	case native || singleXUDP:
@@ -134,7 +140,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		request.Command = protocol.RequestCommandUDP
 	}
 
-	account := request.User.Account.(*vmess.MemoryAccount)
+	account := request.Authinfo.(*vmess.MemoryAccount)
 	request.Security = account.Security
 
 	if request.Security == protocol.SecurityType_AES128_GCM || request.Security == protocol.SecurityType_CHACHA20_POLY1305 {
@@ -153,8 +159,12 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 
 	behaviorSeed := crc64.Checksum(hashkdf.Sum(nil), crc64.MakeTable(crc64.ISO))
 
+	sessionPolicy := h.policyManager.ForLevel(0)
+	if request.User != nil {
+		sessionPolicy = h.policyManager.ForLevel(request.User.Level)
+	}
+
 	clientSession := encoding.NewClientSession(ctx, int64(behaviorSeed))
-	sessionPolicy := h.policyManager.ForLevel(request.User.Level)
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 	if native {

@@ -6,11 +6,13 @@ option go_package = "github.com/xtls/xray-core/proxy/hysteria";
 option java_package = "com.xray.proxy.hysteria";
 option java_multiple_files = true;
 
-import "common/protocol/server_spec.proto";
+import "common/net/address.proto";
 import "common/protocol/user.proto";
 
 message ClientConfig {
-  xray.common.protocol.ServerEndpoint server = 1;
+  xray.common.net.IPOrDomain address = 1;
+  uint32 port = 2;
+  xray.common.protocol.User user = 3;
 }
 
 message ServerConfig {

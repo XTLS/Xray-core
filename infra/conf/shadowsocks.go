@@ -31,7 +31,7 @@ func cipherFromString(c string) shadowsocks.CipherType {
 type ShadowsocksUserConfig struct {
 	Cipher   string   `json:"method"`
 	Password string   `json:"password"`
-	Level    byte     `json:"level"`
+	Level    uint32   `json:"level"`
 	Email    string   `json:"email"`
 	Address  *Address `json:"address"`
 	Port     uint16   `json:"port"`
@@ -40,7 +40,7 @@ type ShadowsocksUserConfig struct {
 type ShadowsocksServerConfig struct {
 	Cipher      string                   `json:"method"`
 	Password    string                   `json:"password"`
-	Level       byte                     `json:"level"`
+	Level       uint32                   `json:"level"`
 	Email       string                   `json:"email"`
 	Users       []*ShadowsocksUserConfig `json:"users"`
 	Clients     []*ShadowsocksUserConfig `json:"clients"`
@@ -79,7 +79,7 @@ func (v *ShadowsocksServerConfig) Build() (proto.Message, error) {
 				}
 				config.Users[idx] = &protocol.User{
 					Email:   user.Email,
-					Level:   uint32(user.Level),
+					Level:   user.Level,
 					Account: serial.ToTypedMessage(account),
 				}
 				return nil
@@ -101,7 +101,7 @@ func (v *ShadowsocksServerConfig) Build() (proto.Message, error) {
 		}
 		config.Users = append(config.Users, &protocol.User{
 			Email:   v.Email,
-			Level:   uint32(v.Level),
+			Level:   v.Level,
 			Account: serial.ToTypedMessage(account),
 		})
 	}
@@ -117,7 +117,7 @@ func buildShadowsocks2022(v *ShadowsocksServerConfig) (proto.Message, error) {
 		config.Key = v.Password
 		config.Network = v.NetworkList.Build()
 		config.Email = v.Email
-		config.Level = int32(v.Level)
+		config.Level = v.Level
 		return config, nil
 	}
 
@@ -145,7 +145,7 @@ func buildShadowsocks2022(v *ShadowsocksServerConfig) (proto.Message, error) {
 			}
 			config.Users[idx] = &protocol.User{
 				Email:   user.Email,
-				Level:   uint32(user.Level),
+				Level:   user.Level,
 				Account: serial.ToTypedMessage(account),
 			}
 			return nil
@@ -172,7 +172,7 @@ func buildShadowsocks2022(v *ShadowsocksServerConfig) (proto.Message, error) {
 			Email:   user.Email,
 			Address: user.Address.Build(),
 			Port:    uint32(user.Port),
-			Level:   int32(user.Level),
+			Level:   user.Level,
 		})
 	}
 	return config, nil
@@ -181,7 +181,7 @@ func buildShadowsocks2022(v *ShadowsocksServerConfig) (proto.Message, error) {
 type ShadowsocksClientConfig struct {
 	Address  Address `json:"address"`
 	Port     uint16  `json:"port"`
-	Level    byte    `json:"level"`
+	Level    uint32  `json:"level"`
 	Email    string  `json:"email"`
 	Cipher   string  `json:"method"`
 	Password string  `json:"password"`
@@ -212,23 +212,22 @@ func (v *ShadowsocksClientConfig) Build() (proto.Message, error) {
 		return config, nil
 	}
 
-	config := new(shadowsocks.ClientConfig)
 	if cipherFromString(v.Cipher) == shadowsocks.CipherType_UNKNOWN {
 		return nil, errors.New("unknown cipher method: ", v.Cipher)
 	}
-	ss := &protocol.ServerEndpoint{
+
+	config := &shadowsocks.ClientConfig{
 		Address: v.Address.Build(),
 		Port:    uint32(v.Port),
+		Authinfo: &shadowsocks.Account{
+			Password:   v.Password,
+			CipherType: cipherFromString(v.Cipher),
+		},
 		User: &protocol.User{
-			Level: uint32(v.Level),
+			Level: v.Level,
 			Email: v.Email,
-			Account: serial.ToTypedMessage(&shadowsocks.Account{
-				Password:   v.Password,
-				CipherType: cipherFromString(v.Cipher),
-			}),
 		},
 	}
-	config.Server = ss
 
 	return config, nil
 }

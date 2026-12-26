@@ -7,7 +7,7 @@ option java_package = "com.xray.proxy.socks";
 option java_multiple_files = true;
 
 import "common/net/address.proto";
-import "common/protocol/server_spec.proto";
+import "common/protocol/user.proto";
 
 // Account represents a Socks account.
 message Account {
@@ -34,6 +34,8 @@ message ServerConfig {
 
 // ClientConfig is the protobuf config for Socks client.
 message ClientConfig {
-  // Sever is a list of Socks server addresses.
-  xray.common.protocol.ServerEndpoint server = 1;
+  xray.common.net.IPOrDomain address = 1;
+  uint32 port = 2;
+  xray.common.protocol.User user = 3;
+  Account authinfo = 4;
 }

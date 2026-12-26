@@ -14,6 +14,8 @@ type HysteriaClientConfig struct {
 	Version int32   `json:"version"`
 	Address Address `json:"address"`
 	Port    uint16  `json:"port"`
+	Level   uint32  `json:"level"`
+	Email   string  `json:"email"`
 }
 
 func (c *HysteriaClientConfig) Build() (proto.Message, error) {
@@ -21,10 +23,13 @@ func (c *HysteriaClientConfig) Build() (proto.Message, error) {
 		return nil, errors.New("version != 2")
 	}
 
-	config := &hysteria.ClientConfig{}
-	config.Server = &protocol.ServerEndpoint{
+	config := &hysteria.ClientConfig{
 		Address: c.Address.Build(),
 		Port:    uint32(c.Port),
+		User: &protocol.User{
+			Email: c.Email,
+			Level: c.Level,
+		},
 	}
 
 	return config, nil

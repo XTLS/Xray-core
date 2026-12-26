@@ -23,9 +23,9 @@ import (
 	"github.com/xtls/xray-core/proxy/freedom"
 	v2http "github.com/xtls/xray-core/proxy/http"
 	"github.com/xtls/xray-core/proxy/socks"
-	"github.com/xtls/xray-core/proxy/vmess"
-	"github.com/xtls/xray-core/proxy/vmess/inbound"
-	"github.com/xtls/xray-core/proxy/vmess/outbound"
+	"github.com/xtls/xray-core/proxy/vless"
+	"github.com/xtls/xray-core/proxy/vless/inbound"
+	"github.com/xtls/xray-core/proxy/vless/outbound"
 	"github.com/xtls/xray-core/testing/servers/tcp"
 	"github.com/xtls/xray-core/testing/servers/udp"
 	"github.com/xtls/xray-core/transport/internet"
@@ -109,13 +109,14 @@ func TestDialerProxy(t *testing.T) {
 					Listen:   net.NewIPOrDomain(net.LocalHostIP),
 				}),
 				ProxySettings: serial.ToTypedMessage(&inbound.Config{
-					User: []*protocol.User{
+					Users: []*protocol.User{
 						{
-							Account: serial.ToTypedMessage(&vmess.Account{
+							Account: serial.ToTypedMessage(&vless.Account{
 								Id: serverUserID.String(),
 							}),
 						},
 					},
+					Decryption: "none",
 				}),
 			},
 		},
@@ -138,13 +139,14 @@ func TestDialerProxy(t *testing.T) {
 					Listen:   net.NewIPOrDomain(net.LocalHostIP),
 				}),
 				ProxySettings: serial.ToTypedMessage(&inbound.Config{
-					User: []*protocol.User{
+					Users: []*protocol.User{
 						{
-							Account: serial.ToTypedMessage(&vmess.Account{
+							Account: serial.ToTypedMessage(&vless.Account{
 								Id: proxyUserID.String(),
 							}),
 						},
 					},
+					Decryption: "none",
 				}),
 			},
 		},
@@ -175,14 +177,11 @@ func TestDialerProxy(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&outbound.Config{
-					Receiver: &protocol.ServerEndpoint{
-						Address: net.NewIPOrDomain(net.LocalHostIP),
-						Port:    uint32(serverPort),
-						User: &protocol.User{
-							Account: serial.ToTypedMessage(&vmess.Account{
-								Id: serverUserID.String(),
-							}),
-						},
+					Address: net.NewIPOrDomain(net.LocalHostIP),
+					Port:    uint32(serverPort),
+					Authinfo: &vless.Account{
+						Id:         serverUserID.String(),
+						Encryption: "none",
 					},
 				}),
 				SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{
@@ -196,14 +195,11 @@ func TestDialerProxy(t *testing.T) {
 			{
 				Tag: "proxy",
 				ProxySettings: serial.ToTypedMessage(&outbound.Config{
-					Receiver: &protocol.ServerEndpoint{
-						Address: net.NewIPOrDomain(net.LocalHostIP),
-						Port:    uint32(proxyPort),
-						User: &protocol.User{
-							Account: serial.ToTypedMessage(&vmess.Account{
-								Id: proxyUserID.String(),
-							}),
-						},
+					Address: net.NewIPOrDomain(net.LocalHostIP),
+					Port:    uint32(proxyPort),
+					Authinfo: &vless.Account{
+						Id:         proxyUserID.String(),
+						Encryption: "none",
 					},
 				}),
 			},
@@ -241,13 +237,14 @@ func TestDialerProxyOverKCP(t *testing.T) {
 					},
 				}),
 				ProxySettings: serial.ToTypedMessage(&inbound.Config{
-					User: []*protocol.User{
+					Users: []*protocol.User{
 						{
-							Account: serial.ToTypedMessage(&vmess.Account{
+							Account: serial.ToTypedMessage(&vless.Account{
 								Id: serverUserID.String(),
 							}),
 						},
 					},
+					Decryption: "none",
 				}),
 			},
 		},
@@ -270,13 +267,14 @@ func TestDialerProxyOverKCP(t *testing.T) {
 					Listen:   net.NewIPOrDomain(net.LocalHostIP),
 				}),
 				ProxySettings: serial.ToTypedMessage(&inbound.Config{
-					User: []*protocol.User{
+					Users: []*protocol.User{
 						{
-							Account: serial.ToTypedMessage(&vmess.Account{
+							Account: serial.ToTypedMessage(&vless.Account{
 								Id: proxyUserID.String(),
 							}),
 						},
 					},
+					Decryption: "none",
 				}),
 			},
 		},
@@ -312,14 +310,11 @@ func TestDialerProxyOverKCP(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&outbound.Config{
-					Receiver: &protocol.ServerEndpoint{
-						Address: net.NewIPOrDomain(net.LocalHostIP),
-						Port:    uint32(serverPort),
-						User: &protocol.User{
-							Account: serial.ToTypedMessage(&vmess.Account{
-								Id: serverUserID.String(),
-							}),
-						},
+					Address: net.NewIPOrDomain(net.LocalHostIP),
+					Port:    uint32(serverPort),
+					Authinfo: &vless.Account{
+						Id:         serverUserID.String(),
+						Encryption: "none",
 					},
 				}),
 				SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{
@@ -334,14 +329,11 @@ func TestDialerProxyOverKCP(t *testing.T) {
 			{
 				Tag: "proxy",
 				ProxySettings: serial.ToTypedMessage(&outbound.Config{
-					Receiver: &protocol.ServerEndpoint{
-						Address: net.NewIPOrDomain(net.LocalHostIP),
-						Port:    uint32(proxyPort),
-						User: &protocol.User{
-							Account: serial.ToTypedMessage(&vmess.Account{
-								Id: proxyUserID.String(),
-							}),
-						},
+					Address: net.NewIPOrDomain(net.LocalHostIP),
+					Port:    uint32(proxyPort),
+					Authinfo: &vless.Account{
+						Id:         proxyUserID.String(),
+						Encryption: "none",
 					},
 				}),
 			},
@@ -466,10 +458,8 @@ func TestForward(t *testing.T) {
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
 					DestinationOverride: &freedom.DestinationOverride{
-						Server: &protocol.ServerEndpoint{
-							Address: net.NewIPOrDomain(net.LocalHostIP),
-							Port:    uint32(dest.Port),
-						},
+						Address: net.NewIPOrDomain(net.LocalHostIP),
+						Port:    uint32(dest.Port),
 					},
 				}),
 			},
@@ -575,10 +565,8 @@ func TestDomainSniffing(t *testing.T) {
 				Tag: "redir",
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
 					DestinationOverride: &freedom.DestinationOverride{
-						Server: &protocol.ServerEndpoint{
-							Address: net.NewIPOrDomain(net.LocalHostIP),
-							Port:    uint32(sniffingPort),
-						},
+						Address: net.NewIPOrDomain(net.LocalHostIP),
+						Port:    uint32(sniffingPort),
 					},
 				}),
 			},
@@ -659,13 +647,14 @@ func TestDialXray(t *testing.T) {
 					Listen:   net.NewIPOrDomain(net.LocalHostIP),
 				}),
 				ProxySettings: serial.ToTypedMessage(&inbound.Config{
-					User: []*protocol.User{
+					Users: []*protocol.User{
 						{
-							Account: serial.ToTypedMessage(&vmess.Account{
+							Account: serial.ToTypedMessage(&vless.Account{
 								Id: userID.String(),
 							}),
 						},
 					},
+					Decryption: "none",
 				}),
 			},
 		},
@@ -688,17 +677,11 @@ func TestDialXray(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&outbound.Config{
-					Receiver: &protocol.ServerEndpoint{
-						Address: net.NewIPOrDomain(net.LocalHostIP),
-						Port:    uint32(serverPort),
-						User: &protocol.User{
-							Account: serial.ToTypedMessage(&vmess.Account{
-								Id: userID.String(),
-								SecuritySettings: &protocol.SecurityConfig{
-									Type: protocol.SecurityType_AES128_GCM,
-								},
-							}),
-						},
+					Address: net.NewIPOrDomain(net.LocalHostIP),
+					Port:    uint32(serverPort),
+					Authinfo: &vless.Account{
+						Id:         userID.String(),
+						Encryption: "none",
 					},
 				}),
 			},

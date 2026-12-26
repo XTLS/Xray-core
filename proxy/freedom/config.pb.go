@@ -10,7 +10,6 @@ import (
 	geodata "github.com/xtls/xray-core/common/geodata"
 	log "github.com/xtls/xray-core/common/log"
 	net "github.com/xtls/xray-core/common/net"
-	protocol "github.com/xtls/xray-core/common/protocol"
 	internet "github.com/xtls/xray-core/transport/internet"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -73,8 +72,9 @@ func (RuleAction) EnumDescriptor() ([]byte, []int) {
 }
 
 type DestinationOverride struct {
-	state         protoimpl.MessageState   `protogen:"open.v1"`
-	Server        *protocol.ServerEndpoint `protobuf:"bytes,1,opt,name=server,proto3" json:"server,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Address       *net.IPOrDomain        `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
+	Port          uint32                 `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -109,11 +109,18 @@ func (*DestinationOverride) Descriptor() ([]byte, []int) {
 	return file_proxy_freedom_config_proto_rawDescGZIP(), []int{0}
 }
 
-func (x *DestinationOverride) GetServer() *protocol.ServerEndpoint {
+func (x *DestinationOverride) GetAddress() *net.IPOrDomain {
 	if x != nil {
-		return x.Server
+		return x.Address
 	}
 	return nil
+}
+
+func (x *DestinationOverride) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
 }
 
 type Fragment struct {
@@ -584,9 +591,10 @@ var File_proxy_freedom_config_proto protoreflect.FileDescriptor
 
 const file_proxy_freedom_config_proto_rawDesc = "" +
 	"\n" +
-	"\x1aproxy/freedom/config.proto\x12\x12xray.proxy.freedom\x1a!common/protocol/server_spec.proto\x1a\x1ftransport/internet/config.proto\x1a\x15common/net/port.proto\x1a\x18common/net/network.proto\x1a\x1bcommon/geodata/geodat.proto\x1a\x14common/log/log.proto\"S\n" +
-	"\x13DestinationOverride\x12<\n" +
-	"\x06server\x18\x01 \x01(\v2$.xray.common.protocol.ServerEndpointR\x06server\"\x98\x02\n" +
+	"\x1aproxy/freedom/config.proto\x12\x12xray.proxy.freedom\x1a\x1ftransport/internet/config.proto\x1a\x18common/net/address.proto\x1a\x15common/net/port.proto\x1a\x18common/net/network.proto\x1a\x1bcommon/geodata/geodat.proto\x1a\x14common/log/log.proto\"`\n" +
+	"\x13DestinationOverride\x125\n" +
+	"\aaddress\x18\x01 \x01(\v2\x1b.xray.common.net.IPOrDomainR\aaddress\x12\x12\n" +
+	"\x04port\x18\x02 \x01(\rR\x04port\"\x98\x02\n" +
 	"\bFragment\x12!\n" +
 	"\fpackets_from\x18\x01 \x01(\x04R\vpacketsFrom\x12\x1d\n" +
 	"\n" +
@@ -653,23 +661,23 @@ func file_proxy_freedom_config_proto_rawDescGZIP() []byte {
 var file_proxy_freedom_config_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_proxy_freedom_config_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_proxy_freedom_config_proto_goTypes = []any{
-	(RuleAction)(0),                 // 0: xray.proxy.freedom.RuleAction
-	(*DestinationOverride)(nil),     // 1: xray.proxy.freedom.DestinationOverride
-	(*Fragment)(nil),                // 2: xray.proxy.freedom.Fragment
-	(*Noise)(nil),                   // 3: xray.proxy.freedom.Noise
-	(*Range)(nil),                   // 4: xray.proxy.freedom.Range
-	(*Reply)(nil),                   // 5: xray.proxy.freedom.Reply
-	(*FirewallConfig)(nil),          // 6: xray.proxy.freedom.FirewallConfig
-	(*Config)(nil),                  // 7: xray.proxy.freedom.Config
-	(*protocol.ServerEndpoint)(nil), // 8: xray.common.protocol.ServerEndpoint
-	(net.Network)(0),                // 9: xray.common.net.Network
-	(*net.PortList)(nil),            // 10: xray.common.net.PortList
-	(*geodata.IPRule)(nil),          // 11: xray.common.geodata.IPRule
-	(log.Severity)(0),               // 12: xray.common.log.Severity
-	(internet.DomainStrategy)(0),    // 13: xray.transport.internet.DomainStrategy
+	(RuleAction)(0),              // 0: xray.proxy.freedom.RuleAction
+	(*DestinationOverride)(nil),  // 1: xray.proxy.freedom.DestinationOverride
+	(*Fragment)(nil),             // 2: xray.proxy.freedom.Fragment
+	(*Noise)(nil),                // 3: xray.proxy.freedom.Noise
+	(*Range)(nil),                // 4: xray.proxy.freedom.Range
+	(*Reply)(nil),                // 5: xray.proxy.freedom.Reply
+	(*FirewallConfig)(nil),       // 6: xray.proxy.freedom.FirewallConfig
+	(*Config)(nil),               // 7: xray.proxy.freedom.Config
+	(*net.IPOrDomain)(nil),       // 8: xray.common.net.IPOrDomain
+	(net.Network)(0),             // 9: xray.common.net.Network
+	(*net.PortList)(nil),         // 10: xray.common.net.PortList
+	(*geodata.IPRule)(nil),       // 11: xray.common.geodata.IPRule
+	(log.Severity)(0),            // 12: xray.common.log.Severity
+	(internet.DomainStrategy)(0), // 13: xray.transport.internet.DomainStrategy
 }
 var file_proxy_freedom_config_proto_depIdxs = []int32{
-	8,  // 0: xray.proxy.freedom.DestinationOverride.server:type_name -> xray.common.protocol.ServerEndpoint
+	8,  // 0: xray.proxy.freedom.DestinationOverride.address:type_name -> xray.common.net.IPOrDomain
 	0,  // 1: xray.proxy.freedom.FirewallConfig.action:type_name -> xray.proxy.freedom.RuleAction
 	9,  // 2: xray.proxy.freedom.FirewallConfig.networks:type_name -> xray.common.net.Network
 	10, // 3: xray.proxy.freedom.FirewallConfig.port_list:type_name -> xray.common.net.PortList

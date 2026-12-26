@@ -61,7 +61,7 @@ func NewClientSession(ctx context.Context, behaviorSeed int64) *ClientSession {
 }
 
 func (c *ClientSession) EncodeRequestHeader(header *protocol.RequestHeader, writer io.Writer) error {
-	account := header.User.Account.(*vmess.MemoryAccount)
+	account := header.Authinfo.(*vmess.MemoryAccount)
 
 	buffer := buf.New()
 	defer buffer.Release()

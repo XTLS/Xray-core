@@ -6,7 +6,8 @@ option go_package = "github.com/xtls/xray-core/proxy/http";
 option java_package = "com.xray.proxy.http";
 option java_multiple_files = true;
 
-import "common/protocol/server_spec.proto";
+import "common/net/address.proto";
+import "common/protocol/user.proto";
 
 message Account {
   string username = 1;
@@ -27,7 +28,9 @@ message Header {
 
 // ClientConfig is the protobuf config for HTTP proxy client.
 message ClientConfig {
-  // Sever is a list of HTTP server addresses.
-  xray.common.protocol.ServerEndpoint server = 1;
-  repeated Header header = 2;
+  xray.common.net.IPOrDomain address = 1;
+  uint32 port = 2;
+  xray.common.protocol.User user = 3;
+  Account authinfo = 4;
+  repeated Header header = 5;
 }

@@ -29,10 +29,12 @@ func TestShadowsocksChaCha20Poly1305TCP(t *testing.T) {
 	common.Must(err)
 	defer tcpServer.Close()
 
-	account := serial.ToTypedMessage(&shadowsocks.Account{
+	clientAccount := &shadowsocks.Account{
 		Password:   "shadowsocks-password",
 		CipherType: shadowsocks.CipherType_CHACHA20_POLY1305,
-	})
+	}
+
+	account := serial.ToTypedMessage(clientAccount)
 
 	serverPort := pickPort(t)
 	serverConfig := &core.Config{
@@ -78,13 +80,9 @@ func TestShadowsocksChaCha20Poly1305TCP(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&shadowsocks.ClientConfig{
-					Server: &protocol.ServerEndpoint{
-						Address: net.NewIPOrDomain(net.LocalHostIP),
-						Port:    uint32(serverPort),
-						User: &protocol.User{
-							Account: account,
-						},
-					},
+					Address:  net.NewIPOrDomain(net.LocalHostIP),
+					Port:     uint32(serverPort),
+					Authinfo: clientAccount,
 				}),
 			},
 		},
@@ -112,10 +110,12 @@ func TestShadowsocksAES256GCMTCP(t *testing.T) {
 	common.Must(err)
 	defer tcpServer.Close()
 
-	account := serial.ToTypedMessage(&shadowsocks.Account{
+	clientAccount := &shadowsocks.Account{
 		Password:   "shadowsocks-password",
 		CipherType: shadowsocks.CipherType_AES_256_GCM,
-	})
+	}
+
+	account := serial.ToTypedMessage(clientAccount)
 
 	serverPort := pickPort(t)
 	serverConfig := &core.Config{
@@ -173,13 +173,9 @@ func TestShadowsocksAES256GCMTCP(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&shadowsocks.ClientConfig{
-					Server: &protocol.ServerEndpoint{
-						Address: net.NewIPOrDomain(net.LocalHostIP),
-						Port:    uint32(serverPort),
-						User: &protocol.User{
-							Account: account,
-						},
-					},
+					Address:  net.NewIPOrDomain(net.LocalHostIP),
+					Port:     uint32(serverPort),
+					Authinfo: clientAccount,
 				}),
 			},
 		},
@@ -208,10 +204,12 @@ func TestShadowsocksAES128GCMUDP(t *testing.T) {
 	common.Must(err)
 	defer udpServer.Close()
 
-	account := serial.ToTypedMessage(&shadowsocks.Account{
+	clientAccount := &shadowsocks.Account{
 		Password:   "shadowsocks-password",
 		CipherType: shadowsocks.CipherType_AES_128_GCM,
-	})
+	}
+
+	account := serial.ToTypedMessage(clientAccount)
 
 	serverPort := pickPort(t)
 	serverConfig := &core.Config{
@@ -269,13 +267,9 @@ func TestShadowsocksAES128GCMUDP(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&shadowsocks.ClientConfig{
-					Server: &protocol.ServerEndpoint{
-						Address: net.NewIPOrDomain(net.LocalHostIP),
-						Port:    uint32(serverPort),
-						User: &protocol.User{
-							Account: account,
-						},
-					},
+					Address:  net.NewIPOrDomain(net.LocalHostIP),
+					Port:     uint32(serverPort),
+					Authinfo: clientAccount,
 				}),
 			},
 		},

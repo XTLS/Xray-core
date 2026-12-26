@@ -38,7 +38,9 @@ import (
 // Handler is an outbound connection handler for VLess protocol.
 type Handler struct {
 	parent        *proxyman.Handler
-	server        *protocol.ServerSpec
+	destination   net.Destination
+	authinfo      *vless.MemoryAccount
+	user          *protocol.MemoryUser
 	policyManager *policy.Instance
 	encryption    *encryption.ClientInstance
 	closeReverse  func()
@@ -61,23 +63,26 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
 	streamSettings := parent.StreamSettings
-	if config.Vnext == nil {
-		return nil, errors.New(`no vnext found`)
-	}
-	server, err := protocol.NewServerSpecFromPB(config.Vnext)
+	dest, err := protocol.NewServerDestination(config.Address, config.Port)
 	if err != nil {
-		return nil, errors.New("failed to get server spec").Base(err)
+		return nil, errors.New("failed to get server destination").Base(err)
 	}
-
-	a := server.User.Account.(*vless.MemoryAccount)
+	authinfo, err := config.Authinfo.AsAccount()
+	if err != nil {
+		return nil, errors.New("user account for authentication is not valid").Base(err)
+	}
 
 	handler := &Handler{
 		parent:        parent,
-		server:        server,
+		destination:   dest,
+		authinfo:      authinfo.(*vless.MemoryAccount),
+		user:          config.User.ToOutboundMemoryUser(),
 		policyManager: instance.Policy,
 	}
 
 	handler.ctx, handler.stop = context.WithCancel(ctx)
+
+	a := authinfo.(*vless.MemoryAccount)
 
 	if a.Encryption != "" && a.Encryption != "none" {
 		s := strings.Split(a.Encryption, ".")
@@ -95,10 +100,12 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 	if a.Reverse == nil {
 		handler.testpre = a.Testpre
 	} else {
+		inboundUser := handler.user
+		inboundUser.Account = authinfo.(*vless.MemoryAccount)
 		rvsCtx := session.ContextWithInbound(ctx, &session.Inbound{
 			Tag:           a.Reverse.Tag,
 			Name:          "vless-reverse",
-			User:          handler.server.User, // TODO: email
+			User:          inboundUser, // TODO: email
 			CanSpliceCopy: 3,
 		})
 		if sc := a.Reverse.Sniffing; sc != nil && sc.Enabled {
@@ -156,7 +163,7 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.RequestCommand) (nativeCtx context.Context, nativeLink *buf.Link, err error) {
 	native := command != 0
 	if native {
-		ctx = h.parent.NewDialContext(ctx, h, h.server.Destination)
+		ctx = h.parent.NewDialContext(ctx, h, h.destination)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	var rawConn stat.Connection
@@ -178,10 +185,11 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		return nil, nil, errors.New("target not specified")
 	}
 
-	rec := h.server
+	rec := h
 	var conn stat.Connection
 
-	account := rec.User.Account.(*vless.MemoryAccount)
+	user := rec.user
+	account := rec.authinfo
 
 	if !native && ob.Target.Network == net.Network_UDP && ob.Target.Port == 443 && account.Flow == vless.XRV {
 		proxy.DropUDP(ctx, link.Reader)
@@ -195,8 +203,8 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 				go func() {
 					ctx := xctx.ContextWithID(h.ctx, session.NewID())
 					for ctx.Err() == nil {
-						dialCtx := h.parent.NewDialContext(ctx, h, rec.Destination)
-						conn, err := h.parent.Transport.Dial(dialCtx, rec.Destination)
+						dialCtx := h.parent.NewDialContext(ctx, h, rec.destination)
+						conn, err := h.parent.Transport.Dial(dialCtx, rec.destination)
 						if err != nil {
 							errors.LogWarningInner(ctx, err, "pre-connect failed")
 							continue
@@ -233,7 +241,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 	if conn == nil {
 		if err := retry.ExponentialBackoff(5, 200).On(func() error {
 			var err error
-			conn, err = h.parent.Transport.Dial(ctx, rec.Destination)
+			conn, err = h.parent.Transport.Dial(ctx, rec.destination)
 			if err != nil {
 				return err
 			}
@@ -251,7 +259,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 
 	iConn := stat.TryUnwrapStatsConn(conn)
 	target := ob.Target
-	errors.LogInfo(ctx, "tunneling request to ", target, " via ", rec.Destination.NetAddr())
+	errors.LogInfo(ctx, "tunneling request to ", target, " via ", rec.destination.NetAddr())
 
 	if h.encryption != nil {
 		var err error
@@ -261,9 +269,10 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 	}
 
 	request := &protocol.RequestHeader{
-		Version: encoding.Version,
-		User:    rec.User,
-		Command: command,
+		Version:  encoding.Version,
+		User:     user,
+		Authinfo: account,
+		Command:  command,
 	}
 	if !native {
 		request.Command = protocol.RequestCommandTCP
@@ -305,7 +314,10 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		}
 	}
 
-	sessionPolicy := h.policyManager.ForLevel(request.User.Level)
+	sessionPolicy := h.policyManager.ForLevel(0)
+	if request.User != nil {
+		sessionPolicy = h.policyManager.ForLevel(request.User.Level)
+	}
 	timer = signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 
 	if requestAddons.Flow == vless.XRV {

@@ -49,7 +49,7 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Inbound, error) {
 
 	user := &protocol.MemoryUser{
 		Email: config.Email,
-		Level: uint32(config.Level),
+		Level: config.Level,
 	}
 
 	udpCodec, err := NewUDPServerCodec(method, psk, user, 500*time.Second)
@@ -137,7 +137,7 @@ func (i *Inbound) processTCP(ctx context.Context, conn net.Conn, dispatcher rout
 		}
 	}
 
-	return TransportTCP(ctx, i.policyManager.ForLevel(uint32(i.user.Level)), reader, writer, link)
+	return TransportTCP(ctx, i.policyManager.ForLevel(i.user.Level), reader, writer, link)
 }
 
 func (i *Inbound) processUDP(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {

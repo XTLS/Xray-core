@@ -82,7 +82,6 @@ type Account struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Password      string                 `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"`
 	CipherType    CipherType             `protobuf:"varint,2,opt,name=cipher_type,json=cipherType,proto3,enum=xray.proxy.shadowsocks.CipherType" json:"cipher_type,omitempty"`
-	IvCheck       bool                   `protobuf:"varint,3,opt,name=iv_check,json=ivCheck,proto3" json:"iv_check,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -129,13 +128,6 @@ func (x *Account) GetCipherType() CipherType {
 		return x.CipherType
 	}
 	return CipherType_UNKNOWN
-}
-
-func (x *Account) GetIvCheck() bool {
-	if x != nil {
-		return x.IvCheck
-	}
-	return false
 }
 
 type ServerConfig struct {
@@ -191,8 +183,11 @@ func (x *ServerConfig) GetNetwork() []net.Network {
 }
 
 type ClientConfig struct {
-	state         protoimpl.MessageState   `protogen:"open.v1"`
-	Server        *protocol.ServerEndpoint `protobuf:"bytes,1,opt,name=server,proto3" json:"server,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Address       *net.IPOrDomain        `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
+	Port          uint32                 `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
+	User          *protocol.User         `protobuf:"bytes,3,opt,name=user,proto3" json:"user,omitempty"`
+	Authinfo      *Account               `protobuf:"bytes,4,opt,name=authinfo,proto3" json:"authinfo,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -227,9 +222,30 @@ func (*ClientConfig) Descriptor() ([]byte, []int) {
 	return file_proxy_shadowsocks_config_proto_rawDescGZIP(), []int{2}
 }
 
-func (x *ClientConfig) GetServer() *protocol.ServerEndpoint {
+func (x *ClientConfig) GetAddress() *net.IPOrDomain {
 	if x != nil {
-		return x.Server
+		return x.Address
+	}
+	return nil
+}
+
+func (x *ClientConfig) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *ClientConfig) GetUser() *protocol.User {
+	if x != nil {
+		return x.User
+	}
+	return nil
+}
+
+func (x *ClientConfig) GetAuthinfo() *Account {
+	if x != nil {
+		return x.Authinfo
 	}
 	return nil
 }
@@ -238,17 +254,19 @@ var File_proxy_shadowsocks_config_proto protoreflect.FileDescriptor
 
 const file_proxy_shadowsocks_config_proto_rawDesc = "" +
 	"\n" +
-	"\x1eproxy/shadowsocks/config.proto\x12\x16xray.proxy.shadowsocks\x1a\x18common/net/network.proto\x1a\x1acommon/protocol/user.proto\x1a!common/protocol/server_spec.proto\"\x85\x01\n" +
+	"\x1eproxy/shadowsocks/config.proto\x12\x16xray.proxy.shadowsocks\x1a\x18common/net/address.proto\x1a\x18common/net/network.proto\x1a\x1acommon/protocol/user.proto\"j\n" +
 	"\aAccount\x12\x1a\n" +
 	"\bpassword\x18\x01 \x01(\tR\bpassword\x12C\n" +
 	"\vcipher_type\x18\x02 \x01(\x0e2\".xray.proxy.shadowsocks.CipherTypeR\n" +
-	"cipherType\x12\x19\n" +
-	"\biv_check\x18\x03 \x01(\bR\aivCheck\"t\n" +
+	"cipherType\"t\n" +
 	"\fServerConfig\x120\n" +
 	"\x05users\x18\x01 \x03(\v2\x1a.xray.common.protocol.UserR\x05users\x122\n" +
-	"\anetwork\x18\x02 \x03(\x0e2\x18.xray.common.net.NetworkR\anetwork\"L\n" +
-	"\fClientConfig\x12<\n" +
-	"\x06server\x18\x01 \x01(\v2$.xray.common.protocol.ServerEndpointR\x06server*j\n" +
+	"\anetwork\x18\x02 \x03(\x0e2\x18.xray.common.net.NetworkR\anetwork\"\xc6\x01\n" +
+	"\fClientConfig\x125\n" +
+	"\aaddress\x18\x01 \x01(\v2\x1b.xray.common.net.IPOrDomainR\aaddress\x12\x12\n" +
+	"\x04port\x18\x02 \x01(\rR\x04port\x12.\n" +
+	"\x04user\x18\x03 \x01(\v2\x1a.xray.common.protocol.UserR\x04user\x12;\n" +
+	"\bauthinfo\x18\x04 \x01(\v2\x1f.xray.proxy.shadowsocks.AccountR\bauthinfo*j\n" +
 	"\n" +
 	"CipherType\x12\v\n" +
 	"\aUNKNOWN\x10\x00\x12\x0f\n" +
@@ -273,24 +291,26 @@ func file_proxy_shadowsocks_config_proto_rawDescGZIP() []byte {
 var file_proxy_shadowsocks_config_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_proxy_shadowsocks_config_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_proxy_shadowsocks_config_proto_goTypes = []any{
-	(CipherType)(0),                 // 0: xray.proxy.shadowsocks.CipherType
-	(*Account)(nil),                 // 1: xray.proxy.shadowsocks.Account
-	(*ServerConfig)(nil),            // 2: xray.proxy.shadowsocks.ServerConfig
-	(*ClientConfig)(nil),            // 3: xray.proxy.shadowsocks.ClientConfig
-	(*protocol.User)(nil),           // 4: xray.common.protocol.User
-	(net.Network)(0),                // 5: xray.common.net.Network
-	(*protocol.ServerEndpoint)(nil), // 6: xray.common.protocol.ServerEndpoint
+	(CipherType)(0),        // 0: xray.proxy.shadowsocks.CipherType
+	(*Account)(nil),        // 1: xray.proxy.shadowsocks.Account
+	(*ServerConfig)(nil),   // 2: xray.proxy.shadowsocks.ServerConfig
+	(*ClientConfig)(nil),   // 3: xray.proxy.shadowsocks.ClientConfig
+	(*protocol.User)(nil),  // 4: xray.common.protocol.User
+	(net.Network)(0),       // 5: xray.common.net.Network
+	(*net.IPOrDomain)(nil), // 6: xray.common.net.IPOrDomain
 }
 var file_proxy_shadowsocks_config_proto_depIdxs = []int32{
 	0, // 0: xray.proxy.shadowsocks.Account.cipher_type:type_name -> xray.proxy.shadowsocks.CipherType
 	4, // 1: xray.proxy.shadowsocks.ServerConfig.users:type_name -> xray.common.protocol.User
 	5, // 2: xray.proxy.shadowsocks.ServerConfig.network:type_name -> xray.common.net.Network
-	6, // 3: xray.proxy.shadowsocks.ClientConfig.server:type_name -> xray.common.protocol.ServerEndpoint
-	4, // [4:4] is the sub-list for method output_type
-	4, // [4:4] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	6, // 3: xray.proxy.shadowsocks.ClientConfig.address:type_name -> xray.common.net.IPOrDomain
+	4, // 4: xray.proxy.shadowsocks.ClientConfig.user:type_name -> xray.common.protocol.User
+	1, // 5: xray.proxy.shadowsocks.ClientConfig.authinfo:type_name -> xray.proxy.shadowsocks.Account
+	6, // [6:6] is the sub-list for method output_type
+	6, // [6:6] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_proxy_shadowsocks_config_proto_init() }

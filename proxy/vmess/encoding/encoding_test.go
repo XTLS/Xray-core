@@ -32,6 +32,16 @@ func TestRequestSerialization(t *testing.T) {
 	}
 	user.Account = toAccount(account)
 
+	sourceRequest := &protocol.RequestHeader{
+		Version:  1,
+		User:     user,
+		Authinfo: toAccount(account),
+		Command:  protocol.RequestCommandTCP,
+		Address:  net.DomainAddress("www.example.com"),
+		Port:     net.Port(443),
+		Security: protocol.SecurityType_AES128_GCM,
+	}
+
 	expectedRequest := &protocol.RequestHeader{
 		Version:  1,
 		User:     user,
@@ -43,7 +53,7 @@ func TestRequestSerialization(t *testing.T) {
 
 	buffer := buf.New()
 	client := NewClientSession(context.TODO(), 0)
-	common.Must(client.EncodeRequestHeader(expectedRequest, buffer))
+	common.Must(client.EncodeRequestHeader(sourceRequest, buffer))
 
 	buffer2 := buf.New()
 	buffer2.Write(buffer.Bytes())
@@ -81,9 +91,10 @@ func TestInvalidRequest(t *testing.T) {
 	}
 	user.Account = toAccount(account)
 
-	expectedRequest := &protocol.RequestHeader{
+	sourceRequest := &protocol.RequestHeader{
 		Version:  1,
 		User:     user,
+		Authinfo: toAccount(account),
 		Command:  protocol.RequestCommand(100),
 		Address:  net.DomainAddress("www.example.com"),
 		Port:     net.Port(443),
@@ -92,7 +103,7 @@ func TestInvalidRequest(t *testing.T) {
 
 	buffer := buf.New()
 	client := NewClientSession(context.TODO(), 0)
-	common.Must(client.EncodeRequestHeader(expectedRequest, buffer))
+	common.Must(client.EncodeRequestHeader(sourceRequest, buffer))
 
 	buffer2 := buf.New()
 	buffer2.Write(buffer.Bytes())
@@ -122,6 +133,15 @@ func TestMuxRequest(t *testing.T) {
 	}
 	user.Account = toAccount(account)
 
+	sourceRequest := &protocol.RequestHeader{
+		Version:  1,
+		User:     user,
+		Authinfo: toAccount(account),
+		Command:  protocol.RequestCommandMux,
+		Security: protocol.SecurityType_AES128_GCM,
+		Address:  net.DomainAddress("v1.mux.cool"),
+	}
+
 	expectedRequest := &protocol.RequestHeader{
 		Version:  1,
 		User:     user,
@@ -132,7 +152,7 @@ func TestMuxRequest(t *testing.T) {
 
 	buffer := buf.New()
 	client := NewClientSession(context.TODO(), 0)
-	common.Must(client.EncodeRequestHeader(expectedRequest, buffer))
+	common.Must(client.EncodeRequestHeader(sourceRequest, buffer))
 
 	buffer2 := buf.New()
 	buffer2.Write(buffer.Bytes())
