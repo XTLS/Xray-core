@@ -38,7 +38,7 @@ func OriginalDestination(conn stat.Connection, sockopt *SocketConfig) (net.Desti
 			default:
 				dest, err := GetOriginalDestination(conn)
 				// not actually redirected
-				if err == nil && dest.IsValid() && dest.NetAddr() == conn.LocalAddr().String() {
+				if err == nil && dest.IsValid() && dest == net.DestinationFromAddr(conn.LocalAddr()) {
 					return net.Destination{}, nil
 				}
 				return dest, err
