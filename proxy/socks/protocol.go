@@ -196,7 +196,7 @@ func (s *ServerSession) handshake5(ctx context.Context, nMethod byte, reader io.
 	var tempUDPConn *TempUDPConn
 	//nolint:gocritic // Use if else chain for clarity
 	if request.Command == protocol.RequestCommandUDP {
-		if s.config.Address != nil && s.config.Address.AsAddress().Family().IsIP() {
+		if s.config.Address != nil {
 			// Use configured IP as remote address in the response to UDP Associate
 			responseAddress = s.config.Address.AsAddress()
 		} else {

@@ -59,10 +59,8 @@ func (v *SocksServerConfig) Build() (proto.Message, error) {
 	}
 
 	config.UdpEnabled = v.UDP
-	if v.Host != nil {
-		if addr := v.Host.Address; addr != nil && (addr.Family().IsIP() || addr.Domain() != "") {
-			config.Address = v.Host.Build()
-		}
+	if v.Host != nil && v.Host.Family().IsIP() {
+		config.Address = v.Host.Build()
 	}
 
 	config.UserLevel = v.UserLevel
