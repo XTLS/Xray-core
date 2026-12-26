@@ -12,15 +12,18 @@ import (
 	"time"
 
 	"github.com/vishvananda/netlink"
+	"github.com/vishvananda/netlink/nl"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/transport/internet/ebpf/internal/tproxy"
+	"golang.org/x/sys/unix"
 )
 
 const (
-	defaultSyncInterval = 30 * time.Second
-	linkListAttempts    = 5
+	defaultSyncInterval       = 30 * time.Second
+	linkListAttempts          = 5
+	subscriptionRetryInterval = time.Second
 )
 
 type attached interface {
@@ -111,6 +114,10 @@ func Watch(ctx context.Context, opts WatchOptions) (*Watcher, error) {
 
 	w.wg.Go(func() { w.run(ctx) })
 
+	w.wg.Go(func() { w.watchSubscription(ctx, "links", w.watchLinks) })
+	w.wg.Go(func() { w.watchSubscription(ctx, "routes", w.watchRoutes) })
+	w.wg.Go(func() { w.watchSubscription(ctx, "rules", w.watchRules) })
+
 	return w, nil
 }
 
@@ -134,6 +141,141 @@ func (w *Watcher) run(ctx context.Context) {
 			s(ctx)
 		case <-w.kick.Wait():
 			s(ctx)
+		}
+	}
+}
+
+func (w *Watcher) subscriptionError(
+	ctx context.Context, source string, err error,
+) {
+	if ctx.Err() != nil {
+		return
+	}
+
+	errors.LogWarningInner(
+		ctx, err,
+		"netlink notification from ", source,
+	)
+	w.kick.Signal()
+}
+
+// watchSubscription cancels each attempt to release its socket before retrying.
+// Subscribers must check ctx.Done() because netlink may leave channels open.
+func (w *Watcher) watchSubscription(
+	ctx context.Context, source string, subscribe func(context.Context) error,
+) {
+	for ctx.Err() == nil {
+		attempt, cancel := context.WithCancel(ctx)
+		err := subscribe(attempt)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		w.subscriptionError(ctx, source, err)
+
+		timer := time.NewTimer(subscriptionRetryInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func (w *Watcher) watchLinks(ctx context.Context) error {
+	linkUpdates := make(chan netlink.LinkUpdate, 1)
+
+	ecb := func(err error) {
+		w.subscriptionError(
+			ctx, "links", err,
+		)
+	}
+
+	err := netlink.LinkSubscribeWithOptions(
+		linkUpdates,
+		ctx.Done(),
+		netlink.LinkSubscribeOptions{
+			ErrorCallback: ecb,
+		},
+	)
+	if err != nil {
+		return err
+	}
+
+	// Catch changes since the last sync.
+	w.kick.Signal()
+
+	// Drain pending sends while netlink closes the subscription on cancellation.
+	for range linkUpdates {
+		w.kick.Signal()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return errors.New("updates channel closed")
+}
+
+func (w *Watcher) watchRoutes(ctx context.Context) error {
+	routeUpdates := make(chan netlink.RouteUpdate, 1)
+
+	ecb := func(err error) {
+		w.subscriptionError(
+			ctx, "routes", err,
+		)
+	}
+
+	err := netlink.RouteSubscribeWithOptions(
+		routeUpdates,
+		ctx.Done(),
+		netlink.RouteSubscribeOptions{
+			ErrorCallback: ecb,
+		},
+	)
+	if err != nil {
+		return err
+	}
+
+	w.kick.Signal()
+
+	// Drain pending sends while netlink closes the subscription on cancellation.
+	for ru := range routeUpdates {
+		if ru.Type == unix.RTM_DELROUTE && ru.Table == tproxy.Table {
+			w.kick.Signal()
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return errors.New("updates channel closed")
+}
+
+func (w *Watcher) watchRules(ctx context.Context) error {
+	ns, err := nl.Subscribe(
+		unix.NETLINK_ROUTE, unix.RTNLGRP_IPV4_RULE, unix.RTNLGRP_IPV6_RULE,
+	)
+	if err != nil {
+		return err
+	}
+	defer ns.Close()
+
+	stop := context.AfterFunc(ctx, ns.Close)
+	defer stop()
+
+	w.kick.Signal()
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		msgs, _, err := ns.Receive()
+		if err != nil {
+			return err
+		}
+		for _, m := range msgs {
+			if m.Header.Type == unix.RTM_DELRULE {
+				w.kick.Signal()
+			}
 		}
 	}
 }
