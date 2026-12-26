@@ -774,11 +774,11 @@ func TestVlessBlockDelay(t *testing.T) {
 
 			start := time.Now()
 			common.Must(encoding.EncodeRequestHeader(conn, &protocol.RequestHeader{
-				Version: encoding.Version,
-				User:    &protocol.MemoryUser{Account: &vless.MemoryAccount{ID: userID}},
-				Command: protocol.RequestCommandTCP,
-				Address: dest.Address,
-				Port:    dest.Port,
+				Version:  encoding.Version,
+				Authinfo: &vless.MemoryAccount{ID: userID},
+				Command:  protocol.RequestCommandTCP,
+				Address:  dest.Address,
+				Port:     dest.Port,
 			}, &encoding.Addons{}))
 
 			blockDuration := time.Duration(delay) * time.Second

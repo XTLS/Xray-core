@@ -85,11 +85,26 @@ func TestUDPDecodingWithPayloadTooShort(t *testing.T) {
 
 func TestTCPRequest(t *testing.T) {
 	cases := []struct {
-		request *protocol.RequestHeader
-		payload []byte
+		request        *protocol.RequestHeader
+		payload        []byte
+		templateRequest *protocol.RequestHeader
 	}{
 		{
 			request: &protocol.RequestHeader{
+				Version: Version,
+				Command: protocol.RequestCommandTCP,
+				Address: net.LocalHostIP,
+				Port:    1234,
+				User: &protocol.MemoryUser{
+					Email: "love@example.com",
+				},
+				Authinfo: toAccount(&Account{
+					Password:   "tcp-password",
+					CipherType: CipherType_AES_128_GCM,
+				}),
+			},
+			payload: []byte("test string"),
+			templateRequest: &protocol.RequestHeader{
 				Version: Version,
 				Command: protocol.RequestCommandTCP,
 				Address: net.LocalHostIP,
@@ -102,10 +117,23 @@ func TestTCPRequest(t *testing.T) {
 					}),
 				},
 			},
-			payload: []byte("test string"),
 		},
 		{
 			request: &protocol.RequestHeader{
+				Version: Version,
+				Command: protocol.RequestCommandTCP,
+				Address: net.LocalHostIPv6,
+				Port:    1234,
+				User: &protocol.MemoryUser{
+					Email: "love@example.com",
+				},
+				Authinfo: toAccount(&Account{
+					Password:   "password",
+					CipherType: CipherType_AES_256_GCM,
+				}),
+			},
+			payload: []byte("test string"),
+			templateRequest: &protocol.RequestHeader{
 				Version: Version,
 				Command: protocol.RequestCommandTCP,
 				Address: net.LocalHostIPv6,
@@ -118,10 +146,23 @@ func TestTCPRequest(t *testing.T) {
 					}),
 				},
 			},
-			payload: []byte("test string"),
 		},
 		{
 			request: &protocol.RequestHeader{
+				Version: Version,
+				Command: protocol.RequestCommandTCP,
+				Address: net.DomainAddress("example.com"),
+				Port:    1234,
+				User: &protocol.MemoryUser{
+					Email: "love@example.com",
+				},
+				Authinfo: toAccount(&Account{
+					Password:   "password",
+					CipherType: CipherType_CHACHA20_POLY1305,
+				}),
+			},
+			payload: []byte("test string"),
+			templateRequest: &protocol.RequestHeader{
 				Version: Version,
 				Command: protocol.RequestCommandTCP,
 				Address: net.DomainAddress("example.com"),
@@ -134,11 +175,10 @@ func TestTCPRequest(t *testing.T) {
 					}),
 				},
 			},
-			payload: []byte("test string"),
 		},
 	}
 
-	runTest := func(request *protocol.RequestHeader, payload []byte) {
+	runTest := func(request *protocol.RequestHeader, templateRequest *protocol.RequestHeader, payload []byte) {
 		data := buf.New()
 		common.Must2(data.Write(payload))
 
@@ -151,10 +191,10 @@ func TestTCPRequest(t *testing.T) {
 		common.Must(writer.WriteMultiBuffer(buf.MultiBuffer{data}))
 
 		validator := new(Validator)
-		validator.Add(request.User)
+		validator.Add(templateRequest.User)
 		decodedRequest, reader, err := ReadTCPSession(validator, cache)
 		common.Must(err)
-		if equalRequestHeader(decodedRequest, request) == false {
+		if equalRequestHeader(decodedRequest, templateRequest) == false {
 			t.Error("different request")
 		}
 
@@ -166,7 +206,7 @@ func TestTCPRequest(t *testing.T) {
 	}
 
 	for _, test := range cases {
-		runTest(test.request, test.payload)
+		runTest(test.request, test.templateRequest, test.payload)
 	}
 }
 

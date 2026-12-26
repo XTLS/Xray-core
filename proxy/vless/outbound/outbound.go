@@ -101,7 +101,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 		handler.testpre = a.Testpre
 	} else {
 		inboundUser := handler.user
-		inboundUser.Account = authinfo.(*vless.MemoryAccount)
+		inboundUser.Account = a
 		rvsCtx := session.ContextWithInbound(ctx, &session.Inbound{
 			Tag:           a.Reverse.Tag,
 			Name:          "vless-reverse",

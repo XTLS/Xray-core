@@ -67,7 +67,11 @@ func EncodeBodyAddons(writer buf.Writer, request *protocol.RequestHeader, reques
 		return NewMultiLengthPacketWriter(writer)
 	}
 	if requestAddons.Flow == vless.XRV {
-		return proxy.NewVisionWriter(writer, state, isUplink, context, conn, request.Authinfo.(*vless.MemoryAccount).Testseed)
+		if isuplink {
+			return proxy.NewVisionWriter(writer, state, isUplink, context, conn, ob, request.Authinfo.(*vless.MemoryAccount).Testseed)
+		} else {
+			return proxy.NewVisionWriter(writer, state, isUplink, context, conn, ob, request.User.Account.(*vless.MemoryAccount).Testseed)
+		}
 	}
 	return writer
 }
