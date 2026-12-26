@@ -20,6 +20,7 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	ObservatoryService_GetOutboundStatus_FullMethodName = "/xray.core.app.observatory.command.ObservatoryService/GetOutboundStatus"
+	ObservatoryService_ProbeOutbounds_FullMethodName    = "/xray.core.app.observatory.command.ObservatoryService/ProbeOutbounds"
 )
 
 // ObservatoryServiceClient is the client API for ObservatoryService service.
@@ -27,6 +28,8 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type ObservatoryServiceClient interface {
 	GetOutboundStatus(ctx context.Context, in *GetOutboundStatusRequest, opts ...grpc.CallOption) (*GetOutboundStatusResponse, error)
+	// Wait for one probe per matching outbound. Read results via GetOutboundStatus.
+	ProbeOutbounds(ctx context.Context, in *ProbeOutboundsRequest, opts ...grpc.CallOption) (*ProbeOutboundsResponse, error)
 }
 
 type observatoryServiceClient struct {
@@ -47,11 +50,23 @@ func (c *observatoryServiceClient) GetOutboundStatus(ctx context.Context, in *Ge
 	return out, nil
 }
 
+func (c *observatoryServiceClient) ProbeOutbounds(ctx context.Context, in *ProbeOutboundsRequest, opts ...grpc.CallOption) (*ProbeOutboundsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ProbeOutboundsResponse)
+	err := c.cc.Invoke(ctx, ObservatoryService_ProbeOutbounds_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ObservatoryServiceServer is the server API for ObservatoryService service.
 // All implementations must embed UnimplementedObservatoryServiceServer
 // for forward compatibility.
 type ObservatoryServiceServer interface {
 	GetOutboundStatus(context.Context, *GetOutboundStatusRequest) (*GetOutboundStatusResponse, error)
+	// Wait for one probe per matching outbound. Read results via GetOutboundStatus.
+	ProbeOutbounds(context.Context, *ProbeOutboundsRequest) (*ProbeOutboundsResponse, error)
 	mustEmbedUnimplementedObservatoryServiceServer()
 }
 
@@ -64,6 +79,9 @@ type UnimplementedObservatoryServiceServer struct{}
 
 func (UnimplementedObservatoryServiceServer) GetOutboundStatus(context.Context, *GetOutboundStatusRequest) (*GetOutboundStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetOutboundStatus not implemented")
+}
+func (UnimplementedObservatoryServiceServer) ProbeOutbounds(context.Context, *ProbeOutboundsRequest) (*ProbeOutboundsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ProbeOutbounds not implemented")
 }
 func (UnimplementedObservatoryServiceServer) mustEmbedUnimplementedObservatoryServiceServer() {}
 func (UnimplementedObservatoryServiceServer) testEmbeddedByValue()                            {}
@@ -104,6 +122,24 @@ func _ObservatoryService_GetOutboundStatus_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ObservatoryService_ProbeOutbounds_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ProbeOutboundsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ObservatoryServiceServer).ProbeOutbounds(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ObservatoryService_ProbeOutbounds_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ObservatoryServiceServer).ProbeOutbounds(ctx, req.(*ProbeOutboundsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ObservatoryService_ServiceDesc is the grpc.ServiceDesc for ObservatoryService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -114,6 +150,10 @@ var ObservatoryService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetOutboundStatus",
 			Handler:    _ObservatoryService_GetOutboundStatus_Handler,
+		},
+		{
+			MethodName: "ProbeOutbounds",
+			Handler:    _ObservatoryService_ProbeOutbounds_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

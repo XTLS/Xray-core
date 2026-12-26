@@ -31,6 +31,13 @@ func (o *Observer) Check(tag []string) {
 	o.hp.Check(tag)
 }
 
+func (o *Observer) ProbeOutbounds(ctx context.Context, tags []string) error {
+	selected := o.ohm.Select(o.config.GetSubjectSelector())
+	return observatory.ProbeSelected(ctx, o.hp.ctx, tags, selected, func(ctx context.Context, tags []string) {
+		o.hp.doCheck(ctx, tags, 0, 1)
+	})
+}
+
 func (o *Observer) createResult() []*observatory.OutboundStatus {
 	var result []*observatory.OutboundStatus
 	o.hp.access.Lock()

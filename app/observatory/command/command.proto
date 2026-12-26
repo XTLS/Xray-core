@@ -15,9 +15,19 @@ message GetOutboundStatusResponse {
   xray.core.app.observatory.ObservationResult status = 1;
 }
 
+message ProbeOutboundsRequest {
+  // Exact outbound tags. Duplicates and tags outside subjectSelector are ignored.
+  repeated string tags = 1;
+}
+
+message ProbeOutboundsResponse {}
+
 service ObservatoryService {
   rpc GetOutboundStatus(GetOutboundStatusRequest)
       returns (GetOutboundStatusResponse) {}
+
+  // Wait for one probe per matching outbound. Read results via GetOutboundStatus.
+  rpc ProbeOutbounds(ProbeOutboundsRequest) returns (ProbeOutboundsResponse) {}
 }
 
 

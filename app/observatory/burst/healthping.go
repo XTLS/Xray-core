@@ -123,7 +123,10 @@ func (h *HealthPing) StartScheduler(selector func() ([]string, error)) {
 				}
 				h.doCheck(subCtx, tags, interval, h.Settings.SamplingCount)
 				h.cancelPending.CompareAndSwap(&cancel, nil)
-				h.Cleanup(tags)
+				// A one-off probe may have added results after this round started.
+				if current, err := selector(); err == nil {
+					h.Cleanup(current)
+				}
 			}()
 			select {
 			case <-ticker.C:

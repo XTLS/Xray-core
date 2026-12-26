@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -33,7 +32,15 @@ type Observer struct {
 }
 
 func (o *Observer) GetObservation(ctx context.Context) (proto.Message, error) {
-	return &ObservationResult{Status: o.status}, nil
+	o.statusLock.Lock()
+	defer o.statusLock.Unlock()
+	// Published entries are immutable. A probe can replace one during a read.
+	return &ObservationResult{Status: slices.Clone(o.status)}, nil
+}
+
+func (o *Observer) ProbeOutbounds(ctx context.Context, tags []string) error {
+	selected := o.ohm.Select(o.config.GetSubjectSelector())
+	return ProbeSelected(ctx, o.ctx, tags, selected, o.probeAll)
 }
 
 func (o *Observer) Start() error {
@@ -79,10 +86,11 @@ func (o *Observer) background() {
 		}
 
 		if !o.config.EnableConcurrency {
-			sort.Strings(outbounds)
+			// Select may return a cached slice shared with other readers.
+			outbounds = slices.Clone(outbounds)
+			slices.Sort(outbounds)
 			for _, v := range outbounds {
-				result := o.probe(v)
-				o.updateStatusForResult(v, &result)
+				o.probeAndRecord(o.ctx, v)
 				if !o.sleep(sleepTime) {
 					return
 				}
@@ -90,26 +98,32 @@ func (o *Observer) background() {
 			continue
 		}
 
-		ch := make(chan struct{}, len(outbounds))
-
-		for _, v := range outbounds {
-			go func(v string) {
-				result := o.probe(v)
-				o.updateStatusForResult(v, &result)
-				ch <- struct{}{}
-			}(v)
-		}
-
-		for range outbounds {
-			select {
-			case <-ch:
-			case <-o.ctx.Done():
-				return
-			}
-		}
+		o.probeAll(o.ctx, outbounds)
 		if !o.sleep(sleepTime) {
 			return
 		}
+	}
+}
+
+func (o *Observer) probeAll(ctx context.Context, tags []string) {
+	var wg sync.WaitGroup
+	for _, tag := range tags {
+		if ctx.Err() != nil {
+			break
+		}
+		if o.config.EnableConcurrency {
+			wg.Go(func() { o.probeAndRecord(ctx, tag) })
+		} else {
+			o.probeAndRecord(ctx, tag)
+		}
+	}
+	wg.Wait()
+}
+
+func (o *Observer) probeAndRecord(ctx context.Context, tag string) {
+	result := o.probe(ctx, tag)
+	if ctx.Err() == nil {
+		o.updateStatusForResult(tag, &result)
 	}
 }
 
@@ -128,9 +142,9 @@ func (o *Observer) clearRemovedOutbounds(outbounds []string) {
 	o.status = pruned
 }
 
-func (o *Observer) probe(outbound string) ProbeResult {
+func (o *Observer) probe(ctx context.Context, outbound string) ProbeResult {
 	errorCollectorForRequest := newErrorCollector()
-	probeCtx, cancel := context.WithTimeout(o.ctx, time.Second*5)
+	probeCtx, cancel := context.WithTimeout(ctx, time.Second*5)
 	defer cancel()
 
 	httpTransport := http.Transport{
@@ -189,11 +203,11 @@ func (o *Observer) probe(outbound string) ProbeResult {
 func (o *Observer) updateStatusForResult(outbound string, result *ProbeResult) {
 	o.statusLock.Lock()
 	defer o.statusLock.Unlock()
-	var status *OutboundStatus
+	status := &OutboundStatus{}
 	if location := o.findStatusLocationLockHolderOnly(outbound); location != -1 {
-		status = o.status[location]
+		status.LastSeenTime = o.status[location].LastSeenTime
+		o.status[location] = status
 	} else {
-		status = &OutboundStatus{}
 		o.status = append(o.status, status)
 	}
 
