@@ -5,7 +5,7 @@ import (
 	"os"
 
 	"github.com/xtls/xray-core/common/cmdarg"
-	creflect "github.com/xtls/xray-core/common/reflect"
+	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/main/commands/base"
 
@@ -14,7 +14,7 @@ import (
 
 var cmdProtobuf = &base.Command{
 	CustomFlags: true,
-	UsageLine:   "{{.Exec}} convert pb [-outpbfile file] [-debug] [-type] [json file] [json file] ...",
+	UsageLine:   "{{.Exec}} convert pb [-outpbfile file | -debug] [-type] [config file] ...",
 	Short:       "Convert multiple json configs to protobuf",
 	Long: `
 Convert multiple configs to ProtoBuf. JSON, YAML and TOML can be used.
@@ -51,56 +51,38 @@ func executeConvertConfigsToProtobuf(cmd *base.Command, args []string) {
 	cmd.Flag.BoolVar(&optDump, "debug", false, "")
 	cmd.Flag.BoolVar(&optType, "t", false, "")
 	cmd.Flag.BoolVar(&optType, "type", false, "")
-	cmd.Flag.Parse(args)
-
-	unnamedArgs := cmdarg.Arg{}
-	for _, v := range cmd.Flag.Args() {
-		unnamedArgs.Set(v)
+	if err := cmd.Flag.Parse(args); err != nil || cmd.Flag.NArg() == 0 {
+		cmd.Usage()
 	}
 
-	if len(optFile) > 0 {
-		switch core.GetFormat(optFile) {
-		case "protobuf", "":
-			fmt.Println("Output ProtoBuf file is ", optFile)
-		default:
-			base.Fatalf("-outpbfile followed by a possible original config.")
-		}
-	} else if !optDump {
+	if optDump && optFile != "" {
+		base.Fatalf("-debug and -outpbfile cannot be used together")
+	}
+	if !optDump && optFile == "" {
 		base.Fatalf("-outpbfile not specified")
 	}
-
-	if len(unnamedArgs) < 1 {
-		base.Fatalf("invalid config list length: %d", len(unnamedArgs))
+	if format := core.GetFormat(optFile); format != "protobuf" && format != "" {
+		base.Fatalf("-outpbfile followed by a possible original config.")
 	}
 
-	pbConfig, err := core.LoadConfig("auto", unnamedArgs)
+	log.ReplaceWithSeverityLogger(log.Severity_Warning)
+	pbConfig, err := core.LoadConfig("auto", cmdarg.Arg(cmd.Flag.Args()))
 	if err != nil {
 		base.Fatalf("failed to load config: %s", err)
 	}
 
 	if optDump {
-		if j, ok := creflect.MarshalToJson(pbConfig, optType); ok {
-			fmt.Println(j)
-			return
-		} else {
-			base.Fatalf("failed to marshal proto config to json.")
-		}
+		printJSON(pbConfig, optType)
+		return
 	}
 
-	if len(optFile) > 0 {
-		bytesConfig, err := proto.Marshal(pbConfig)
-		if err != nil {
-			base.Fatalf("failed to marshal proto config: %s", err)
-		}
-
-		f, err := os.Create(optFile)
-		if err != nil {
-			base.Fatalf("failed to create proto file: %s", err)
-		}
-		defer f.Close()
-
-		if _, err := f.Write(bytesConfig); err != nil {
-			base.Fatalf("failed to write proto file: %s", err)
-		}
+	bytesConfig, err := proto.Marshal(pbConfig)
+	if err != nil {
+		base.Fatalf("failed to marshal proto config: %s", err)
 	}
+	if err := os.WriteFile(optFile, bytesConfig, 0o666); err != nil {
+		base.Fatalf("failed to write proto file: %s", err)
+	}
+	_, err = fmt.Println("Output ProtoBuf file is ", optFile)
+	base.CheckWrite(err)
 }

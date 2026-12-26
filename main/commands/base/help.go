@@ -33,16 +33,16 @@ Args:
 		if i > 0 {
 			helpSuccess += " " + strings.Join(args[:i], " ")
 		}
-		fmt.Fprintf(os.Stderr, "%s help %s: unknown help topic. Run '%s'.\n", CommandEnv.Exec, strings.Join(args, " "), helpSuccess)
+		fmt.Fprintf(os.Stderr, "%s %q: unknown help topic. Run '%s'.\n", helpSuccess, arg, helpSuccess)
 		SetExitStatus(2) // failed at 'xray help cmd'
 		Exit()
 	}
 
 	if len(cmd.Commands) > 0 {
-		PrintUsage(os.Stdout, cmd)
+		PrintUsage(w, cmd)
 	} else {
 		buildCommandText(cmd)
-		tmpl(os.Stdout, helpTemplate, makeTmplData(cmd))
+		tmpl(w, helpTemplate, makeTmplData(cmd))
 	}
 }
 
@@ -75,38 +75,28 @@ var helpTemplate = `{{if .Runnable}}usage: {{.UsageLine}}
 {{end}}{{.Long | trim}}
 `
 
-// An errWriter wraps a writer, recording whether a write error occurred.
-type errWriter struct {
-	w   io.Writer
-	err error
-}
-
-func (w *errWriter) Write(b []byte) (int, error) {
-	n, err := w.w.Write(b)
-	if err != nil {
-		w.err = err
-	}
-	return n, err
-}
-
 // tmpl executes the given template text on data, writing the result to w.
 func tmpl(w io.Writer, text string, data interface{}) {
 	t := template.New("top")
 	t.Funcs(template.FuncMap{"trim": strings.TrimSpace, "capitalize": capitalize, "width": width})
 	template.Must(t.Parse(text))
-	ew := &errWriter{w: w}
-	err := t.Execute(ew, data)
-	if ew.err != nil {
-		// I/O error writing. Ignore write on closed pipe.
-		if strings.Contains(ew.err.Error(), "pipe") {
-			SetExitStatus(1)
-			Exit()
-		}
-		Fatalf("writing output: %v", ew.err)
-	}
-	if err != nil {
+	err := t.Execute(w, data)
+	if _, ok := err.(template.ExecError); ok {
 		panic(err)
 	}
+	CheckWrite(err)
+}
+
+// CheckWrite exits on output errors, silently for a closed pipe.
+func CheckWrite(err error) {
+	if err == nil {
+		return
+	}
+	if strings.Contains(err.Error(), "pipe") {
+		SetExitStatus(1)
+		Exit()
+	}
+	Fatalf("writing output: %v", err)
 }
 
 func capitalize(s string) string {
@@ -127,7 +117,7 @@ func PrintUsage(w io.Writer, cmd *Command) {
 	buildCommandText(cmd)
 	bw := bufio.NewWriter(w)
 	tmpl(bw, usageTemplate, makeTmplData(cmd))
-	bw.Flush()
+	CheckWrite(bw.Flush())
 }
 
 // buildCommandText build command text as template
