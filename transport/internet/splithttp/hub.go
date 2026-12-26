@@ -250,6 +250,13 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			return
 		}
 
+		if err := currentSession.uploadQueue.reservePacket(request.Context()); err != nil {
+			errors.LogInfoInner(h.ln.ctx, err, "failed to reserve packet upload")
+			writer.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		defer currentSession.uploadQueue.releasePacket()
+
 		dataPlacement := h.config.GetNormalizedUplinkDataPlacement()
 		var headerPayload []byte
 		if dataPlacement == PlacementAuto || dataPlacement == PlacementHeader {
@@ -336,7 +343,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			return
 		}
 
-		err = currentSession.uploadQueue.Push(Packet{
+		err = currentSession.uploadQueue.push(request.Context(), Packet{
 			Payload: payload,
 			Seq:     seq,
 		})

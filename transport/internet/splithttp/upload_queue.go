@@ -5,6 +5,7 @@ package splithttp
 
 import (
 	"container/heap"
+	"context"
 	"io"
 	"sync/atomic"
 
@@ -21,6 +22,7 @@ type Packet struct {
 type uploadQueue struct {
 	reader        atomic.Pointer[httpServerConn]
 	pushedPackets chan Packet
+	packetReaders chan struct{}
 	heap          uploadHeap
 	nextSeq       uint64
 	maxPackets    int
@@ -30,6 +32,7 @@ type uploadQueue struct {
 func NewUploadQueue(maxPackets int) *uploadQueue {
 	return &uploadQueue{
 		pushedPackets: make(chan Packet, maxPackets),
+		packetReaders: make(chan struct{}, max(1, maxPackets)),
 		heap:          uploadHeap{},
 		nextSeq:       0,
 		closed:        done.New(),
@@ -37,7 +40,36 @@ func NewUploadQueue(maxPackets int) *uploadQueue {
 	}
 }
 
+// reservePacket limits concurrent payload decoding and queueing. The queue's
+// channel and reorder buffer bound payloads after they have been enqueued.
+func (h *uploadQueue) reservePacket(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-h.closed.Wait():
+		return errors.New("packet queue closed")
+	case h.packetReaders <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			h.releasePacket()
+			return err
+		}
+		if h.closed.Done() {
+			h.releasePacket()
+			return errors.New("packet queue closed")
+		}
+		return nil
+	}
+}
+
+func (h *uploadQueue) releasePacket() {
+	<-h.packetReaders
+}
+
 func (h *uploadQueue) Push(p Packet) error {
+	return h.push(context.Background(), p)
+}
+
+func (h *uploadQueue) push(ctx context.Context, p Packet) error {
 	if h.reader.Load() != nil || (p.Reader != nil && !h.reader.CompareAndSwap(nil, p.Reader)) {
 		return errors.New("h.reader already exists")
 	}
@@ -49,6 +81,8 @@ func (h *uploadQueue) Push(p Packet) error {
 		return nil
 	case <-h.closed.Wait():
 		return errors.New("packet queue closed")
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
