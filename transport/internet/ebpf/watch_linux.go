@@ -9,15 +9,18 @@ import (
 	"io"
 	"net/netip"
 	"sync"
+	"time"
 
 	"github.com/vishvananda/netlink"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/transport/internet/ebpf/internal/tproxy"
 )
 
 const (
-	linkListAttempts = 5
+	defaultSyncInterval = 30 * time.Second
+	linkListAttempts    = 5
 )
 
 type attached interface {
@@ -50,7 +53,8 @@ func iface(name string, ifindex int) string {
 
 // Watcher keeps the tproxy program attached to every matching interface.
 type Watcher struct {
-	opts WatchOptions
+	cancel context.CancelFunc
+	opts   WatchOptions
 
 	links  func() ([]netlink.Link, error)
 	attach func(
@@ -59,7 +63,79 @@ type Watcher struct {
 
 	// mu protects attachments during sync, Close and Decisions.
 	mu          sync.Mutex
+	wg          sync.WaitGroup
 	attachments map[int]attachment // ifindex survives renames
+	kick        *signal.Notifier   // coalesces netlink events
+}
+
+// Watch attaches to matching interfaces as they appear, even if none match at startup.
+// Start listeners before Watch and keep them open until Close returns.
+// Canceling ctx does not stop the watcher. Call Close to stop it.
+func Watch(ctx context.Context, opts WatchOptions) (*Watcher, error) {
+	if err := opts.Check(); err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithCancel(
+		context.WithoutCancel(ctx),
+	)
+
+	w := &Watcher{
+		cancel:      cancel,
+		opts:        opts,
+		links:       netlink.LinkList,
+		attach:      attach,
+		attachments: make(map[int]attachment),
+		kick:        signal.NewNotifier(),
+	}
+
+	if w.opts.SyncInterval <= 0 {
+		w.opts.SyncInterval = defaultSyncInterval
+	}
+
+	if err := w.sync(ctx); err != nil {
+		cancel()
+		if cerr := w.close(); cerr != nil {
+			err = errors.Combine(err, cerr)
+		}
+		return nil, err
+	}
+
+	if len(w.attachments) == 0 {
+		errors.LogWarning(
+			ctx,
+			"no interface matches ",
+			w.opts.Patterns, " yet, waiting for one",
+		)
+	}
+
+	w.wg.Go(func() { w.run(ctx) })
+
+	return w, nil
+}
+
+func (w *Watcher) run(ctx context.Context) {
+	t := time.NewTicker(w.opts.SyncInterval)
+	defer t.Stop()
+
+	s := func(ctx context.Context) {
+		if err := w.sync(ctx); err != nil {
+			errors.LogWarningInner(
+				ctx, err, "failed to update attached interfaces",
+			)
+		}
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s(ctx)
+		case <-w.kick.Wait():
+			s(ctx)
+		}
+	}
 }
 
 func (w *Watcher) sync(ctx context.Context) error {
@@ -179,4 +255,49 @@ func (w *Watcher) list() ([]netlink.Link, error) {
 		}
 	}
 	return nil, netlink.ErrDumpInterrupted
+}
+
+// Close stops the watcher and detaches programs. Call again to retry failed cleanup.
+func (w *Watcher) Close() error {
+	w.cancel()
+	w.wg.Wait()
+	return w.close()
+}
+
+func (w *Watcher) close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	var errs []error
+	for i, s := range w.attachments {
+		if err := s.Close(); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		delete(w.attachments, i)
+	}
+	return errors.Combine(errs...)
+}
+
+// Decisions returns packet counts per interface since its last attachment.
+// If a read fails, it returns the other counts alongside the error.
+func (w *Watcher) Decisions() (map[string]map[string]uint64, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	var errs []error
+	d := make(map[string]map[string]uint64, len(w.attachments))
+	for ifindex, a := range w.attachments {
+		c, err := a.Decisions()
+		if err != nil {
+			errs = append(
+				errs, errors.New(
+					"failed to read ", iface(a.name, ifindex),
+				).Base(err),
+			)
+			continue
+		}
+		d[a.name] = c
+	}
+	return d, combine(errs)
 }
