@@ -44,6 +44,18 @@ func TestSocksInboundConfig(t *testing.T) {
 				UserLevel: 1,
 			},
 		},
+		{
+			Input: `{
+				"auth": "noauth",
+				"udp": true,
+				"ip": ""
+			}`,
+			Parser: loadJSON(creator),
+			Output: &socks.ServerConfig{
+				AuthType:   socks.AuthType_NO_AUTH,
+				UdpEnabled: true,
+			},
+		},
 	})
 }
 
