@@ -16,6 +16,7 @@ import (
 const (
 	None = "none"
 	XRV  = "xtls-rprx-vision"
+	XTS  = "xtls-rprx-switch"
 )
 
 // Old TLS lib holds bytes.Buffer, but new TLS lib holds *bytes.Buffer

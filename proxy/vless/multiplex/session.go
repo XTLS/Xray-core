@@ -20,6 +20,7 @@ type Session struct {
 	input     buf.Reader
 	output    buf.Writer
 	parent    *carrier
+	parentMu  sync.RWMutex
 	ID        uint16
 	target    net.Destination
 	globalID  [8]byte
@@ -32,6 +33,10 @@ type Session struct {
 	producer  sync.Mutex
 
 	writingResponse atomic.Bool
+	sw              atomic.Pointer[clientSwitch]
+	switchOn        atomic.Bool
+	switchAck       atomic.Bool
+	switchUser      [16]byte
 }
 
 const (
@@ -42,8 +47,10 @@ const (
 
 // NewSession prepares initiating metadata before any physical admission lock.
 func NewSession(ctx context.Context, link *buf.Link) *Session {
-	outbounds := session.OutboundsFromContext(ctx)
-	target := outbounds[len(outbounds)-1].Target
+	var target net.Destination
+	if outbounds := session.OutboundsFromContext(ctx); len(outbounds) > 0 {
+		target = outbounds[len(outbounds)-1].Target
+	}
 	s := &Session{
 		input: link.Reader, output: link.Writer, target: target,
 		globalID: xudp.GetGlobalID(ctx), first: true,
@@ -54,22 +61,55 @@ func NewSession(ctx context.Context, link *buf.Link) *Session {
 	return s
 }
 
+func (s *Session) owner() *carrier {
+	s.parentMu.RLock()
+	c := s.parent
+	s.parentMu.RUnlock()
+	return c
+}
+
+func (s *Session) reparent(c *carrier) {
+	s.parentMu.Lock()
+	s.parent = c
+	s.parentMu.Unlock()
+}
+
 // Initiating input is serial; native server callbacks are serialized per offer.
 // Existing producers own DATA through direct physical admission.
 func (s *Session) WriteMultiBuffer(raw buf.MultiBuffer) error {
-	c := s.parent
-	c.RLock()
-	live := !c.Closed() && s.phase == outputOpen && c.sessions[s.ID] == s
-	c.RUnlock()
-	if !live {
-		buf.ReleaseMulti(raw)
-		return io.ErrClosedPipe
+	if sw := s.sw.Load(); sw != nil {
+		return sw.write(raw, s.writeMux)
 	}
-	if !c.client {
+	if s.flow != nil && !s.owner().client {
+		raw = prune(raw)
+		s.producer.Lock()
+		defer s.producer.Unlock()
+		return s.writeMuxLocked(raw)
+	}
+	return s.writeMux(raw)
+}
+
+func (s *Session) writeMux(raw buf.MultiBuffer) error {
+	if !s.owner().client {
 		s.producer.Lock()
 		defer s.producer.Unlock()
 	}
+	return s.writeMuxLocked(raw)
+}
+
+func (s *Session) sendKeep() {
+	c := s.owner()
+	if c == nil || c.Closed() {
+		return
+	}
+	c.writeMutex.Lock()
+	frames, err := keepFrame(s)
+	c.writeAndUnlock(frames, err)
+}
+
+func (s *Session) writeMuxLocked(raw buf.MultiBuffer) error {
 	defer func() { buf.ReleaseMulti(raw) }()
+	c := s.owner()
 	for {
 		c.writeMutex.Lock()
 		c.RLock()
@@ -83,7 +123,11 @@ func (s *Session) WriteMultiBuffer(raw buf.MultiBuffer) error {
 		if err = c.writeAndUnlock(frames, err); err != nil {
 			return err
 		}
-		if !live || c.Closed() {
+		if !live {
+			if next := s.owner(); next != c && !next.Closed() {
+				c = next
+				continue
+			}
 			return io.ErrClosedPipe
 		}
 		if len(raw) == 0 {
@@ -96,17 +140,21 @@ func (s *Session) writePayload(data buf.MultiBuffer) error {
 	// The flow validates server admission for this immutable binding.
 	x := s.flow
 	if x == nil {
-		s.parent.RLock()
+		c := s.owner()
+		c.RLock()
 		live := s.phase == outputOpen || s.phase == outputStarting
 		if live {
 			s.writingResponse.Store(true)
 		}
-		s.parent.RUnlock()
+		c.RUnlock()
 		if !live {
 			buf.ReleaseMulti(data)
 			return io.ErrClosedPipe
 		}
 		defer s.writingResponse.Store(false)
+		if sw := s.sw.Load(); sw != nil {
+			sw.observe(data)
+		}
 		return s.output.WriteMultiBuffer(data)
 	}
 	err := x.accept(data, s)
@@ -117,7 +165,7 @@ func (s *Session) writePayload(data buf.MultiBuffer) error {
 }
 
 func (s *Session) Close() error {
-	if s.parent.client {
+	if s.owner().client {
 		s.close(true)
 		return nil
 	}
@@ -135,20 +183,70 @@ func (s *Session) close(failed bool) { s.seal(failed, true) }
 func (s *Session) abort()            { s.seal(false, false) }
 
 func (s *Session) seal(failed, local bool) {
-	c, x := s.parent, s.flow
+	if sw := s.sw.Load(); sw != nil {
+		sw.close()
+	}
+	x := s.flow
 	if x != nil {
 		x.access.Lock()
 		defer x.access.Unlock()
 	}
-	c.Lock()
-	s.closeLocked(x, failed, local)
-	c.Unlock()
+	for {
+		c := s.owner()
+		c.Lock()
+		if s.owner() != c {
+			c.Unlock()
+			continue
+		}
+		s.closeLocked(c, x, failed, local)
+		c.Unlock()
+		return
+	}
 }
 
-// closeLocked seals the logical route under flow/carrier ownership. The role's
-// producer or carrier sender owns END; the first local failure flag is immutable.
-func (s *Session) closeLocked(x *inboundFlow, failed, local bool) {
-	c := s.parent
+func (s *Session) rebind(car *carrier) bool {
+	x := s.flow
+	if x != nil {
+		x.access.Lock()
+		defer x.access.Unlock()
+	}
+	old := s.owner()
+	if old == car {
+		return true
+	}
+	old.writeMutex.Lock()
+	old.Lock()
+	if s.phase != outputOpen || old.sessions[s.ID] != s {
+		old.Unlock()
+		old.writeMutex.Unlock()
+		return false
+	}
+	delete(old.sessions, s.ID)
+	if old.ready[s.ID] == s {
+		delete(old.ready, s.ID)
+	}
+	old.active--
+	car.Lock()
+	admitted := car.admitLocked(s)
+	car.Unlock()
+	if !admitted {
+		old.sessions[s.ID] = s
+		old.active++
+		old.Unlock()
+		old.writeMutex.Unlock()
+		return false
+	}
+	s.reparent(car)
+	old.Unlock()
+	old.writeMutex.Unlock()
+	if x != nil {
+		x.switched = true
+	}
+	s.dropSwitch()
+	return true
+}
+
+func (s *Session) closeLocked(c *carrier, x *inboundFlow, failed, local bool) {
 	first := s.phase != outputDone
 	// A borrowed peer pointer must not rewrite a client's first terminal state.
 	if !first && (local || c.client) {
@@ -168,6 +266,7 @@ func (s *Session) closeLocked(x *inboundFlow, failed, local bool) {
 		delete(c.sessions, s.ID)
 	}
 	if first {
+		s.dropSwitch()
 		if s.done != nil {
 			close(s.done)
 		}

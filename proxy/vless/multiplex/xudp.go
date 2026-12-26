@@ -28,6 +28,7 @@ type inboundFlow struct {
 	uplinkBound               bool
 	limit                     int32
 	binding                   *Session
+	switched                  bool
 	GlobalID                  [8]byte
 	Expire                    time.Time
 }
@@ -94,6 +95,32 @@ func (x *inboundFlow) readLocked(timedOut *bool) (buf.MultiBuffer, error) {
 	return nil, buf.ErrReadTimeout
 }
 
+func prune(mb buf.MultiBuffer) buf.MultiBuffer {
+	n := 0
+	for _, b := range mb {
+		if b != nil {
+			mb[n] = b
+			n++
+		}
+	}
+	for i := n; i < len(mb); i++ {
+		mb[i] = nil
+	}
+	return mb[:n]
+}
+
+func flowBytes(mb buf.MultiBuffer) int32 {
+	var n int32
+	for _, b := range mb {
+		if b == nil || b.IsEmpty() {
+			n++
+		} else {
+			n += b.Len()
+		}
+	}
+	return n
+}
+
 // accept leaves rejected data with the parser so a failed retained route can
 // restart with the very same first packet and destination.
 func (x *inboundFlow) accept(data buf.MultiBuffer, binding *Session) error {
@@ -107,10 +134,10 @@ func (x *inboundFlow) accept(data buf.MultiBuffer, binding *Session) error {
 	}
 	defer x.access.Unlock()
 	for {
-		if x.requestErr != nil || x.binding != binding || binding.parent.Closed() {
+		if x.requestErr != nil || x.binding != binding || binding.owner().Closed() {
 			return io.ErrClosedPipe
 		}
-		if x.limit < 0 || x.request.Len() <= x.limit {
+		if x.limit < 0 || flowBytes(x.request) <= x.limit {
 			if len(x.request) == 0 {
 				x.request = data
 			} else {
@@ -146,10 +173,10 @@ func (x *inboundFlow) finish(abort bool) {
 		x.responseErr = io.EOF
 	}
 	if s := x.binding; s != nil {
-		c := s.parent
+		c := s.owner()
 		c.Lock()
 		if abort && s.phase == outputOpen {
-			s.closeLocked(x, true, true)
+			s.closeLocked(c, x, true, true)
 		} else {
 			c.scheduleLocked(s)
 		}
@@ -172,19 +199,22 @@ func (x *inboundFlow) expire() {
 // WriteMultiBuffer admits the whole raw offer under the original soft policy.
 // Response-capacity waiters are separate from request readers.
 func (w *flowOutput) WriteMultiBuffer(data buf.MultiBuffer) error {
+	data = prune(data)
+	if len(data) == 0 {
+		return nil
+	}
 	x := w.inboundFlow
 	x.access.Lock()
-	defer x.access.Unlock()
-	for x.responseErr == nil && x.limit >= 0 && x.response.Len() > x.limit {
+	for {
+		if x.responseErr != nil {
+			x.access.Unlock()
+			buf.ReleaseMulti(data)
+			return io.ErrClosedPipe
+		}
+		if x.limit < 0 || flowBytes(x.response) <= x.limit {
+			break
+		}
 		x.responseWake.Wait()
-	}
-	if x.responseErr != nil {
-		buf.ReleaseMulti(data)
-		return io.ErrClosedPipe
-	}
-	if data.IsEmpty() {
-		buf.ReleaseMulti(data)
-		return nil
 	}
 	if len(x.response) == 0 {
 		x.response = data
@@ -192,10 +222,12 @@ func (w *flowOutput) WriteMultiBuffer(data buf.MultiBuffer) error {
 		x.response, _ = buf.MergeMulti(x.response, data)
 	}
 	if s := x.binding; s != nil {
-		s.parent.Lock()
-		s.parent.scheduleLocked(s)
-		s.parent.Unlock()
+		c := s.owner()
+		c.Lock()
+		c.scheduleLocked(s)
+		c.Unlock()
 	}
+	x.access.Unlock()
 	return nil
 }
 
@@ -209,7 +241,7 @@ func (s *Session) packetReady() bool {
 
 // One gated actor claims packet data or retires one exact terminal identity.
 // It returns custody only; the sender encodes after both logical locks release.
-func (c *carrier) responseTurn(id uint16, s *Session) (buf.MultiBuffer, bool) {
+func (c *carrier) responseTurn(id uint16, s *Session) (buf.MultiBuffer, bool, bool) {
 	if s != nil && s.flow != nil {
 		s.flow.access.Lock()
 		defer s.flow.access.Unlock()
@@ -217,27 +249,27 @@ func (c *carrier) responseTurn(id uint16, s *Session) (buf.MultiBuffer, bool) {
 	c.Lock()
 	defer c.Unlock()
 	if c.Closed() {
-		return nil, false
+		return nil, false, false
 	}
 	if s == nil {
-		return nil, c.invalidateUnknownLocked(id)
+		return nil, c.invalidateUnknownLocked(id), false
 	}
 	if c.sessions[id] != s {
-		return nil, false
+		return nil, false, false
 	}
 	x := s.flow
 	ready := s.packetReady()
 	if ready && len(x.response) == 0 {
-		s.closeLocked(x, x.responseErr == io.ErrClosedPipe, true)
+		s.closeLocked(c, x, x.responseErr == io.ErrClosedPipe, true)
 	}
 	if s.phase == outputDone {
 		delete(c.ready, s.ID)
 		delete(c.sessions, s.ID)
-		return nil, true
+		return nil, true, s.endFailed
 	}
 	if !ready {
 		delete(c.ready, s.ID)
-		return nil, false
+		return nil, false, false
 	}
 	n := min(4, len(x.response))
 	data := x.response[:n:n]
@@ -250,7 +282,7 @@ func (c *carrier) responseTurn(id uint16, s *Session) (buf.MultiBuffer, bool) {
 	if !s.packetReady() {
 		delete(c.ready, s.ID)
 	}
-	return data, false
+	return data, false, false
 }
 
 func (w *ServerWorker) bindXUDP(ctx context.Context, meta *FrameMetadata, reader *buf.BufferedReader) error {
@@ -268,17 +300,18 @@ func (w *ServerWorker) bindXUDP(ctx context.Context, meta *FrameMetadata, reader
 		}
 		x.access.Lock()
 		if previous := x.binding; previous != nil {
-			previous.parent.Lock()
+			pc := previous.owner()
+			pc.Lock()
 			if previous.phase == outputStarting {
-				previous.parent.Unlock()
+				pc.Unlock()
 				x.access.Unlock()
 				XUDPManager.Unlock()
 				buf.ReleaseMulti(data)
 				errors.LogWarningInner(ctx, errors.New("conflict"), "XUDP hit ", meta.GlobalID)
 				return nil
 			}
-			previous.closeLocked(x, true, true)
-			previous.parent.Unlock()
+			previous.closeLocked(pc, x, true, true)
+			pc.Unlock()
 		}
 		w.Lock()
 		if w.Closed() || w.sessions[meta.SessionID] != nil {
@@ -314,7 +347,7 @@ func (w *ServerWorker) bindXUDP(ctx context.Context, meta *FrameMetadata, reader
 		retry := restart && live && (current == x || current == nil)
 		admitted := live && current == x
 		if restart {
-			s.closeLocked(x, false, false)
+			s.closeLocked(w.carrier, x, false, false)
 			if retry {
 				x.responseErr = io.ErrClosedPipe
 				x.response = buf.ReleaseMulti(x.response)
@@ -327,7 +360,7 @@ func (w *ServerWorker) bindXUDP(ctx context.Context, meta *FrameMetadata, reader
 				s.phase = outputOpen
 				w.active++
 			} else {
-				s.closeLocked(x, x.responseErr == io.ErrClosedPipe, true)
+				s.closeLocked(w.carrier, x, x.responseErr == io.ErrClosedPipe, true)
 			}
 			w.scheduleLocked(s)
 		}

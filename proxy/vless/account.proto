@@ -30,10 +30,21 @@ message Account {
   repeated uint32 testseed = 9;
 }
 
+message Plux {
+  optional bool enabled = 1;
+  uint32 connections = 2;
+  uint32 dedupWindow = 3;
+  uint32 queuePackets = 4;
+  uint32 idleTimeoutMs = 5;
+  uint32 retryIntervalMs = 6;
+  uint32 maxPacketBytes = 7;
+}
+
 message Multiplex {
   int32 maxInnerConns = 1;
   int32 xudpMaxInnerConns = 2;
   string xudpProxyUDP443 = 3;
   int32 maxReuseTimes = 4;
   int32 xudpMaxReuseTimes = 5;
+  Plux plux = 6;
 }

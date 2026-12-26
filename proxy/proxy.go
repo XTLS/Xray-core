@@ -94,6 +94,7 @@ type TrafficState struct {
 	UserUUID               []byte
 	NumberOfPacketToFilter int
 	EnableXtls             bool
+	DisableDirectCopy      bool
 	IsTLS12orAbove         bool
 	IsTLS                  bool
 	Cipher                 uint16
@@ -245,7 +246,7 @@ func (w *VisionReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 		XtlsFilterTls(buffer, w.trafficState, w.ctx)
 	}
 
-	if *switchToDirectCopy {
+	if *switchToDirectCopy && !w.trafficState.DisableDirectCopy {
 		// XTLS Vision processes TLS-like conn's input and rawInput
 		if inputBuffer, err := buf.ReadFrom(w.input); err == nil && !inputBuffer.IsEmpty() {
 			buffer, _ = buf.MergeMulti(buffer, inputBuffer)
@@ -315,6 +316,38 @@ func NewVisionWriter(writer buf.Writer, trafficState *TrafficState, isUplink boo
 	}
 }
 
+type halfCloser interface {
+	CloseWrite() error
+}
+
+func (w *VisionWriter) Flush() error {
+	if f, ok := w.Writer.(interface{ Flush() error }); ok {
+		return f.Flush()
+	}
+	return nil
+}
+
+func (w *VisionWriter) CloseWrite() error {
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	c := w.conn
+	for c != nil {
+		if cw, ok := c.(halfCloser); ok {
+			return cw.CloseWrite()
+		}
+		switch v := c.(type) {
+		case *stat.CounterConnection:
+			c = v.Connection
+		case *encryption.CommonConn:
+			c = v.Conn
+		default:
+			return errors.New("vision: transport does not support close write")
+		}
+	}
+	return errors.New("vision: no transport")
+}
+
 func (w *VisionWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	var isPadding *bool
 	var switchToDirectCopy *bool
@@ -328,7 +361,7 @@ func (w *VisionWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		switchToDirectCopy = &w.trafficState.Inbound.DownlinkWriterDirectCopy
 	}
 
-	if *switchToDirectCopy {
+	if *switchToDirectCopy && !w.trafficState.DisableDirectCopy {
 		if inbound := session.InboundFromContext(w.ctx); inbound != nil {
 			if !w.isUplink && inbound.CanSpliceCopy == 2 {
 				spliceReadyInbound = inbound

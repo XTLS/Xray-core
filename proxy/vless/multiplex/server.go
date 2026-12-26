@@ -13,11 +13,20 @@ import (
 
 type ServerWorker struct {
 	*carrier
-	dispatch func(context.Context, net.Destination, *buf.Link) error
+	dispatch      func(context.Context, net.Destination, *buf.Link) error
+	switchEnabled bool
 }
 
 func NewServerWorker(ctx context.Context, dispatch func(context.Context, net.Destination, *buf.Link) error, link *buf.Link) *ServerWorker {
-	w := &ServerWorker{carrier: newCarrier(ctx, *link, 60*time.Second, false), dispatch: dispatch}
+	return newServerWorker(ctx, dispatch, link, false)
+}
+
+func NewSwitchServerWorker(ctx context.Context, dispatch func(context.Context, net.Destination, *buf.Link) error, link *buf.Link) *ServerWorker {
+	return newServerWorker(ctx, dispatch, link, true)
+}
+
+func newServerWorker(ctx context.Context, dispatch func(context.Context, net.Destination, *buf.Link) error, link *buf.Link, switchEnabled bool) *ServerWorker {
+	w := &ServerWorker{carrier: newCarrier(ctx, *link, 60*time.Second, false), dispatch: dispatch, switchEnabled: switchEnabled}
 	go w.run(ctx, w.handleStatusNew)
 	return w
 }
@@ -25,21 +34,32 @@ func NewServerWorker(ctx context.Context, dispatch func(context.Context, net.Des
 // A non-nil dispatch return rejects admission; accepted backend failures use the link.
 func (w *ServerWorker) dispatchFlow(ctx context.Context, dest net.Destination, flow *inboundFlow, output buf.Writer) {
 	if err := w.dispatch(ctx, dest, &buf.Link{Reader: flow, Writer: output}); err != nil {
-		if flow.GlobalID != [8]byte{} {
-			XUDPManager.Lock()
-			if XUDPManager.Map[flow.GlobalID] == flow {
-				delete(XUDPManager.Map, flow.GlobalID)
+		flow.access.Lock()
+		switched := flow.switched
+		flow.access.Unlock()
+		if !switched {
+			if flow.GlobalID != [8]byte{} {
+				XUDPManager.Lock()
+				if XUDPManager.Map[flow.GlobalID] == flow {
+					delete(XUDPManager.Map, flow.GlobalID)
+				}
+				XUDPManager.Unlock()
 			}
-			XUDPManager.Unlock()
+			w.cancel(err)
 		}
-		w.cancel(err)
 		flow.Interrupt()
 		flow.finish(true)
 		errors.LogInfoInner(ctx, err, "failed to dispatch request to ", dest)
+		return
 	}
+	flow.finish(false)
 }
 
 func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata, reader *buf.BufferedReader) error {
+	switch meta.SessionStatus {
+	case SessionStatusPlux, SessionStatusPluxClose:
+		return w.handlePluxFrame(ctx, meta, reader)
+	}
 	w.RLock()
 	previous := w.sessions[meta.SessionID]
 	w.RUnlock()
@@ -86,6 +106,9 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 	if !admitted {
 		s.flow.Interrupt()
 		return errors.New("failed to add new session")
+	}
+	if w.switchEnabled && meta.Target.Network == net.Network_TCP {
+		w.registerSwitch(ctx, s)
 	}
 	var output buf.Writer = s
 	if meta.Target.Network == net.Network_UDP {

@@ -11,6 +11,7 @@ import (
 // An offer without buffers contains metadata only.
 func (s *Session) encodeBatch(mb *buf.MultiBuffer) (frames buf.MultiBuffer, err error) {
 	stream := s.target.Network != net.Network_UDP
+	*mb = prune(*mb)
 	if stream && (*mb).IsEmpty() {
 		*mb = buf.ReleaseMulti(*mb)
 	}
@@ -24,6 +25,12 @@ func (s *Session) encodeBatch(mb *buf.MultiBuffer) (frames buf.MultiBuffer, err 
 		if s.first {
 			s.first = false
 			meta.SessionStatus = SessionStatusNew
+		}
+		if s.switchOn.Load() && s.switchAck.CompareAndSwap(true, false) {
+			meta.Option.Set(OptionSwitchReady)
+		}
+		if sw := s.sw.Load(); sw != nil && sw.takeHint() {
+			meta.Option.Set(OptionSwitch)
 		}
 		if len(*mb) == 0 {
 			return frames, meta.WriteTo(frame)
@@ -49,6 +56,23 @@ func (s *Session) encodeBatch(mb *buf.MultiBuffer) (frames buf.MultiBuffer, err 
 		}
 	}
 	return frames, nil
+}
+
+// keepFrame carries session identity alone, so a peer can take over the stream.
+func keepFrame(s *Session) (buf.MultiBuffer, error) {
+	meta := FrameMetadata{
+		SessionID: s.ID, Target: s.target, GlobalID: s.globalID,
+		Inbound: s.inbound, SessionStatus: SessionStatusKeep,
+	}
+	if s.switchOn.Load() && s.switchAck.CompareAndSwap(true, false) {
+		meta.Option.Set(OptionSwitchReady)
+	}
+	frame := buf.NewWithSize(1024)
+	if err := meta.WriteTo(frame); err != nil {
+		frame.Release()
+		return nil, err
+	}
+	return buf.MultiBuffer{frame}, nil
 }
 
 func endFrame(id uint16, failed bool) buf.MultiBuffer {

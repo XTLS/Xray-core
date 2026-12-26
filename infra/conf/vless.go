@@ -48,7 +48,7 @@ func (c *VLessInboundConfig) Build() (proto.Message, error) {
 	}
 	config.Users = make([]*protocol.User, len(c.Users))
 	switch c.Flow {
-	case vless.XRV, "":
+	case vless.XRV, vless.XTS, "":
 	default:
 		return nil, errors.New(`VLESS "settings.flow" doesn't support "` + c.Flow + `" in this version`)
 	}
@@ -72,7 +72,7 @@ func (c *VLessInboundConfig) Build() (proto.Message, error) {
 		switch account.Flow {
 		case "":
 			account.Flow = c.Flow
-		case vless.XRV:
+		case vless.XRV, vless.XTS:
 		default:
 			return errors.New(`VLESS users: "flow" doesn't support "` + account.Flow + `" in this version`)
 		}
@@ -195,12 +195,23 @@ func (c *VLessReverseConfig) Build() (*vless.Reverse, error) {
 	return r, nil
 }
 
+type PluxConfig struct {
+	Enabled         *bool  `json:"enabled"`
+	Connections     uint32 `json:"connections"`
+	DedupWindow     uint32 `json:"dedupWindow"`
+	QueuePackets    uint32 `json:"queuePackets"`
+	IdleTimeoutMs   uint32 `json:"idleTimeoutMs"`
+	RetryIntervalMs uint32 `json:"retryIntervalMs"`
+	MaxPacketBytes  uint32 `json:"maxPacketBytes"`
+}
+
 type MultiplexConfig struct {
-	MaxInnerConns     int16  `json:"maxInnerConns"`
-	XudpMaxInnerConns int16  `json:"xudpMaxInnerConns"`
-	XudpProxyUDP443   string `json:"xudpProxyUDP443"`
-	MaxReuseTimes     int32  `json:"maxReuseTimes"`
-	XudpMaxReuseTimes int32  `json:"xudpMaxReuseTimes"`
+	MaxInnerConns     int16       `json:"maxInnerConns"`
+	XudpMaxInnerConns int16       `json:"xudpMaxInnerConns"`
+	XudpProxyUDP443   string      `json:"xudpProxyUDP443"`
+	MaxReuseTimes     int32       `json:"maxReuseTimes"`
+	XudpMaxReuseTimes int32       `json:"xudpMaxReuseTimes"`
+	Plux              *PluxConfig `json:"plux"`
 }
 
 func (c *MultiplexConfig) Build() (*vless.Multiplex, error) {
@@ -211,13 +222,22 @@ func (c *MultiplexConfig) Build() (*vless.Multiplex, error) {
 	if udp443 == "" {
 		udp443 = "reject"
 	}
-	return (&vless.Multiplex{
+	m := &vless.Multiplex{
 		MaxInnerConns:     int32(c.MaxInnerConns),
 		XudpMaxInnerConns: int32(c.XudpMaxInnerConns),
 		XudpProxyUDP443:   udp443,
 		MaxReuseTimes:     c.MaxReuseTimes,
 		XudpMaxReuseTimes: c.XudpMaxReuseTimes,
-	}).NormalizeConfig()
+	}
+	if c.Plux != nil {
+		m.Plux = &vless.Plux{
+			Enabled: c.Plux.Enabled, Connections: c.Plux.Connections,
+			DedupWindow: c.Plux.DedupWindow, QueuePackets: c.Plux.QueuePackets,
+			IdleTimeoutMs: c.Plux.IdleTimeoutMs, RetryIntervalMs: c.Plux.RetryIntervalMs,
+			MaxPacketBytes: c.Plux.MaxPacketBytes,
+		}
+	}
+	return m.NormalizeConfig()
 }
 
 type VLessOutboundConfig struct {
@@ -255,7 +275,7 @@ func (c *VLessOutboundConfig) Build() (proto.Message, error) {
 
 	switch c.Flow {
 	case "":
-	case vless.XRV, vless.XRV + "-udp443":
+	case vless.XRV, vless.XRV + "-udp443", vless.XTS, vless.XTS + "-udp443":
 	default:
 		return nil, errors.New(`VLESS users: "flow" doesn't support "` + c.Flow + `" in this version`)
 	}

@@ -184,6 +184,98 @@ func (x *Account) GetTestseed() []uint32 {
 	return nil
 }
 
+type Plux struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Enabled         *bool                  `protobuf:"varint,1,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
+	Connections     uint32                 `protobuf:"varint,2,opt,name=connections,proto3" json:"connections,omitempty"`
+	DedupWindow     uint32                 `protobuf:"varint,3,opt,name=dedupWindow,proto3" json:"dedupWindow,omitempty"`
+	QueuePackets    uint32                 `protobuf:"varint,4,opt,name=queuePackets,proto3" json:"queuePackets,omitempty"`
+	IdleTimeoutMs   uint32                 `protobuf:"varint,5,opt,name=idleTimeoutMs,proto3" json:"idleTimeoutMs,omitempty"`
+	RetryIntervalMs uint32                 `protobuf:"varint,6,opt,name=retryIntervalMs,proto3" json:"retryIntervalMs,omitempty"`
+	MaxPacketBytes  uint32                 `protobuf:"varint,7,opt,name=maxPacketBytes,proto3" json:"maxPacketBytes,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *Plux) Reset() {
+	*x = Plux{}
+	mi := &file_proxy_vless_account_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Plux) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Plux) ProtoMessage() {}
+
+func (x *Plux) ProtoReflect() protoreflect.Message {
+	mi := &file_proxy_vless_account_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Plux.ProtoReflect.Descriptor instead.
+func (*Plux) Descriptor() ([]byte, []int) {
+	return file_proxy_vless_account_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *Plux) GetEnabled() bool {
+	if x != nil && x.Enabled != nil {
+		return *x.Enabled
+	}
+	return false
+}
+
+func (x *Plux) GetConnections() uint32 {
+	if x != nil {
+		return x.Connections
+	}
+	return 0
+}
+
+func (x *Plux) GetDedupWindow() uint32 {
+	if x != nil {
+		return x.DedupWindow
+	}
+	return 0
+}
+
+func (x *Plux) GetQueuePackets() uint32 {
+	if x != nil {
+		return x.QueuePackets
+	}
+	return 0
+}
+
+func (x *Plux) GetIdleTimeoutMs() uint32 {
+	if x != nil {
+		return x.IdleTimeoutMs
+	}
+	return 0
+}
+
+func (x *Plux) GetRetryIntervalMs() uint32 {
+	if x != nil {
+		return x.RetryIntervalMs
+	}
+	return 0
+}
+
+func (x *Plux) GetMaxPacketBytes() uint32 {
+	if x != nil {
+		return x.MaxPacketBytes
+	}
+	return 0
+}
+
 type Multiplex struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	MaxInnerConns     int32                  `protobuf:"varint,1,opt,name=maxInnerConns,proto3" json:"maxInnerConns,omitempty"`
@@ -191,13 +283,14 @@ type Multiplex struct {
 	XudpProxyUDP443   string                 `protobuf:"bytes,3,opt,name=xudpProxyUDP443,proto3" json:"xudpProxyUDP443,omitempty"`
 	MaxReuseTimes     int32                  `protobuf:"varint,4,opt,name=maxReuseTimes,proto3" json:"maxReuseTimes,omitempty"`
 	XudpMaxReuseTimes int32                  `protobuf:"varint,5,opt,name=xudpMaxReuseTimes,proto3" json:"xudpMaxReuseTimes,omitempty"`
+	Plux              *Plux                  `protobuf:"bytes,6,opt,name=plux,proto3" json:"plux,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
 
 func (x *Multiplex) Reset() {
 	*x = Multiplex{}
-	mi := &file_proxy_vless_account_proto_msgTypes[2]
+	mi := &file_proxy_vless_account_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -209,7 +302,7 @@ func (x *Multiplex) String() string {
 func (*Multiplex) ProtoMessage() {}
 
 func (x *Multiplex) ProtoReflect() protoreflect.Message {
-	mi := &file_proxy_vless_account_proto_msgTypes[2]
+	mi := &file_proxy_vless_account_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -222,7 +315,7 @@ func (x *Multiplex) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Multiplex.ProtoReflect.Descriptor instead.
 func (*Multiplex) Descriptor() ([]byte, []int) {
-	return file_proxy_vless_account_proto_rawDescGZIP(), []int{2}
+	return file_proxy_vless_account_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Multiplex) GetMaxInnerConns() int32 {
@@ -260,6 +353,13 @@ func (x *Multiplex) GetXudpMaxReuseTimes() int32 {
 	return 0
 }
 
+func (x *Multiplex) GetPlux() *Plux {
+	if x != nil {
+		return x.Plux
+	}
+	return nil
+}
+
 var File_proxy_vless_account_proto protoreflect.FileDescriptor
 
 const file_proxy_vless_account_proto_rawDesc = "" +
@@ -279,13 +379,24 @@ const file_proxy_vless_account_proto_rawDesc = "" +
 	"\apadding\x18\x06 \x01(\tR\apadding\x123\n" +
 	"\areverse\x18\a \x01(\v2\x19.xray.proxy.vless.ReverseR\areverse\x12\x18\n" +
 	"\atestpre\x18\b \x01(\rR\atestpre\x12\x1a\n" +
-	"\btestseed\x18\t \x03(\rR\btestseed\"\xdd\x01\n" +
+	"\btestseed\x18\t \x03(\rR\btestseed\"\x91\x02\n" +
+	"\x04Plux\x12\x1d\n" +
+	"\aenabled\x18\x01 \x01(\bH\x00R\aenabled\x88\x01\x01\x12 \n" +
+	"\vconnections\x18\x02 \x01(\rR\vconnections\x12 \n" +
+	"\vdedupWindow\x18\x03 \x01(\rR\vdedupWindow\x12\"\n" +
+	"\fqueuePackets\x18\x04 \x01(\rR\fqueuePackets\x12$\n" +
+	"\ridleTimeoutMs\x18\x05 \x01(\rR\ridleTimeoutMs\x12(\n" +
+	"\x0fretryIntervalMs\x18\x06 \x01(\rR\x0fretryIntervalMs\x12&\n" +
+	"\x0emaxPacketBytes\x18\a \x01(\rR\x0emaxPacketBytesB\n" +
+	"\n" +
+	"\b_enabled\"\x89\x02\n" +
 	"\tMultiplex\x12$\n" +
 	"\rmaxInnerConns\x18\x01 \x01(\x05R\rmaxInnerConns\x12,\n" +
 	"\x11xudpMaxInnerConns\x18\x02 \x01(\x05R\x11xudpMaxInnerConns\x12(\n" +
 	"\x0fxudpProxyUDP443\x18\x03 \x01(\tR\x0fxudpProxyUDP443\x12$\n" +
 	"\rmaxReuseTimes\x18\x04 \x01(\x05R\rmaxReuseTimes\x12,\n" +
-	"\x11xudpMaxReuseTimes\x18\x05 \x01(\x05R\x11xudpMaxReuseTimesBR\n" +
+	"\x11xudpMaxReuseTimes\x18\x05 \x01(\x05R\x11xudpMaxReuseTimes\x12*\n" +
+	"\x04plux\x18\x06 \x01(\v2\x16.xray.proxy.vless.PluxR\x04pluxBR\n" +
 	"\x14com.xray.proxy.vlessP\x01Z%github.com/xtls/xray-core/proxy/vless\xaa\x02\x10Xray.Proxy.Vlessb\x06proto3"
 
 var (
@@ -300,21 +411,23 @@ func file_proxy_vless_account_proto_rawDescGZIP() []byte {
 	return file_proxy_vless_account_proto_rawDescData
 }
 
-var file_proxy_vless_account_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_proxy_vless_account_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_proxy_vless_account_proto_goTypes = []any{
 	(*Reverse)(nil),                 // 0: xray.proxy.vless.Reverse
 	(*Account)(nil),                 // 1: xray.proxy.vless.Account
-	(*Multiplex)(nil),               // 2: xray.proxy.vless.Multiplex
-	(*proxyman.SniffingConfig)(nil), // 3: xray.app.proxyman.SniffingConfig
+	(*Plux)(nil),                    // 2: xray.proxy.vless.Plux
+	(*Multiplex)(nil),               // 3: xray.proxy.vless.Multiplex
+	(*proxyman.SniffingConfig)(nil), // 4: xray.app.proxyman.SniffingConfig
 }
 var file_proxy_vless_account_proto_depIdxs = []int32{
-	3, // 0: xray.proxy.vless.Reverse.sniffing:type_name -> xray.app.proxyman.SniffingConfig
+	4, // 0: xray.proxy.vless.Reverse.sniffing:type_name -> xray.app.proxyman.SniffingConfig
 	0, // 1: xray.proxy.vless.Account.reverse:type_name -> xray.proxy.vless.Reverse
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	2, // 2: xray.proxy.vless.Multiplex.plux:type_name -> xray.proxy.vless.Plux
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_proxy_vless_account_proto_init() }
@@ -322,13 +435,14 @@ func file_proxy_vless_account_proto_init() {
 	if File_proxy_vless_account_proto != nil {
 		return
 	}
+	file_proxy_vless_account_proto_msgTypes[2].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proxy_vless_account_proto_rawDesc), len(file_proxy_vless_account_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

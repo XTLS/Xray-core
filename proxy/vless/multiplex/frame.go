@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"io"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/bitmask"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -20,11 +19,15 @@ const (
 	SessionStatusKeep      SessionStatus = 0x02
 	SessionStatusEnd       SessionStatus = 0x03
 	SessionStatusKeepAlive SessionStatus = 0x04
+	SessionStatusPlux      SessionStatus = 0x05
+	SessionStatusPluxClose SessionStatus = 0x06
 )
 
 const (
-	OptionData  bitmask.Byte = 0x01
-	OptionError bitmask.Byte = 0x02
+	OptionData        bitmask.Byte = 0x01
+	OptionError       bitmask.Byte = 0x02
+	OptionSwitch      bitmask.Byte = 0x04
+	OptionSwitchReady bitmask.Byte = 0x08
 )
 
 type TargetNetwork byte
@@ -56,24 +59,65 @@ type FrameMetadata struct {
 	SessionStatus SessionStatus
 	GlobalID      [8]byte
 	Inbound       *session.Inbound
+	GroupID       [8]byte
+	PluxSeq       uint64
 }
 
 func (f FrameMetadata) WriteTo(b *buf.Buffer) error {
+	if b.Available() < 4 {
+		return buf.ErrBufferFull
+	}
 	lenBytes := b.Extend(2)
 
 	len0 := b.Len()
 	sessionBytes := b.Extend(2)
 	binary.BigEndian.PutUint16(sessionBytes, f.SessionID)
 
-	common.Must(b.WriteByte(byte(f.SessionStatus)))
-	common.Must(b.WriteByte(byte(f.Option)))
+	if err := b.WriteByte(byte(f.SessionStatus)); err != nil {
+		return err
+	}
+	if err := b.WriteByte(byte(f.Option)); err != nil {
+		return err
+	}
 
-	if f.SessionStatus == SessionStatusNew {
+	switch f.SessionStatus {
+	case SessionStatusPlux, SessionStatusPluxClose:
 		switch f.Target.Network {
 		case net.Network_TCP:
-			common.Must(b.WriteByte(byte(TargetNetworkTCP)))
+			if err := b.WriteByte(byte(TargetNetworkTCP)); err != nil {
+				return err
+			}
 		case net.Network_UDP:
-			common.Must(b.WriteByte(byte(TargetNetworkUDP)))
+			if err := b.WriteByte(byte(TargetNetworkUDP)); err != nil {
+				return err
+			}
+		default:
+			return errors.New("invalid PLUX target network")
+		}
+		if err := addrParser.WriteAddressPort(b, f.Target.Address, f.Target.Port); err != nil {
+			return err
+		}
+		if _, err := b.Write(f.GlobalID[:]); err != nil {
+			return err
+		}
+		if _, err := b.Write(f.GroupID[:]); err != nil {
+			return err
+		}
+		var seq [8]byte
+		binary.BigEndian.PutUint64(seq[:], f.PluxSeq)
+		if _, err := b.Write(seq[:]); err != nil {
+			return err
+		}
+	case SessionStatusNew:
+		switch f.Target.Network {
+		case net.Network_TCP:
+			if err := b.WriteByte(byte(TargetNetworkTCP)); err != nil {
+				return err
+			}
+		case net.Network_UDP:
+			if err := b.WriteByte(byte(TargetNetworkUDP)); err != nil {
+				return err
+			}
 		}
 		if err := addrParser.WriteAddressPort(b, f.Target.Address, f.Target.Port); err != nil {
 			return err
@@ -83,17 +127,27 @@ func (f FrameMetadata) WriteTo(b *buf.Buffer) error {
 				if dst.Network != net.Network_TCP && dst.Network != net.Network_UDP {
 					break
 				}
-				common.Must(b.WriteByte(byte(dst.Network - 1)))
+				if err := b.WriteByte(byte(dst.Network - 1)); err != nil {
+					return err
+				}
 				if err := addrParser.WriteAddressPort(b, dst.Address, dst.Port); err != nil {
 					return err
 				}
 			}
-		} else if b.UDP != nil { // make sure it's user's proxy request
-			b.Write(f.GlobalID[:]) // no need to check whether it's empty
+		} else if b.UDP != nil {
+			if _, err := b.Write(f.GlobalID[:]); err != nil {
+				return err
+			}
 		}
-	} else if b.UDP != nil {
-		b.WriteByte(byte(TargetNetworkUDP))
-		addrParser.WriteAddressPort(b, b.UDP.Address, b.UDP.Port)
+	default:
+		if b.UDP != nil {
+			if err := b.WriteByte(byte(TargetNetworkUDP)); err != nil {
+				return err
+			}
+			if err := addrParser.WriteAddressPort(b, b.UDP.Address, b.UDP.Port); err != nil {
+				return err
+			}
+		}
 	}
 
 	len1 := b.Len()
@@ -118,10 +172,36 @@ func (f *FrameMetadata) UnmarshalFromBuffer(b *buf.Buffer, readSourceAndLocal bo
 		return errors.New("insufficient buffer: ", b.Len())
 	}
 
-	f.SessionID = binary.BigEndian.Uint16(b.BytesTo(2))
-	f.SessionStatus = SessionStatus(b.Byte(2))
-	f.Option = bitmask.Byte(b.Byte(3))
+	sid := binary.BigEndian.Uint16(b.BytesTo(2))
+	status := SessionStatus(b.Byte(2))
+	option := bitmask.Byte(b.Byte(3))
+	switch status {
+	case SessionStatusNew, SessionStatusKeep, SessionStatusEnd, SessionStatusKeepAlive, SessionStatusPlux, SessionStatusPluxClose:
+	default:
+		return errors.New("unknown session status: ", status)
+	}
+
+	*f = FrameMetadata{SessionID: sid, SessionStatus: status, Option: option}
 	f.Target.Network = net.Network_Unknown
+
+	if f.SessionStatus == SessionStatusPlux || f.SessionStatus == SessionStatusPluxClose {
+		if b.Len() < 5 {
+			return errors.New("insufficient PLUX metadata: ", b.Len())
+		}
+		b.Advance(4)
+		target, err := readDestination(b, "reading PLUX target: ")
+		if err != nil {
+			return err
+		}
+		if b.Len() < 24 {
+			return errors.New("insufficient PLUX identity: ", b.Len())
+		}
+		copy(f.GlobalID[:], b.Bytes()[:8])
+		copy(f.GroupID[:], b.Bytes()[8:16])
+		f.PluxSeq = binary.BigEndian.Uint64(b.Bytes()[16:24])
+		f.Target = target
+		return nil
+	}
 
 	if f.SessionStatus == SessionStatusNew || (f.SessionStatus == SessionStatusKeep && b.Len() > 4 &&
 		TargetNetwork(b.Byte(4)) == TargetNetworkUDP) { // MUST check the flag first

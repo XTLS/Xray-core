@@ -18,13 +18,28 @@ import (
 
 // Client owns the logical stream pools.
 type Client struct {
-	config *vless.Multiplex
-	tcp    *Pool
-	udp    *Pool
+	config     *vless.Multiplex
+	tcp        *Pool
+	udp        *Pool
+	open       func(context.Context) (context.Context, *buf.Link, error)
+	switchMode bool
+	openSwitch func(context.Context, net.Destination) (context.Context, *buf.Link, error)
+	plux       *pluxClient
 }
 
 func NewClient(ctx context.Context, config *vless.Multiplex, network string, open func(context.Context) (context.Context, *buf.Link, error)) *Client {
-	c := &Client{config: config}
+	return newClient(ctx, config, network, open, nil, false)
+}
+
+func NewSwitchClient(ctx context.Context, config *vless.Multiplex, network string, open func(context.Context) (context.Context, *buf.Link, error), openSwitch func(context.Context, net.Destination) (context.Context, *buf.Link, error)) *Client {
+	return newClient(ctx, config, network, open, openSwitch, true)
+}
+
+func newClient(ctx context.Context, config *vless.Multiplex, network string, open func(context.Context) (context.Context, *buf.Link, error), openSwitch func(context.Context, net.Destination) (context.Context, *buf.Link, error), switchMode bool) *Client {
+	if config == nil {
+		config = &vless.Multiplex{}
+	}
+	c := &Client{config: config, open: open, switchMode: switchMode, openSwitch: openSwitch}
 	pool := func(maxInnerConns, maxReuseTimes int32) *Pool {
 		if network == "xdrive" {
 			maxInnerConns = max(maxInnerConns, 128)
@@ -38,6 +53,9 @@ func NewClient(ctx context.Context, config *vless.Multiplex, network string, ope
 	if config.XudpMaxInnerConns > 0 {
 		c.udp = pool(config.XudpMaxInnerConns, config.XudpMaxReuseTimes)
 	}
+	if c.switchMode && config.PluxEnabled() {
+		c.plux = newPluxClient(ctx, c)
+	}
 	return c
 }
 
@@ -45,13 +63,17 @@ func (c *Client) Dispatch(ctx context.Context, link *buf.Link) (bool, error) {
 	if c == nil {
 		return false, nil
 	}
-	pool := c.tcp
 	outbounds := session.OutboundsFromContext(ctx)
+	if len(outbounds) == 0 {
+		return false, nil
+	}
 	target := outbounds[len(outbounds)-1].Target
+	pool := c.tcp
 	if target.Network == net.Network_UDP && c.udp != nil {
 		pool = c.udp
 	}
-	if pool == nil {
+	pluxEnabled := c.switchMode && target.Network == net.Network_UDP && c.config.PluxEnabled() && c.plux != nil
+	if pool == nil && !pluxEnabled {
 		return false, nil
 	}
 	if target.Network == net.Network_UDP && target.Port == 443 {
@@ -62,6 +84,23 @@ func (c *Client) Dispatch(ctx context.Context, link *buf.Link) (bool, error) {
 		case "skip":
 			return false, nil
 		}
+	}
+	if pluxEnabled {
+		if handled, err := c.plux.Dispatch(ctx, link); handled {
+			return true, err
+		}
+	}
+	if pool == nil {
+		return false, nil
+	}
+	if c.switchMode && target.Network == net.Network_TCP && c.tcp != nil {
+		return true, Dispatch(ctx, link, func(admitCtx context.Context, s *Session) error {
+			if err := c.tcp.Admit(admitCtx, s); err != nil {
+				return err
+			}
+			c.attachSwitch(admitCtx, s)
+			return nil
+		})
 	}
 	return true, Dispatch(ctx, link, pool.Admit)
 }
@@ -92,9 +131,9 @@ func Dispatch(ctx context.Context, link *buf.Link, admit func(context.Context, *
 	writingResponse := s.writingResponse.Load()
 	if len(finish) != 0 {
 		if writingResponse {
-			go finish[0](s.parent.ctx)
+			go finish[0](s.owner().ctx)
 		} else {
-			finish[0](s.parent.ctx)
+			finish[0](s.owner().ctx)
 		}
 	} else if writingResponse {
 		return deferredWriterClose{}
@@ -227,7 +266,9 @@ func writeFirstPayload(s *Session) error {
 
 func fetchInput(ctx context.Context, s *Session) {
 	var err error
-	defer func() { s.CloseWithError(err) }()
+	defer func() {
+		s.CloseWithError(err)
+	}()
 	errors.LogInfo(ctx, "dispatching request to ", s.target)
 	if err = writeFirstPayload(s); err != nil {
 		errors.LogInfoInner(ctx, err, "failed to write first payload")

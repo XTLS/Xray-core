@@ -476,6 +476,13 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 		if err := buf.Copy(input, writer, buf.UpdateActivity(timer)); err != nil {
 			return errors.New("failed to process request").Base(err)
 		}
+		if destination.Network == net.Network_TCP {
+			if raw, _, _ := proxy.UnwrapRawConn(conn); raw != nil {
+				if cw, ok := raw.(interface{ CloseWrite() error }); ok {
+					_ = cw.CloseWrite()
+				}
+			}
+		}
 
 		return nil
 	}
