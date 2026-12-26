@@ -134,6 +134,16 @@ func Attach(
 	return s, nil
 }
 
+// Attached detects a removed device even when its index has been reused.
+func (s *Attachment) Attached(index int) (bool, error) {
+	info, err := s.link.Info()
+	if err != nil {
+		return false, err
+	}
+	tcx := info.TCX()
+	return tcx != nil && int(tcx.Ifindex) == index, nil
+}
+
 // Close releases the attachment and routing reference, retrying incomplete cleanup.
 func (s *Attachment) Close() error {
 	s.mu.Lock()
