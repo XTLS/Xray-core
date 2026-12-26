@@ -1,0 +1,13 @@
+# Kernel-like style for the eBPF C code. Editors (clangd) format with this.
+BasedOnStyle: LLVM
+IndentWidth: 8
+TabWidth: 8
+UseTab: Always
+ColumnLimit: 80
+BreakBeforeBraces: Linux
+AllowShortFunctionsOnASingleLine: None
+ReflowComments: false
+# Go needs "//go:build ignore" without a space after the slashes.
+CommentPragmas: '^go:build'
+SpacesInLineCommentPrefix:
+  Minimum: 0
