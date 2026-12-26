@@ -108,6 +108,12 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	sessionPolicy := c.policyManager.ForLevel(0)
 	if user != nil {
 		sessionPolicy = c.policyManager.ForLevel(user.Level)
+	} else {
+		// user is not guaranteed to exist after user/auth seperation, while
+		// the UDP path and validator of shadowsocks are symmetric to both
+		// inbound and outbound
+		user = &protocol.MemoryUser{}
+		user.Account = authinfo
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
@@ -169,12 +175,6 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 
 		responseDone := func() error {
 			defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
-
-			// user is not guaranteed after user/auth seperation
-			if user == nil {
-				user = &protocol.MemoryUser{}
-			}
-			user.Account = authinfo
 			reader := &UDPReader{
 				Reader: conn,
 				User:   user,
