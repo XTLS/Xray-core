@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"sync"
 	"syscall"
 
 	"github.com/vishvananda/netlink"
@@ -30,7 +31,80 @@ var (
 	families = []family{
 		netlink.FAMILY_V4, netlink.FAMILY_V6,
 	}
+	rar = routesAndRules{remove: del}
 )
+
+// routesAndRules reference-counts shared IPv4 and IPv6 policy routes within this process.
+type routesAndRules struct {
+	mu      sync.Mutex
+	rc      int
+	pending bool
+	remove  func() error
+}
+
+func (rar *routesAndRules) add() error {
+	rar.mu.Lock()
+	defer rar.mu.Unlock()
+
+	// Only the first user adds routes, so rollback cannot disrupt existing users.
+	if rar.rc == 0 {
+		if _, err := add(); err != nil {
+			return errors.Combine(err, rar.cleanup())
+		}
+		rar.pending = false
+	}
+
+	rar.rc++
+
+	return nil
+}
+
+func (rar *routesAndRules) delete() error {
+	rar.mu.Lock()
+	defer rar.mu.Unlock()
+
+	rar.rc--
+	if rar.rc == 0 {
+		return rar.cleanup()
+	}
+	return nil
+}
+
+// A failed removal needs another attempt, not another live reference.
+// The caller holds mu and there are no active attachments.
+func (rar *routesAndRules) cleanup() error {
+	err := rar.remove()
+	rar.pending = err != nil
+	return err
+}
+
+func (rar *routesAndRules) retryCleanup() error {
+	rar.mu.Lock()
+	defer rar.mu.Unlock()
+	if rar.pending {
+		return rar.cleanup()
+	}
+	return nil
+}
+
+// Ensure restores missing shared rules and routes and reports whether any changed.
+func Ensure() (bool, error) {
+	return rar.ensure()
+}
+
+func (rar *routesAndRules) ensure() (bool, error) {
+	rar.mu.Lock()
+	defer rar.mu.Unlock()
+
+	if rar.pending {
+		return false, rar.cleanup()
+	}
+	if rar.rc == 0 {
+		return false, nil
+	}
+
+	return add()
+}
 
 // add reports whether any rule or route was restored, even before an error.
 func add() (bool, error) {
