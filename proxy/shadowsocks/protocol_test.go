@@ -85,8 +85,8 @@ func TestUDPDecodingWithPayloadTooShort(t *testing.T) {
 
 func TestTCPRequest(t *testing.T) {
 	cases := []struct {
-		request        *protocol.RequestHeader
-		payload        []byte
+		request         *protocol.RequestHeader
+		payload         []byte
 		templateRequest *protocol.RequestHeader
 	}{
 		{
