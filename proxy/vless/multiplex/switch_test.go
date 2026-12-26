@@ -216,7 +216,7 @@ func TestSwitchTCPMigrationOrderedStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	var switchOpened atomic.Int32
-	var acceptErrs = make(chan error, 8)
+	acceptErrs := make(chan error, 8)
 	app := newTestApp()
 	defer app.cleanup()
 
