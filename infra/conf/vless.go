@@ -195,15 +195,6 @@ func (c *VLessReverseConfig) Build() (*vless.Reverse, error) {
 	return r, nil
 }
 
-type SwitchConfig struct {
-	Enabled         *bool   `json:"enabled"`
-	AfterBytes      *uint32 `json:"afterBytes"`
-	AfterDelayMs    *uint32 `json:"afterDelayMs"`
-	TimeoutMs       uint32  `json:"timeoutMs"`
-	MaxPendingBytes uint32  `json:"maxPendingBytes"`
-	Fallback        bool    `json:"fallback"`
-}
-
 type PluxConfig struct {
 	Enabled         *bool  `json:"enabled"`
 	Connections     uint32 `json:"connections"`
@@ -215,13 +206,12 @@ type PluxConfig struct {
 }
 
 type MultiplexConfig struct {
-	MaxInnerConns     int16         `json:"maxInnerConns"`
-	XudpMaxInnerConns int16         `json:"xudpMaxInnerConns"`
-	XudpProxyUDP443   string        `json:"xudpProxyUDP443"`
-	MaxReuseTimes     int32         `json:"maxReuseTimes"`
-	XudpMaxReuseTimes int32         `json:"xudpMaxReuseTimes"`
-	Switch            *SwitchConfig `json:"switch"`
-	Plux              *PluxConfig   `json:"plux"`
+	MaxInnerConns     int16       `json:"maxInnerConns"`
+	XudpMaxInnerConns int16       `json:"xudpMaxInnerConns"`
+	XudpProxyUDP443   string      `json:"xudpProxyUDP443"`
+	MaxReuseTimes     int32       `json:"maxReuseTimes"`
+	XudpMaxReuseTimes int32       `json:"xudpMaxReuseTimes"`
+	Plux              *PluxConfig `json:"plux"`
 }
 
 func (c *MultiplexConfig) Build() (*vless.Multiplex, error) {
@@ -238,13 +228,6 @@ func (c *MultiplexConfig) Build() (*vless.Multiplex, error) {
 		XudpProxyUDP443:   udp443,
 		MaxReuseTimes:     c.MaxReuseTimes,
 		XudpMaxReuseTimes: c.XudpMaxReuseTimes,
-	}
-	if c.Switch != nil {
-		m.Switch = &vless.Switch{
-			Enabled: c.Switch.Enabled, AfterBytes: c.Switch.AfterBytes,
-			AfterDelayMs: c.Switch.AfterDelayMs, TimeoutMs: c.Switch.TimeoutMs,
-			MaxPendingBytes: c.Switch.MaxPendingBytes, Fallback: c.Switch.Fallback,
-		}
 	}
 	if c.Plux != nil {
 		m.Plux = &vless.Plux{

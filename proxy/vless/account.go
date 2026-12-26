@@ -74,12 +74,8 @@ func (a *MemoryAccount) ToProto() proto.Message {
 }
 
 const (
-	DefaultSwitchAfterBytes    = 16384
-	DefaultSwitchAfterDelayMs  = 100
-	DefaultSwitchTimeoutMs     = 3000
-	DefaultSwitchMaxPending    = 262144
 	DefaultPluxConnections     = 2
-	DefaultPluxDedupWindow     = 64
+	DefaultPluxDedupWindow     = 1024
 	DefaultPluxQueuePackets    = 32
 	DefaultPluxIdleTimeoutMs   = 60000
 	DefaultPluxRetryIntervalMs = 1000
@@ -88,14 +84,9 @@ const (
 	MaxPluxDedupWindow         = 4096
 	MaxPluxQueuePackets        = 1024
 	MaxPluxPacketBytes         = 8192
-	MaxSwitchPendingBytes      = 64 << 20
-	MaxSwitchAfterBytes        = 1 << 30
-	MaxSwitchAfterDelayMs      = 3600000
 	MaxPluxIdleTimeoutMs       = 3600000
 	MaxPluxRetryIntervalMs     = 60000
 )
-
-func uint32Ptr(v uint32) *uint32 { return &v }
 
 func validateMultiplexPools(config *Multiplex) error {
 	if config.MaxInnerConns < 0 || config.XudpMaxInnerConns < 0 || config.MaxReuseTimes < 0 || config.XudpMaxReuseTimes < 0 {
@@ -105,35 +96,6 @@ func validateMultiplexPools(config *Multiplex) error {
 	case "", "reject", "allow", "skip":
 	default:
 		return errors.New(`unknown "xudpProxyUDP443": `, config.XudpProxyUDP443)
-	}
-	return nil
-}
-
-func normalizeSwitchConfig(s *Switch) error {
-	if s == nil {
-		return nil
-	}
-	if s.AfterBytes == nil {
-		s.AfterBytes = uint32Ptr(DefaultSwitchAfterBytes)
-	} else if *s.AfterBytes > MaxSwitchAfterBytes {
-		return errors.New(`multiplex "switch.afterBytes" must be at most 1073741824`)
-	}
-	if s.AfterDelayMs == nil {
-		s.AfterDelayMs = uint32Ptr(DefaultSwitchAfterDelayMs)
-	} else if *s.AfterDelayMs > MaxSwitchAfterDelayMs {
-		return errors.New(`multiplex "switch.afterDelayMs" must be at most 3600000`)
-	}
-	if s.TimeoutMs == 0 {
-		s.TimeoutMs = DefaultSwitchTimeoutMs
-	}
-	if s.TimeoutMs < 100 || s.TimeoutMs > 60000 {
-		return errors.New(`multiplex "switch.timeoutMs" must be between 100 and 60000`)
-	}
-	if s.MaxPendingBytes == 0 {
-		s.MaxPendingBytes = DefaultSwitchMaxPending
-	}
-	if s.MaxPendingBytes > MaxSwitchPendingBytes {
-		return errors.New(`multiplex "switch.maxPendingBytes" must be at most 67108864`)
 	}
 	return nil
 }
@@ -209,27 +171,14 @@ func NormalizeForFlow(config *Multiplex, flow string) (*Multiplex, error) {
 		} else if config.XudpProxyUDP443 == "skip" {
 			return nil, errors.New(`xtls-rprx-switch doesn't support "xudpProxyUDP443":"skip"`)
 		}
-		if config.Switch == nil {
-			config.Switch = &Switch{}
-		}
 		if config.Plux == nil {
 			config.Plux = &Plux{}
 		}
-	}
-	if err := normalizeSwitchConfig(config.Switch); err != nil {
-		return nil, err
 	}
 	if err := normalizePluxConfig(config.Plux); err != nil {
 		return nil, err
 	}
 	return config, nil
-}
-
-func (config *Multiplex) SwitchEnabled() bool {
-	if config == nil || config.Switch == nil {
-		return true
-	}
-	return config.Switch.Enabled == nil || *config.Switch.Enabled
 }
 
 func (config *Multiplex) PluxEnabled() bool {
@@ -247,7 +196,7 @@ func (config *Multiplex) NormalizeConfig() (*Multiplex, error) {
 	if err := validateMultiplexPools(c); err != nil {
 		return nil, err
 	}
-	if c.MaxInnerConns == 0 && c.XudpMaxInnerConns == 0 && c.Switch == nil && c.Plux == nil {
+	if c.MaxInnerConns == 0 && c.XudpMaxInnerConns == 0 && c.Plux == nil {
 		return nil, nil
 	}
 	if c.MaxReuseTimes == 0 {

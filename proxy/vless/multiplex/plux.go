@@ -23,10 +23,12 @@ const (
 	pluxEmptyGroupGrace  = 60 * time.Second
 	pluxServerIdle       = 10 * time.Minute
 	pluxKeepalivePeriod  = 30 * time.Second
-	pluxDedupWindow      = 256
+	pluxDedupWindow      = 512
 	pluxMemberQueueSize  = 256
 	pluxMemberQueueBytes = 256 << 10
 	pluxGlobalQueueBytes = 64 << 20
+	pluxWriteBatch       = 64
+	pluxEnqueueWait      = 10 * time.Millisecond
 	pluxMaxGroups        = 4096
 	pluxMaxGroupsUser    = 512
 	pluxMaxClientGroups  = 4096
@@ -115,7 +117,9 @@ func copyPluxConfig(config *vless.Multiplex) *vless.Plux {
 }
 
 func newPluxClient(ctx context.Context, c *Client) *pluxClient {
-	return &pluxClient{c: c, cfg: copyPluxConfig(c.config), ctx: ctx, groups: make(map[[8]byte]*pluxGroup)}
+	p := &pluxClient{c: c, cfg: copyPluxConfig(c.config), ctx: ctx, groups: make(map[[8]byte]*pluxGroup)}
+	go p.ensureCarriers()
+	return p
 }
 
 type pluxFrame struct {
@@ -123,9 +127,17 @@ type pluxFrame struct {
 	data []byte
 }
 
+var pluxWarm = func() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}()
+
 type pluxCarrier struct {
 	pc        *pluxClient
 	queue     chan pluxFrame
+	warm      chan struct{}
+	once      sync.Once
 	closeMu   sync.Mutex
 	closes    [][]byte
 	closeWake chan struct{}
@@ -149,8 +161,8 @@ type pluxGroup struct {
 	outMu sync.Mutex
 
 	dedupMu sync.Mutex
-	seen    map[uint64]struct{}
-	order   []uint64
+	seen    []uint64
+	hi      uint64
 
 	errMu   sync.Mutex
 	failErr error
@@ -201,7 +213,7 @@ func (p *pluxClient) Dispatch(ctx context.Context, link *buf.Link) (bool, error)
 	defer stopParent()
 	g := &pluxGroup{
 		pc: p, ctx: gctx, cancel: cancel, link: link, target: target, cfg: p.cfg,
-		seen: make(map[uint64]struct{}),
+		seen: make([]uint64, int(p.cfg.DedupWindow)),
 	}
 	g.globalID = xudp.GetGlobalID(ctx)
 	for {
@@ -323,6 +335,7 @@ func (p *pluxClient) ensureCarriers() {
 			pc:        p,
 			queue:     make(chan pluxFrame, int(p.cfg.QueuePackets)),
 			closeWake: make(chan struct{}, 1),
+			warm:      make(chan struct{}),
 		}
 		p.carriers = append(p.carriers, carrier)
 		go carrier.run(cctx)
@@ -406,7 +419,11 @@ func (g *pluxGroup) onResponse(meta *FrameMetadata, b *buf.Buffer) {
 		return
 	}
 	dest, ok := pluxDest(meta.Target, nil)
-	if !ok || !g.acceptSeq(meta.PluxSeq) {
+	if !ok {
+		b.Release()
+		return
+	}
+	if !g.acceptSeq(meta.PluxSeq) {
 		b.Release()
 		return
 	}
@@ -430,19 +447,27 @@ func (g *pluxGroup) onResponse(meta *FrameMetadata, b *buf.Buffer) {
 	}
 }
 
+// The copies of a datagram ride every carrier and arrive at their own pace,
+// so a slot holds the last sequence that mapped to it and nothing is kept in
+// arrival order.
 func (g *pluxGroup) acceptSeq(seq uint64) bool {
+	w := uint64(len(g.seen))
+	if w == 0 {
+		return true
+	}
 	g.dedupMu.Lock()
 	defer g.dedupMu.Unlock()
-	if _, ok := g.seen[seq]; ok {
+	if seq > g.hi {
+		g.hi = seq
+	}
+	if g.hi-seq >= w {
+		return true
+	}
+	i := seq % w
+	if g.seen[i] == seq {
 		return false
 	}
-	g.seen[seq] = struct{}{}
-	g.order = append(g.order, seq)
-	window := int(g.cfg.DedupWindow)
-	if len(g.order) > window {
-		delete(g.seen, g.order[0])
-		g.order = g.order[1:]
-	}
+	g.seen[i] = seq
 	return true
 }
 
@@ -451,9 +476,32 @@ func (c *pluxCarrier) enqueue(g *pluxGroup, frame []byte) {
 		return
 	}
 	g.pending.Add(1)
+	f := pluxFrame{g: g, data: frame}
 	select {
-	case c.queue <- pluxFrame{g: g, data: frame}:
+	case c.queue <- f:
+		return
 	default:
+	}
+	// A burst outruns a short queue while the writer is not scheduled, but a
+	// carrier that is still connecting has nowhere to put anything: the other
+	// carriers carry the datagram, so never stall the pump for it.
+	warm := c.warm
+	if warm == nil {
+		warm = pluxWarm
+	}
+	select {
+	case <-warm:
+	default:
+		g.pending.Add(-1)
+		return
+	}
+	t := time.NewTimer(pluxEnqueueWait)
+	defer t.Stop()
+	select {
+	case c.queue <- f:
+	case <-g.ctx.Done():
+		g.pending.Add(-1)
+	case <-t.C:
 		g.pending.Add(-1)
 	}
 }
@@ -516,6 +564,11 @@ func (c *pluxCarrier) run(ctx context.Context) {
 			dcancel()
 			return
 		}
+		c.once.Do(func() {
+			if c.warm != nil {
+				close(c.warm)
+			}
+		})
 		stop := context.AfterFunc(dctx, func() {
 			common.Interrupt(link.Reader)
 			common.Interrupt(link.Writer)
@@ -559,6 +612,29 @@ func (c *pluxCarrier) writeFrames(link *buf.Link, frames [][]byte) error {
 		return err
 	}
 	return flushWriter(link.Writer)
+}
+
+// One syscall carries a burst, a datagram per frame is far too slow.
+func (c *pluxCarrier) batch(first []byte) [][]byte {
+	frames := make([][]byte, 0, pluxWriteBatch)
+	if first != nil {
+		frames = append(frames, first)
+	}
+	for len(frames) < pluxWriteBatch {
+		select {
+		case f := <-c.queue:
+			if f.g != nil {
+				f.g.pending.Add(-1)
+				if f.g.closing.Load() {
+					continue
+				}
+			}
+			frames = append(frames, f.data)
+		default:
+			return frames
+		}
+	}
+	return frames
 }
 
 func (c *pluxCarrier) closesSnapshot() [][]byte {
@@ -614,15 +690,13 @@ func (c *pluxCarrier) writeLoop(ctx context.Context, link *buf.Link, readerDone 
 			}
 		case <-c.closeWake:
 		case f := <-c.queue:
-			if f.g != nil && f.g.closing.Load() {
-				f.g.pending.Add(-1)
-				continue
-			}
-			err := c.writeFrames(link, [][]byte{f.data})
 			if f.g != nil {
 				f.g.pending.Add(-1)
+				if f.g.closing.Load() {
+					continue
+				}
 			}
-			if err != nil {
+			if err := c.writeFrames(link, c.batch(f.data)); err != nil {
 				return err
 			}
 		}
@@ -883,8 +957,8 @@ type pluxServerGroup struct {
 	closeErr     error
 
 	dedupMu sync.Mutex
-	seen    map[uint64]struct{}
-	order   []uint64
+	seen    []uint64
+	hi      uint64
 }
 
 var pluxQueuedBytes atomic.Int64
@@ -929,7 +1003,7 @@ func pluxGroupFor(ctx context.Context, w *ServerWorker, meta *FrameMetadata) (*p
 		key: key, ctx: gctx, cancel: cancel, target: meta.Target,
 		members:      make(map[*ServerWorker]*pluxMember),
 		lastActivity: time.Now(), drainCh: make(chan struct{}),
-		seen: make(map[uint64]struct{}),
+		seen: make([]uint64, pluxDedupWindow),
 	}
 	g.flow = newInboundFlow(gctx, key.globalID)
 	g.flow.binding = nil
@@ -969,15 +1043,17 @@ func (g *pluxServerGroup) touch() {
 func (g *pluxServerGroup) acceptSeq(seq uint64) bool {
 	g.dedupMu.Lock()
 	defer g.dedupMu.Unlock()
-	if _, ok := g.seen[seq]; ok {
+	if seq > g.hi {
+		g.hi = seq
+	}
+	if g.hi-seq >= pluxDedupWindow {
+		return true
+	}
+	i := seq % pluxDedupWindow
+	if g.seen[i] == seq {
 		return false
 	}
-	g.seen[seq] = struct{}{}
-	g.order = append(g.order, seq)
-	if len(g.order) > pluxDedupWindow {
-		delete(g.seen, g.order[0])
-		g.order = g.order[1:]
-	}
+	g.seen[i] = seq
 	return true
 }
 

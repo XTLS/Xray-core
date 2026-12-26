@@ -15,21 +15,19 @@ import (
 type SessionStatus byte
 
 const (
-	SessionStatusNew           SessionStatus = 0x01
-	SessionStatusKeep          SessionStatus = 0x02
-	SessionStatusEnd           SessionStatus = 0x03
-	SessionStatusKeepAlive     SessionStatus = 0x04
-	SessionStatusSwitchRequest SessionStatus = 0x05
-	SessionStatusSwitchAck     SessionStatus = 0x06
-	SessionStatusSwitchReady   SessionStatus = 0x07
-	SessionStatusSwitchCancel  SessionStatus = 0x08
-	SessionStatusPlux          SessionStatus = 0x09
-	SessionStatusPluxClose     SessionStatus = 0x0A
+	SessionStatusNew       SessionStatus = 0x01
+	SessionStatusKeep      SessionStatus = 0x02
+	SessionStatusEnd       SessionStatus = 0x03
+	SessionStatusKeepAlive SessionStatus = 0x04
+	SessionStatusPlux      SessionStatus = 0x05
+	SessionStatusPluxClose SessionStatus = 0x06
 )
 
 const (
-	OptionData  bitmask.Byte = 0x01
-	OptionError bitmask.Byte = 0x02
+	OptionData        bitmask.Byte = 0x01
+	OptionError       bitmask.Byte = 0x02
+	OptionSwitch      bitmask.Byte = 0x04
+	OptionSwitchReady bitmask.Byte = 0x08
 )
 
 type TargetNetwork byte
@@ -61,8 +59,6 @@ type FrameMetadata struct {
 	SessionStatus SessionStatus
 	GlobalID      [8]byte
 	Inbound       *session.Inbound
-	Token         [8]byte
-	PendingLimit  uint32
 	GroupID       [8]byte
 	PluxSeq       uint64
 }
@@ -85,16 +81,6 @@ func (f FrameMetadata) WriteTo(b *buf.Buffer) error {
 	}
 
 	switch f.SessionStatus {
-	case SessionStatusSwitchAck:
-		if _, err := b.Write(f.Token[:]); err != nil {
-			return err
-		}
-	case SessionStatusSwitchRequest:
-		var limit [4]byte
-		binary.BigEndian.PutUint32(limit[:], f.PendingLimit)
-		if _, err := b.Write(limit[:]); err != nil {
-			return err
-		}
 	case SessionStatusPlux, SessionStatusPluxClose:
 		switch f.Target.Network {
 		case net.Network_TCP:
@@ -189,22 +175,15 @@ func (f *FrameMetadata) UnmarshalFromBuffer(b *buf.Buffer, readSourceAndLocal bo
 	sid := binary.BigEndian.Uint16(b.BytesTo(2))
 	status := SessionStatus(b.Byte(2))
 	option := bitmask.Byte(b.Byte(3))
+	switch status {
+	case SessionStatusNew, SessionStatusKeep, SessionStatusEnd, SessionStatusKeepAlive, SessionStatusPlux, SessionStatusPluxClose:
+	default:
+		return errors.New("unknown session status: ", status)
+	}
+
 	*f = FrameMetadata{SessionID: sid, SessionStatus: status, Option: option}
 	f.Target.Network = net.Network_Unknown
 
-	if f.SessionStatus == SessionStatusSwitchAck {
-		if b.Len() < 12 {
-			return errors.New("insufficient switch ack buffer: ", b.Len())
-		}
-		copy(f.Token[:], b.Bytes()[4:12])
-		return nil
-	}
-	if f.SessionStatus == SessionStatusSwitchRequest {
-		if b.Len() >= 8 {
-			f.PendingLimit = binary.BigEndian.Uint32(b.Bytes()[4:8])
-		}
-		return nil
-	}
 	if f.SessionStatus == SessionStatusPlux || f.SessionStatus == SessionStatusPluxClose {
 		if b.Len() < 5 {
 			return errors.New("insufficient PLUX metadata: ", b.Len())

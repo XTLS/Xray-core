@@ -134,8 +134,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 			func(ctx context.Context) (context.Context, *buf.Link, error) {
 				return handler.process(ctx, nil, protocol.RequestCommandMux)
 			},
-			func(ctx context.Context, token []byte, target net.Destination) (context.Context, *buf.Link, error) {
-				ctx = multiplex.ContextWithSwitchToken(ctx, token)
+			func(ctx context.Context, target net.Destination) (context.Context, *buf.Link, error) {
 				ob := &session.Outbound{Target: target}
 				handler.parent.SetOutboundGateway(ctx, ob)
 				ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
@@ -415,20 +414,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		bufferWriter.SetFlushNext()
 		if request.Command == protocol.RequestCommandRvs || requestAddons.Flow == vless.XTS && request.Command == protocol.RequestCommandTCP {
 			timer.Update()
-			if requestAddons.Flow == vless.XTS && request.Command == protocol.RequestCommandTCP {
-				token := multiplex.SwitchTokenFromContext(ctx)
-				if len(token) != 8 {
-					return nil, nil, errors.New("missing switch token")
-				}
-				b := buf.NewWithSize(8)
-				if _, err := b.Write(token); err != nil {
-					b.Release()
-					return nil, nil, err
-				}
-				if err := serverWriter.WriteMultiBuffer(buf.MultiBuffer{b}); err != nil {
-					return nil, nil, err
-				}
-			} else if requestAddons.Flow == vless.XRV || requestAddons.Flow == vless.XTS {
+			if requestAddons.Flow == vless.XRV || request.Command == protocol.RequestCommandRvs {
 				if err := serverWriter.WriteMultiBuffer(buf.MultiBuffer{nil}); err != nil {
 					return nil, nil, err
 				}

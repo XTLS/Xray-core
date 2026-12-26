@@ -23,7 +23,7 @@ type Client struct {
 	udp        *Pool
 	open       func(context.Context) (context.Context, *buf.Link, error)
 	switchMode bool
-	openSwitch func(context.Context, []byte, net.Destination) (context.Context, *buf.Link, error)
+	openSwitch func(context.Context, net.Destination) (context.Context, *buf.Link, error)
 	plux       *pluxClient
 }
 
@@ -31,7 +31,11 @@ func NewClient(ctx context.Context, config *vless.Multiplex, network string, ope
 	return newClient(ctx, config, network, open, nil, false)
 }
 
-func newClient(ctx context.Context, config *vless.Multiplex, network string, open func(context.Context) (context.Context, *buf.Link, error), openSwitch func(context.Context, []byte, net.Destination) (context.Context, *buf.Link, error), switchMode bool) *Client {
+func NewSwitchClient(ctx context.Context, config *vless.Multiplex, network string, open func(context.Context) (context.Context, *buf.Link, error), openSwitch func(context.Context, net.Destination) (context.Context, *buf.Link, error)) *Client {
+	return newClient(ctx, config, network, open, openSwitch, true)
+}
+
+func newClient(ctx context.Context, config *vless.Multiplex, network string, open func(context.Context) (context.Context, *buf.Link, error), openSwitch func(context.Context, net.Destination) (context.Context, *buf.Link, error), switchMode bool) *Client {
 	if config == nil {
 		config = &vless.Multiplex{}
 	}
@@ -94,7 +98,7 @@ func (c *Client) Dispatch(ctx context.Context, link *buf.Link) (bool, error) {
 			if err := c.tcp.Admit(admitCtx, s); err != nil {
 				return err
 			}
-			c.startClientSwitch(admitCtx, s)
+			c.attachSwitch(admitCtx, s)
 			return nil
 		})
 	}
@@ -127,9 +131,9 @@ func Dispatch(ctx context.Context, link *buf.Link, admit func(context.Context, *
 	writingResponse := s.writingResponse.Load()
 	if len(finish) != 0 {
 		if writingResponse {
-			go finish[0](s.parent.ctx)
+			go finish[0](s.owner().ctx)
 		} else {
-			finish[0](s.parent.ctx)
+			finish[0](s.owner().ctx)
 		}
 	} else if writingResponse {
 		return deferredWriterClose{}
@@ -263,9 +267,6 @@ func writeFirstPayload(s *Session) error {
 func fetchInput(ctx context.Context, s *Session) {
 	var err error
 	defer func() {
-		if sw := s.sw.Load(); err == nil && sw != nil && sw.halfClose() {
-			return
-		}
 		s.CloseWithError(err)
 	}()
 	errors.LogInfo(ctx, "dispatching request to ", s.target)
@@ -275,9 +276,6 @@ func fetchInput(ctx context.Context, s *Session) {
 	}
 	if err = buf.Copy(s.input, s); err != nil {
 		errors.LogInfoInner(ctx, err, "failed to fetch all input")
-	}
-	if sw := s.sw.Load(); sw != nil {
-		sw.drain()
 	}
 }
 

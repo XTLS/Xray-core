@@ -57,8 +57,6 @@ func (w *ServerWorker) dispatchFlow(ctx context.Context, dest net.Destination, f
 
 func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata, reader *buf.BufferedReader) error {
 	switch meta.SessionStatus {
-	case SessionStatusSwitchRequest:
-		return w.handleSwitchRequest(ctx, meta)
 	case SessionStatusPlux, SessionStatusPluxClose:
 		return w.handlePluxFrame(ctx, meta, reader)
 	}
@@ -108,6 +106,9 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 	if !admitted {
 		s.flow.Interrupt()
 		return errors.New("failed to add new session")
+	}
+	if w.switchEnabled && meta.Target.Network == net.Network_TCP {
+		w.registerSwitch(ctx, s)
 	}
 	var output buf.Writer = s
 	if meta.Target.Network == net.Network_UDP {

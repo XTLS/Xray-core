@@ -30,15 +30,6 @@ message Account {
   repeated uint32 testseed = 9;
 }
 
-message Switch {
-  optional bool enabled = 1;
-  optional uint32 afterBytes = 2;
-  optional uint32 afterDelayMs = 3;
-  uint32 timeoutMs = 4;
-  uint32 maxPendingBytes = 5;
-  bool fallback = 6;
-}
-
 message Plux {
   optional bool enabled = 1;
   uint32 connections = 2;
@@ -55,6 +46,5 @@ message Multiplex {
   string xudpProxyUDP443 = 3;
   int32 maxReuseTimes = 4;
   int32 xudpMaxReuseTimes = 5;
-  Switch switch = 6;
-  Plux plux = 7;
+  Plux plux = 6;
 }

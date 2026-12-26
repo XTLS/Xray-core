@@ -2,8 +2,8 @@ package multiplex
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
-	"io"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,7 +17,6 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/uuid"
 	"github.com/xtls/xray-core/proxy/vless"
-	"github.com/xtls/xray-core/proxy/vless/encoding"
 )
 
 const testUserID = "27848739-7e62-4138-9fd3-098a63964b6b"
@@ -68,25 +67,6 @@ func testEchoDispatch(ctx context.Context, dest net.Destination, link *buf.Link)
 		return closer.Close()
 	}
 	return nil
-}
-
-func testUDPEchoDispatch(ctx context.Context, dest net.Destination, link *buf.Link) error {
-	for {
-		mb, err := link.Reader.ReadMultiBuffer()
-		if !mb.IsEmpty() {
-			if werr := link.Writer.WriteMultiBuffer(mb); werr != nil {
-				return werr
-			}
-		} else {
-			buf.ReleaseMulti(mb)
-		}
-		if err != nil {
-			if err == io.EOF {
-				return nil
-			}
-			return err
-		}
-	}
 }
 
 type testApp struct {
@@ -187,69 +167,119 @@ func (a *testApp) cleanup() {
 	a.outR.Interrupt()
 }
 
-func switchConfig(afterBytes, afterDelayMs uint32, fallback bool) *vless.Multiplex {
-	cfg := &vless.Multiplex{
-		MaxInnerConns: 8,
-		MaxReuseTimes: 1024,
-	}
-	if switchEnabled := true; switchEnabled {
-		cfg.Switch = &vless.Switch{
-			Enabled:         &switchEnabled,
-			AfterBytes:      &afterBytes,
-			AfterDelayMs:    &afterDelayMs,
-			TimeoutMs:       1500,
-			MaxPendingBytes: 4096,
-			Fallback:        fallback,
-		}
-	}
-	return cfg
+func resetSwitchTable(t *testing.T) {
+	t.Helper()
+	switchTable.Lock()
+	switchTable.m = make(map[switchKey]*Session)
+	switchTable.Unlock()
 }
 
-func TestSwitchTCPMigrationOrderedStream(t *testing.T) {
+func tlsRecord(payload []byte) []byte {
+	rec := make([]byte, 5+len(payload))
+	rec[0] = tlsHandshake
+	rec[1], rec[2] = 0x03, 0x03
+	binary.BigEndian.PutUint16(rec[3:], uint16(len(payload)))
+	copy(rec[5:], payload)
+	return rec
+}
+
+func tlsServerHelloRecord(version uint16) []byte {
+	ext := []byte{tlsExtVersions >> 8, tlsExtVersions, 0x00, 0x02, byte(version >> 8), byte(version)}
+	body := []byte{0x03, 0x03}
+	body = append(body, make([]byte, 32)...)
+	body = append(body, 32)
+	body = append(body, make([]byte, 32)...)
+	body = append(body, 0x13, 0x01, 0x00)
+	body = append(body, byte(len(ext)>>8), byte(len(ext)))
+	body = append(body, ext...)
+	msg := []byte{tlsServerHello, 0x00, byte(len(body) >> 8), byte(len(body))}
+	return tlsRecord(append(msg, body...))
+}
+
+func TestSwitchSniffServerHello(t *testing.T) {
+	hello := tlsServerHelloRecord(tlsVersion13)
+	var sn tlsSniff
+	if sn.feed(hello[:4]) {
+		t.Fatal("partial record header triggered")
+	}
+	if !sn.feed(hello[4:]) {
+		t.Fatal("TLS 1.3 ServerHello not detected")
+	}
+
+	var old tlsSniff
+	if old.feed(tlsServerHelloRecord(0x0303)) {
+		t.Fatal("TLS 1.2 ServerHello triggered")
+	}
+	var app tlsSniff
+	if app.feed([]byte{tlsApplication, 0x03, 0x03, 0x00, 0x02, 0xaa, 0xbb}) {
+		t.Fatal("application data triggered")
+	}
+
+	var split tlsSniff
+	for i := 0; i < len(hello); i++ {
+		hit := split.feed(hello[i : i+1])
+		if hit && i != len(hello)-1 {
+			t.Fatalf("triggered at byte %d of %d", i, len(hello))
+		}
+		if !hit && i == len(hello)-1 {
+			t.Fatal("byte-wise feed missed ServerHello")
+		}
+	}
+}
+
+func TestSwitchTLS13UplinkMovesToDedicatedLink(t *testing.T) {
+	resetSwitchTable(t)
 	serverCtx := testServerContext(t, testUserID)
-	target := net.TCPDestination(net.DomainAddress("example.com"), 80)
+	target := net.TCPDestination(net.DomainAddress("example.com"), 443)
 	ctx, cancel := context.WithCancel(testClientTCPContext(target))
 	defer cancel()
 
-	cfg, err := switchConfig(4096, 0, false).NormalizeConfig()
+	cfg, err := (&vless.Multiplex{MaxInnerConns: 8, MaxReuseTimes: 1024}).NormalizeConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var switchOpened atomic.Int32
-	acceptErrs := make(chan error, 8)
+	var dedicated, carried atomic.Int32
 	app := newTestApp()
 	defer app.cleanup()
-
+	accepted := make(chan error, 4)
 	client := NewSwitchClient(ctx, cfg, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
 		srv, cli := testLinkPair()
 		NewSwitchServerWorker(serverCtx, testEchoDispatch, srv)
 		return ctx, cli, nil
-	}, func(ctx context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
-		switchOpened.Add(1)
-		if len(token) != 8 || dest != target {
-			return nil, nil, fmt.Errorf("bad switch args token=%x dest=%v", token, dest)
+	}, func(ctx context.Context, dest net.Destination) (context.Context, *buf.Link, error) {
+		if dest != target {
+			return nil, nil, fmt.Errorf("switch dialed %v", dest)
 		}
-		srv, cli := testLinkPair()
-		go func() {
-			acceptErrs <- AcceptSwitch(serverCtx, testEchoDispatch, srv, &encoding.Addons{Flow: vless.XTS, Seed: token})
-		}()
+		dedicated.Add(1)
+		srv, cli := testCountingLinkPair(&carried)
+		go func() { accepted <- AcceptSwitch(serverCtx, srv) }()
 		return ctx, cli, nil
 	})
 
-	dispatchDone := make(chan error, 1)
-	go func() { _, err := client.Dispatch(ctx, app.link); dispatchDone <- err }()
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.Dispatch(ctx, app.link)
+		done <- err
+	}()
 
-	var want strings.Builder
-	for i := 0; i < 32; i++ {
-		chunk := fmt.Sprintf("%04d-%s|", i, strings.Repeat("x", 987))
-		want.WriteString(chunk)
-		if err := app.write(chunk); err != nil {
-			t.Fatalf("write %d: %v", i, err)
-		}
+	hello := string(tlsServerHelloRecord(tlsVersion13))
+	if err := app.write(hello); err != nil {
+		t.Fatal(err)
 	}
-	app.waitData(t, want.String(), 10*time.Second)
-	if got := switchOpened.Load(); got != 1 {
-		t.Fatalf("switch opened %d times, want 1", got)
+	app.waitData(t, hello, 5*time.Second)
+	waitUntil(t, 5*time.Second, "dedicated connection", func() bool { return dedicated.Load() == 1 })
+	if got := carried.Load(); got != 0 {
+		t.Fatalf("dedicated link carried %d frames before switching", got)
+	}
+	for i := 0; i < 8 && carried.Load() == 0; i++ {
+		payload := fmt.Sprintf("chunk-%d|", i)
+		if err := app.write(payload); err != nil {
+			t.Fatal(err)
+		}
+		app.waitData(t, payload, 5*time.Second)
+	}
+	if carried.Load() == 0 {
+		t.Fatal("uplink never reached the dedicated connection")
 	}
 	if err := app.write("after-switch"); err != nil {
 		t.Fatal(err)
@@ -258,15 +288,15 @@ func TestSwitchTCPMigrationOrderedStream(t *testing.T) {
 
 	_ = app.closeInput()
 	select {
-	case err := <-dispatchDone:
+	case err := <-done:
 		if err != nil {
 			t.Fatalf("Dispatch returned %v", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("Dispatch did not finish after input EOF")
+		t.Fatal("Dispatch did not finish")
 	}
 	select {
-	case err := <-acceptErrs:
+	case err := <-accepted:
 		if err != nil {
 			t.Fatalf("AcceptSwitch returned %v", err)
 		}
@@ -275,523 +305,164 @@ func TestSwitchTCPMigrationOrderedStream(t *testing.T) {
 	}
 }
 
-func TestSwitchByteTriggerRequiresAnnouncedSession(t *testing.T) {
+func TestSwitchTLS12KeepsMux(t *testing.T) {
+	resetSwitchTable(t)
 	serverCtx := testServerContext(t, testUserID)
 	target := net.TCPDestination(net.DomainAddress("example.com"), 443)
 	ctx, cancel := context.WithCancel(testClientTCPContext(target))
 	defer cancel()
 
-	cfg, err := switchConfig(1024, 0, false).NormalizeConfig()
+	cfg, err := (&vless.Multiplex{MaxInnerConns: 8, MaxReuseTimes: 1024}).NormalizeConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var switchOpened atomic.Int32
+	var dedicated atomic.Int32
 	app := newTestApp()
 	defer app.cleanup()
 	client := NewSwitchClient(ctx, cfg, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
 		srv, cli := testLinkPair()
 		NewSwitchServerWorker(serverCtx, testEchoDispatch, srv)
 		return ctx, cli, nil
-	}, func(ctx context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
-		switchOpened.Add(1)
-		srv, cli := testLinkPair()
-		go func() {
-			_ = AcceptSwitch(serverCtx, testEchoDispatch, srv, &encoding.Addons{Flow: vless.XTS, Seed: token})
-		}()
-		return ctx, cli, nil
+	}, func(ctx context.Context, dest net.Destination) (context.Context, *buf.Link, error) {
+		dedicated.Add(1)
+		return nil, nil, fmt.Errorf("no dedicated connection expected")
 	})
-	done := make(chan error, 1)
-	go func() { _, err := client.Dispatch(ctx, app.link); done <- err }()
+	go func() { _, _ = client.Dispatch(ctx, app.link) }()
 
-	payload := strings.Repeat("first-large-payload-", 150)
+	payload := string(tlsServerHelloRecord(0x0303))
 	if err := app.write(payload); err != nil {
-		t.Fatalf("write: %v", err)
+		t.Fatal(err)
 	}
-	app.waitData(t, payload, 10*time.Second)
-	if got := switchOpened.Load(); got != 1 {
-		t.Fatalf("switch opened %d times, want 1", got)
+	app.waitData(t, payload, 5*time.Second)
+	if err := app.write("hello"); err != nil {
+		t.Fatal(err)
 	}
-	_ = app.closeInput()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Dispatch did not finish")
+	app.waitData(t, "hello", 5*time.Second)
+	if got := dedicated.Load(); got != 0 {
+		t.Fatalf("opened %d dedicated connections for TLS 1.2", got)
 	}
 }
 
-func TestSwitchTimerTriggerAndAfterBytesZero(t *testing.T) {
+func TestSwitchMissingServerAckKeepsMux(t *testing.T) {
+	resetSwitchTable(t)
 	serverCtx := testServerContext(t, testUserID)
-	target := net.TCPDestination(net.DomainAddress("example.com"), 80)
+	target := net.TCPDestination(net.DomainAddress("example.com"), 443)
 	ctx, cancel := context.WithCancel(testClientTCPContext(target))
 	defer cancel()
 
-	cfg, err := switchConfig(0, 250, false).NormalizeConfig()
+	cfg, err := (&vless.Multiplex{MaxInnerConns: 8, MaxReuseTimes: 1024}).NormalizeConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var switchOpened atomic.Int32
-	app := newTestApp()
-	defer app.cleanup()
-	client := NewSwitchClient(ctx, cfg, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
-		srv, cli := testLinkPair()
-		NewSwitchServerWorker(serverCtx, testEchoDispatch, srv)
-		return ctx, cli, nil
-	}, func(ctx context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
-		switchOpened.Add(1)
-		srv, cli := testLinkPair()
-		go func() {
-			_ = AcceptSwitch(serverCtx, testEchoDispatch, srv, &encoding.Addons{Flow: vless.XTS, Seed: token})
-		}()
-		return ctx, cli, nil
-	})
-	done := make(chan error, 1)
-	go func() { _, err := client.Dispatch(ctx, app.link); done <- err }()
-
-	deadline := time.Now().Add(5 * time.Second)
-	for switchOpened.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if got := switchOpened.Load(); got != 1 {
-		t.Fatalf("timer switch opened %d times, want 1", got)
-	}
-	if err := app.write("delayed"); err != nil {
-		t.Fatal(err)
-	}
-	app.waitData(t, "delayed", 5*time.Second)
-	_ = app.closeInput()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Dispatch did not finish")
-	}
-}
-
-func TestSwitchZeroTriggersStayOnMux(t *testing.T) {
-	serverCtx := testServerContext(t, testUserID)
-	target := net.TCPDestination(net.DomainAddress("example.com"), 80)
-	ctx, cancel := context.WithCancel(testClientTCPContext(target))
-	defer cancel()
-
-	cfg, err := switchConfig(0, 0, false).NormalizeConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var switchOpened atomic.Int32
-	app := newTestApp()
-	defer app.cleanup()
-	client := NewSwitchClient(ctx, cfg, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
-		srv, cli := testLinkPair()
-		NewSwitchServerWorker(serverCtx, testEchoDispatch, srv)
-		return ctx, cli, nil
-	}, func(ctx context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
-		switchOpened.Add(1)
-		return nil, nil, fmt.Errorf("unexpected switch")
-	})
-	done := make(chan error, 1)
-	go func() { _, err := client.Dispatch(ctx, app.link); done <- err }()
-	if err := app.write("stay-mux"); err != nil {
-		t.Fatal(err)
-	}
-	app.waitData(t, "stay-mux", 5*time.Second)
-	time.Sleep(300 * time.Millisecond)
-	if got := switchOpened.Load(); got != 0 {
-		t.Fatalf("switch opened %d times, want 0", got)
-	}
-	if err := app.write("still-mux"); err != nil {
-		t.Fatal(err)
-	}
-	app.waitData(t, "still-mux", 5*time.Second)
-	_ = app.closeInput()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Dispatch did not finish")
-	}
-}
-
-func TestSwitchFallbackKeepsMuxAlive(t *testing.T) {
-	serverCtx := testServerContext(t, testUserID)
-	target := net.TCPDestination(net.DomainAddress("example.com"), 80)
-	ctx, cancel := context.WithCancel(testClientTCPContext(target))
-	defer cancel()
-
-	cfg, err := switchConfig(1, 0, true).NormalizeConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var switchOpened atomic.Int32
+	var dedicated atomic.Int32
 	app := newTestApp()
 	defer app.cleanup()
 	client := NewSwitchClient(ctx, cfg, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
 		srv, cli := testLinkPair()
 		NewServerWorker(serverCtx, testEchoDispatch, srv)
 		return ctx, cli, nil
-	}, func(ctx context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
-		switchOpened.Add(1)
-		return nil, nil, fmt.Errorf("unexpected open")
-	})
-	done := make(chan error, 1)
-	go func() { _, err := client.Dispatch(ctx, app.link); done <- err }()
-	if err := app.write("fallback-data"); err != nil {
-		t.Fatal(err)
-	}
-	app.waitData(t, "fallback-data", 5*time.Second)
-	if got := switchOpened.Load(); got != 0 {
-		t.Fatalf("switch opened %d times, want 0", got)
-	}
-	if err := app.write("fallback-again"); err != nil {
-		t.Fatal(err)
-	}
-	app.waitData(t, "fallback-again", 5*time.Second)
-	_ = app.closeInput()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Dispatch did not finish")
-	}
-}
-
-func TestSwitchDisabledByConfig(t *testing.T) {
-	serverCtx := testServerContext(t, testUserID)
-	target := net.TCPDestination(net.DomainAddress("example.com"), 80)
-	ctx, cancel := context.WithCancel(testClientTCPContext(target))
-	defer cancel()
-
-	cfg, err := switchConfig(1, 0, false).NormalizeConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	disabled := false
-	cfg.Switch.Enabled = &disabled
-	var switchOpened atomic.Int32
-	app := newTestApp()
-	defer app.cleanup()
-	client := NewSwitchClient(ctx, cfg, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
-		srv, cli := testLinkPair()
-		NewSwitchServerWorker(serverCtx, testEchoDispatch, srv)
+	}, func(ctx context.Context, dest net.Destination) (context.Context, *buf.Link, error) {
+		dedicated.Add(1)
+		_, cli := testLinkPair()
 		return ctx, cli, nil
-	}, func(ctx context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
-		switchOpened.Add(1)
-		return nil, nil, fmt.Errorf("unexpected switch")
 	})
-	done := make(chan error, 1)
-	go func() { _, err := client.Dispatch(ctx, app.link); done <- err }()
-	if err := app.write("disabled"); err != nil {
+	go func() { _, _ = client.Dispatch(ctx, app.link) }()
+
+	hello := string(tlsServerHelloRecord(tlsVersion13))
+	if err := app.write(hello); err != nil {
 		t.Fatal(err)
 	}
-	app.waitData(t, "disabled", 5*time.Second)
-	if got := switchOpened.Load(); got != 0 {
-		t.Fatalf("switch opened %d times, want 0", got)
-	}
-	_ = app.closeInput()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Dispatch did not finish")
-	}
-}
-
-func TestSwitchPendingRegistry(t *testing.T) {
-	userA := [16]byte{1}
-	userB := [16]byte{2}
-	s1 := &Session{ID: 11}
-	s2 := &Session{ID: 12}
-	token1 := [8]byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
-	token2 := [8]byte{0x21, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
-	token3 := [8]byte{0x31, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
-	p1 := &switchPending{user: userA, session: s1, expires: time.Now().Add(time.Minute)}
-	p2 := &switchPending{user: userB, session: s2, expires: time.Now().Add(time.Minute)}
-	p3 := &switchPending{user: userA, session: s1, expires: time.Now().Add(-time.Second)}
-	t.Cleanup(func() {
-		removeSwitchPending(token1, p1)
-		removeSwitchPending(token2, p2)
-		removeSwitchPending(token3, p3)
-	})
-
-	if ok, full := registerSwitchPending(token1, p1); !ok || full {
-		t.Fatalf("register token1: ok=%v full=%v", ok, full)
-	}
-	if ok, full := registerSwitchPending(token1, p2); ok || full {
-		t.Fatalf("duplicate token accepted: ok=%v full=%v", ok, full)
-	}
-	if popSwitchPending(token1[:7], userA) != nil {
-		t.Fatal("short token accepted")
-	}
-	if popSwitchPending(token1[:], userB) != nil {
-		t.Fatal("token used by another user")
-	}
-	if got := popSwitchPending(token1[:], userA); got != p1 {
-		t.Fatalf("pop token1 = %v, want p1", got)
-	}
-	if popSwitchPending(token1[:], userA) != nil {
-		t.Fatal("token reusable")
-	}
-
-	if ok, _ := registerSwitchPending(token2, p1); !ok {
-		t.Fatal("register token2 failed")
-	}
-	if ok, _ := registerSwitchPending(token3, p3); !ok {
-		t.Fatal("register token3 failed")
-	}
-	if popSwitchPending(token2[:], userA) != nil {
-		t.Fatal("old session token was not replaced")
-	}
-	if popSwitchPending(token3[:], userA) != nil {
-		t.Fatal("expired pending token was accepted")
-	}
-}
-
-func TestClientSwitchPendingLimit(t *testing.T) {
-	sw := &clientSwitch{cfg: &vless.Switch{MaxPendingBytes: 1234}}
-	if got := sw.pendingLimit(); got != 1234 {
-		t.Fatalf("pendingLimit = %d, want 1234", got)
-	}
-	sw.cfg.MaxPendingBytes = 0
-	if got := sw.pendingLimit(); got != vless.DefaultSwitchMaxPending {
-		t.Fatalf("zero pendingLimit = %d", got)
-	}
-	sw.cfg.MaxPendingBytes = vless.MaxSwitchPendingBytes + 1
-	if got := sw.pendingLimit(); got != vless.MaxSwitchPendingBytes {
-		t.Fatalf("oversized pendingLimit = %d", got)
-	}
-}
-
-func TestSwitchTimeoutFailsClosed(t *testing.T) {
-	target := net.TCPDestination(net.DomainAddress("example.com"), 80)
-	ctx, cancel := context.WithCancel(testClientTCPContext(target))
-	defer cancel()
-
-	cfg := switchConfig(1, 0, false)
-	cfg.Switch.TimeoutMs = 150
-	cfg, err := cfg.NormalizeConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var switchOpened atomic.Int32
-	app := newTestApp()
-	defer app.cleanup()
-	client := NewSwitchClient(ctx, cfg, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
-		srv, cli := testLinkPair()
-		go func() {
-			for {
-				mb, err := srv.Reader.ReadMultiBuffer()
-				buf.ReleaseMulti(mb)
-				if err != nil {
-					return
-				}
-			}
-		}()
-		return ctx, cli, nil
-	}, func(ctx context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
-		switchOpened.Add(1)
-		return nil, nil, fmt.Errorf("unexpected switch open")
-	})
-	done := make(chan error, 1)
-	go func() { _, err := client.Dispatch(ctx, app.link); done <- err }()
-
-	if err := app.write("timeout"); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("switch timeout did not fail the stream")
-	}
-	elapsed := time.Since(start)
-	if elapsed < 100*time.Millisecond {
-		t.Fatalf("switch failed before timeout elapsed: %v", elapsed)
-	}
-	if got := switchOpened.Load(); got != 0 {
-		t.Fatalf("switch opened %d times, want 0", got)
-	}
-	app.expectNoData(t, 50*time.Millisecond)
-}
-
-func TestSwitchFallbackDisabledFailsClosed(t *testing.T) {
-	serverCtx := testServerContext(t, testUserID)
-	target := net.TCPDestination(net.DomainAddress("example.com"), 80)
-	ctx, cancel := context.WithCancel(testClientTCPContext(target))
-	defer cancel()
-
-	cfg, err := switchConfig(1, 0, false).NormalizeConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var switchOpened atomic.Int32
-	app := newTestApp()
-	defer app.cleanup()
-	client := NewSwitchClient(ctx, cfg, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
-		srv, cli := testLinkPair()
-		NewServerWorker(serverCtx, testEchoDispatch, srv)
-		return ctx, cli, nil
-	}, func(ctx context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
-		switchOpened.Add(1)
-		return nil, nil, fmt.Errorf("unexpected switch open")
-	})
-	done := make(chan error, 1)
-	go func() { _, err := client.Dispatch(ctx, app.link); done <- err }()
-	if err := app.write("fail-closed"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("switch cancellation did not fail the stream")
-	}
-	app.expectNoData(t, 50*time.Millisecond)
-	if got := switchOpened.Load(); got != 0 {
-		t.Fatalf("switch opened %d times, want 0", got)
-	}
-}
-
-func TestSwitchQueuedDataReachesServerAtEOF(t *testing.T) {
-	serverCtx := testServerContext(t, testUserID)
-	target := net.TCPDestination(net.DomainAddress("example.com"), 80)
-	ctx, cancel := context.WithCancel(testClientTCPContext(target))
-	defer cancel()
-
-	cfg, err := switchConfig(1024, 0, false).NormalizeConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got atomic.Int64
-	readAll := func(ctx context.Context, dest net.Destination, link *buf.Link) error {
-		defer common.Close(link.Writer)
-		for {
-			mb, err := link.Reader.ReadMultiBuffer()
-			got.Add(int64(mb.Len()))
-			buf.ReleaseMulti(mb)
-			if err != nil {
-				if err == io.EOF {
-					return nil
-				}
-				return err
-			}
+	app.waitData(t, hello, 5*time.Second)
+	waitUntil(t, 5*time.Second, "dedicated connection", func() bool { return dedicated.Load() == 1 })
+	for i := 0; i < 4; i++ {
+		payload := fmt.Sprintf("mux-%d|", i)
+		if err := app.write(payload); err != nil {
+			t.Fatal(err)
 		}
+		app.waitData(t, payload, 5*time.Second)
 	}
+}
+
+func TestAcceptSwitchRejectsUnknownSession(t *testing.T) {
+	resetSwitchTable(t)
+	serverCtx := testServerContext(t, testUserID)
+	srv, cli := testLinkPair()
+	t.Cleanup(func() {
+		common.Interrupt(srv.Reader)
+		common.Interrupt(srv.Writer)
+	})
+	meta := FrameMetadata{SessionID: 4242, SessionStatus: SessionStatusKeep}
+	meta.Option.Set(OptionData)
+	frame := buf.New()
+	if err := meta.WriteTo(frame); err != nil {
+		t.Fatal(err)
+	}
+	frame.Advance(2)
+	if _, err := frame.Write([]byte{0x00, 0x01, 'x'}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Writer.WriteMultiBuffer(buf.MultiBuffer{frame}); err != nil {
+		t.Fatal(err)
+	}
+	if err := AcceptSwitch(serverCtx, srv); err == nil {
+		t.Fatal("accepted a switch frame without a registered session")
+	}
+}
+
+func TestSwitchReleaseClosesPreparedLink(t *testing.T) {
+	resetSwitchTable(t)
+	serverCtx := testServerContext(t, testUserID)
+	target := net.TCPDestination(net.DomainAddress("example.com"), 443)
+	ctx, cancel := context.WithCancel(testClientTCPContext(target))
+	defer cancel()
+
+	cfg, err := (&vless.Multiplex{MaxInnerConns: 8, MaxReuseTimes: 1024}).NormalizeConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dedicated atomic.Int32
 	app := newTestApp()
 	defer app.cleanup()
+	dropped := make(chan error, 1)
 	client := NewSwitchClient(ctx, cfg, "", func(ctx context.Context) (context.Context, *buf.Link, error) {
 		srv, cli := testLinkPair()
-		NewSwitchServerWorker(serverCtx, readAll, srv)
+		NewSwitchServerWorker(serverCtx, testEchoDispatch, srv)
 		return ctx, cli, nil
-	}, func(ctx context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
+	}, func(ctx context.Context, dest net.Destination) (context.Context, *buf.Link, error) {
+		dedicated.Add(1)
 		srv, cli := testLinkPair()
 		go func() {
-			_ = AcceptSwitch(serverCtx, readAll, srv, &encoding.Addons{Flow: vless.XTS, Seed: token})
+			mb, err := srv.Reader.ReadMultiBuffer()
+			buf.ReleaseMulti(mb)
+			dropped <- err
 		}()
 		return ctx, cli, nil
 	})
 	done := make(chan error, 1)
-	go func() { _, err := client.Dispatch(ctx, app.link); done <- err }()
+	go func() {
+		_, err := client.Dispatch(ctx, app.link)
+		done <- err
+	}()
 
-	payload := strings.Repeat("queued-at-eof-", 4096)
-	if err := app.write(payload); err != nil {
+	if err := app.write(string(tlsServerHelloRecord(tlsVersion13))); err != nil {
 		t.Fatal(err)
 	}
+	waitUntil(t, 5*time.Second, "dedicated connection", func() bool { return dedicated.Load() == 1 })
 	_ = app.closeInput()
+	select {
+	case err := <-dropped:
+		if err == nil {
+			t.Fatal("prepared link stayed open after session close")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("prepared link was not released")
+	}
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatalf("Dispatch returned %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("Dispatch did not finish")
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for got.Load() < int64(len(payload)) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if got.Load() != int64(len(payload)) {
-		t.Fatalf("server got %d bytes, want %d", got.Load(), len(payload))
-	}
-}
-
-func TestSwitchPendingPerUserCap(t *testing.T) {
-	user := [16]byte{0xFE, 0xED}
-	var tokens [][8]byte
-	var pendings []*switchPending
-	for i := 0; i < maxSwitchPendingUser; i++ {
-		var token [8]byte
-		token[0] = byte(i)
-		token[1] = byte(i >> 8)
-		token[7] = 0xA5
-		p := &switchPending{session: &Session{}, user: user}
-		ok, full := registerSwitchPending(token, p)
-		if !ok || full {
-			t.Fatalf("register %d: ok=%v full=%v", i, ok, full)
-		}
-		tokens = append(tokens, token)
-		pendings = append(pendings, p)
-	}
-	var token [8]byte
-	token[0] = 0xFF
-	token[1] = 0xFF
-	token[7] = 0xA5
-	p := &switchPending{session: &Session{}, user: user}
-	if ok, full := registerSwitchPending(token, p); ok || !full {
-		t.Fatalf("over cap: ok=%v full=%v", ok, full)
-	}
-	for i, token := range tokens {
-		removeSwitchPending(token, pendings[i])
-	}
-	removeSwitchPending(token, p)
-}
-
-func TestSwitchOpenKeepsLinkContext(c *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	srv, cli := testLinkPair()
-	defer common.Interrupt(srv.Reader)
-	defer common.Interrupt(srv.Writer)
-	var got context.Context
-	client := &Client{openSwitch: func(c context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
-		got = c
-		return c, cli, nil
-	}}
-	sw := &clientSwitch{c: client, s: &Session{}, ctx: ctx, cfg: &vless.Switch{TimeoutMs: 1000}}
-	link, err := sw.open(make([]byte, 8))
-	if err != nil {
-		c.Fatal(err)
-	}
-	if got == nil || got.Err() != nil {
-		c.Fatalf("dedicated link context was already canceled: %v", got)
-	}
-	if link != cli {
-		c.Fatal("unexpected link")
-	}
-	time.Sleep(50 * time.Millisecond)
-	if err := got.Err(); err != nil {
-		c.Fatalf("dedicated link context canceled after open: %v", err)
-	}
-	cancel()
-	select {
-	case <-got.Done():
-	case <-time.After(time.Second):
-		c.Fatal("dedicated link context did not follow the switch context")
-	}
-}
-
-func TestSwitchOpenTimeoutCancelsDial(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	gotCh := make(chan context.Context, 1)
-	client := &Client{openSwitch: func(c context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
-		gotCh <- c
-		<-c.Done()
-		return c, nil, c.Err()
-	}}
-	sw := &clientSwitch{c: client, s: &Session{}, ctx: ctx, cfg: &vless.Switch{TimeoutMs: 100}}
-	start := time.Now()
-	if _, err := sw.open(make([]byte, 8)); err == nil {
-		t.Fatal("open succeeded after timeout")
-	}
-	if time.Since(start) > 2*time.Second {
-		t.Fatal("open did not respect the timeout")
-	}
-	got := <-gotCh
-	if got == nil || got.Err() == nil {
-		t.Fatal("dial context was not canceled")
 	}
 }

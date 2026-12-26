@@ -28,7 +28,6 @@ type inboundFlow struct {
 	uplinkBound               bool
 	limit                     int32
 	binding                   *Session
-	switchSink                *switchSink
 	switched                  bool
 	GlobalID                  [8]byte
 	Expire                    time.Time
@@ -135,7 +134,7 @@ func (x *inboundFlow) accept(data buf.MultiBuffer, binding *Session) error {
 	}
 	defer x.access.Unlock()
 	for {
-		if x.requestErr != nil || x.binding != binding || binding.parent.Closed() {
+		if x.requestErr != nil || x.binding != binding || binding.owner().Closed() {
 			return io.ErrClosedPipe
 		}
 		if x.limit < 0 || flowBytes(x.request) <= x.limit {
@@ -167,33 +166,6 @@ func (w *flowOutput) Interrupt()   { w.finish(true) }
 func (w *flowOutput) Close() error { w.finish(false); return nil }
 func (x *inboundFlow) finish(abort bool) {
 	x.access.Lock()
-	if sink := x.switchSink; sink != nil {
-		x.switchSink = nil
-		if abort {
-			if x.requestErr == nil {
-				x.requestErr = io.ErrClosedPipe
-			}
-			if x.responseErr == nil {
-				x.responseErr = io.ErrClosedPipe
-			}
-			x.response = buf.ReleaseMulti(x.response)
-		} else if x.responseErr == nil {
-			x.responseErr = io.EOF
-		}
-		err := x.responseErr
-		if err == nil {
-			err = io.ErrClosedPipe
-		}
-		x.responseWake.Broadcast()
-		x.requestWake.Broadcast()
-		x.access.Unlock()
-		if abort {
-			sink.abort(err)
-		} else {
-			sink.finish()
-		}
-		return
-	}
 	if abort {
 		x.responseErr = io.ErrClosedPipe
 		x.response = buf.ReleaseMulti(x.response)
@@ -201,10 +173,10 @@ func (x *inboundFlow) finish(abort bool) {
 		x.responseErr = io.EOF
 	}
 	if s := x.binding; s != nil {
-		c := s.parent
+		c := s.owner()
 		c.Lock()
 		if abort && s.phase == outputOpen {
-			s.closeLocked(x, true, true)
+			s.closeLocked(c, x, true, true)
 		} else {
 			c.scheduleLocked(s)
 		}
@@ -234,11 +206,6 @@ func (w *flowOutput) WriteMultiBuffer(data buf.MultiBuffer) error {
 	x := w.inboundFlow
 	x.access.Lock()
 	for {
-		if sink := x.switchSink; sink != nil {
-			limit := x.limit
-			x.access.Unlock()
-			return sink.enqueue(data, limit)
-		}
 		if x.responseErr != nil {
 			x.access.Unlock()
 			buf.ReleaseMulti(data)
@@ -255,9 +222,10 @@ func (w *flowOutput) WriteMultiBuffer(data buf.MultiBuffer) error {
 		x.response, _ = buf.MergeMulti(x.response, data)
 	}
 	if s := x.binding; s != nil {
-		s.parent.Lock()
-		s.parent.scheduleLocked(s)
-		s.parent.Unlock()
+		c := s.owner()
+		c.Lock()
+		c.scheduleLocked(s)
+		c.Unlock()
 	}
 	x.access.Unlock()
 	return nil
@@ -292,7 +260,7 @@ func (c *carrier) responseTurn(id uint16, s *Session) (buf.MultiBuffer, bool, bo
 	x := s.flow
 	ready := s.packetReady()
 	if ready && len(x.response) == 0 {
-		s.closeLocked(x, x.responseErr == io.ErrClosedPipe, true)
+		s.closeLocked(c, x, x.responseErr == io.ErrClosedPipe, true)
 	}
 	if s.phase == outputDone {
 		delete(c.ready, s.ID)
@@ -332,17 +300,18 @@ func (w *ServerWorker) bindXUDP(ctx context.Context, meta *FrameMetadata, reader
 		}
 		x.access.Lock()
 		if previous := x.binding; previous != nil {
-			previous.parent.Lock()
+			pc := previous.owner()
+			pc.Lock()
 			if previous.phase == outputStarting {
-				previous.parent.Unlock()
+				pc.Unlock()
 				x.access.Unlock()
 				XUDPManager.Unlock()
 				buf.ReleaseMulti(data)
 				errors.LogWarningInner(ctx, errors.New("conflict"), "XUDP hit ", meta.GlobalID)
 				return nil
 			}
-			previous.closeLocked(x, true, true)
-			previous.parent.Unlock()
+			previous.closeLocked(pc, x, true, true)
+			pc.Unlock()
 		}
 		w.Lock()
 		if w.Closed() || w.sessions[meta.SessionID] != nil {
@@ -378,7 +347,7 @@ func (w *ServerWorker) bindXUDP(ctx context.Context, meta *FrameMetadata, reader
 		retry := restart && live && (current == x || current == nil)
 		admitted := live && current == x
 		if restart {
-			s.closeLocked(x, false, false)
+			s.closeLocked(w.carrier, x, false, false)
 			if retry {
 				x.responseErr = io.ErrClosedPipe
 				x.response = buf.ReleaseMulti(x.response)
@@ -391,7 +360,7 @@ func (w *ServerWorker) bindXUDP(ctx context.Context, meta *FrameMetadata, reader
 				s.phase = outputOpen
 				w.active++
 			} else {
-				s.closeLocked(x, x.responseErr == io.ErrClosedPipe, true)
+				s.closeLocked(w.carrier, x, x.responseErr == io.ErrClosedPipe, true)
 			}
 			w.scheduleLocked(s)
 		}

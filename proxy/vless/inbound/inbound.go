@@ -702,13 +702,7 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		if account.Flow != vless.XTS {
 			return errors.New("switch request requires flow " + vless.XTS)
 		}
-		reader := &buf.BufferedReader{Reader: link.Reader}
-		var token [8]byte
-		if _, err := io.ReadFull(reader, token[:]); err != nil {
-			return errors.New("failed to read switch token").Base(err)
-		}
-		link.Reader = reader
-		return multiplex.AcceptSwitch(ctx, dispatch.DispatchLink, link, &encoding.Addons{Seed: token[:]})
+		return multiplex.AcceptSwitch(ctx, link)
 	}
 
 	if err := dispatch.DispatchLink(ctx, request.Destination(), link); err != nil {

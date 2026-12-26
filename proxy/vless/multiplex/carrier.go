@@ -12,16 +12,17 @@ import (
 	"github.com/xtls/xray-core/common/session"
 )
 
-// Control intents carry no encoded DATA or caller payload.
 type carrier struct {
 	sync.RWMutex
 	sessions map[uint16]*Session
 
 	ready      map[uint16]*Session // nil is a bounded END for an unknown wire ID
+	moved      sync.Map
 	unknown    int
 	count      uint16
 	active     int
 	client     bool
+	dedicated  bool
 	link       buf.Link
 	writeMutex sync.Mutex
 	control    *sync.Cond
@@ -149,8 +150,18 @@ func (c *carrier) controlLoop() {
 			if err != nil {
 				return
 			}
+			if c.dedicated && c.retired() {
+				c.cancel(nil)
+				return
+			}
 		}
 	}
+}
+
+func (c *carrier) retired() bool {
+	c.RLock()
+	defer c.RUnlock()
+	return len(c.sessions) == 0
 }
 
 // No logical lock spans physical I/O or a codec/address callback.
@@ -229,31 +240,6 @@ func (c *carrier) readFrame(ctx context.Context, meta *FrameMetadata, reader *bu
 		if accept != nil {
 			return accept(session.ContextWithIsReverseMux(ctx, false), meta, reader)
 		}
-	case SessionStatusSwitchRequest:
-		if c.client {
-			return errors.New("unexpected switch request on client carrier")
-		}
-		if data {
-			return errors.New("switch request with payload")
-		}
-		if accept != nil {
-			return accept(ctx, meta, reader)
-		}
-		return errors.New("switch request without handler")
-	case SessionStatusSwitchAck, SessionStatusSwitchReady, SessionStatusSwitchCancel:
-		if !c.client {
-			return errors.New("unexpected switch control status on server carrier")
-		}
-		if data {
-			return errors.New("switch control with payload")
-		}
-		c.RLock()
-		s := c.sessions[meta.SessionID]
-		c.RUnlock()
-		if s != nil {
-			s.onSwitchControl(meta)
-		}
-		return nil
 	case SessionStatusPlux, SessionStatusPluxClose:
 		if c.client {
 			return errors.New("unexpected PLUX frame on client Mux carrier")
@@ -266,17 +252,24 @@ func (c *carrier) readFrame(ctx context.Context, meta *FrameMetadata, reader *bu
 		}
 		return errors.New("PLUX frame without handler")
 	case SessionStatusKeep:
-		if !data {
+		if !data && !meta.Option.Has(OptionSwitch) && !meta.Option.Has(OptionSwitchReady) {
 			return nil
 		}
 		c.RLock()
 		s, found := c.sessions[meta.SessionID]
-		if found && s.phase == outputOpen {
-			target = s
-		}
+		open := found && s.phase == outputOpen
 		c.RUnlock()
-		if !found && !c.client {
-			c.unknownEnd(meta.SessionID)
+		if open {
+			target = s
+		} else if !found {
+			if !data {
+				return nil
+			}
+			if !c.client {
+				c.unknownEnd(meta.SessionID)
+			} else if late, ok := c.moved.Load(meta.SessionID); ok {
+				target = late.(*Session)
+			}
 		}
 	case SessionStatusEnd:
 		if data {
@@ -296,16 +289,33 @@ func (c *carrier) readFrame(ctx context.Context, meta *FrameMetadata, reader *bu
 		return errors.New("unknown status: ", meta.SessionStatus)
 	}
 	if data {
-		return copyFramePayload(reader, target, meta.Target)
+		if err := copyFramePayload(reader, target, meta.Target); err != nil {
+			return err
+		}
+	}
+	if target == nil {
+		return nil
+	}
+	if c.client {
+		if sw := target.sw.Load(); sw != nil && meta.Option.Has(OptionSwitchReady) {
+			sw.ack()
+		}
+	} else if meta.Option.Has(OptionSwitch) && target.switchOn.Load() {
+		target.switchAck.Store(true)
+		go target.sendKeep()
 	}
 	return nil
 }
 
 func (c *carrier) run(ctx context.Context, accept func(context.Context, *FrameMetadata, *buf.BufferedReader) error) {
-	var err error
-	defer func() { c.cancel(err) }()
 	reader := &buf.BufferedReader{Reader: c.link.Reader}
 	defer func() { buf.ReleaseMulti(reader.Buffer) }()
+	c.serve(ctx, accept, reader)
+}
+
+func (c *carrier) serve(ctx context.Context, accept func(context.Context, *FrameMetadata, *buf.BufferedReader) error, reader *buf.BufferedReader) {
+	var err error
+	defer func() { c.cancel(err) }()
 	for !c.Closed() {
 		var meta FrameMetadata
 		err = meta.Unmarshal(reader, session.IsReverseMuxFromContext(ctx))

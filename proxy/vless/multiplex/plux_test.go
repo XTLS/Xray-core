@@ -163,7 +163,7 @@ func newPluxTestEnv(t *testing.T, userID string, target net.Destination, cfg *vl
 		NewSwitchServerWorker(env.serverCtx, dispatch, srv)
 		return ctx, cli, nil
 	}
-	env.client = NewSwitchClient(env.ctx, cfg, "", open, func(ctx context.Context, token []byte, dest net.Destination) (context.Context, *buf.Link, error) {
+	env.client = NewSwitchClient(env.ctx, cfg, "", open, func(ctx context.Context, dest net.Destination) (context.Context, *buf.Link, error) {
 		return nil, nil, fmt.Errorf("PLUX must not open a dedicated payload connection")
 	})
 	return env
@@ -489,7 +489,7 @@ func TestPluxAuthIsolationAndGroupKeys(t *testing.T) {
 }
 
 func TestPluxDedupWindowAndQueueBounds(t *testing.T) {
-	g := &pluxGroup{cfg: &vless.Plux{DedupWindow: 8}, seen: make(map[uint64]struct{})}
+	g := &pluxGroup{cfg: &vless.Plux{DedupWindow: 8}, seen: make([]uint64, 8)}
 	for seq := uint64(1); seq <= 10; seq++ {
 		if !g.acceptSeq(seq) {
 			t.Fatalf("seq %d rejected as duplicate", seq)
