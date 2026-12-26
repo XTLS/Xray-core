@@ -23,20 +23,31 @@ type XmuxClient struct {
 	LeftRequests atomic.Int32
 	UnreusableAt time.Time
 	NotUsed      atomic.Bool
+	refs         atomic.Int32 // everything that still needs XmuxConn: Running, upload loops and their POSTs
 }
 
 func (c *XmuxClient) AddRunning() {
 	c.Running.Add(1)
+	c.addRef()
 }
 
 func (c *XmuxClient) DoneRunning() {
 	c.Running.Add(-1)
+	c.releaseRef()
+}
+
+func (c *XmuxClient) addRef() {
+	c.refs.Add(1)
+}
+
+func (c *XmuxClient) releaseRef() {
+	c.refs.Add(-1)
 	c.maybeClose()
 }
 
-// close the XmuxConn if it is not used and has no running requests
+// close the XmuxConn if it is not used and nothing needs it anymore
 func (c *XmuxClient) maybeClose() {
-	if c.NotUsed.Load() && c.Running.Load() <= 0 {
+	if c.NotUsed.Load() && c.refs.Load() <= 0 {
 		common.Close(c.XmuxConn)
 	}
 }
