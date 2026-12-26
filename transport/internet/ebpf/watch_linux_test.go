@@ -3,10 +3,13 @@
 package ebpf
 
 import (
+	goerrors "errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -166,6 +169,136 @@ func TestSyncRetriesPartialCleanup(t *testing.T) {
 				fh.wantOpen(t, w)
 			}
 		})
+	}
+}
+
+func TestSync(t *testing.T) {
+	fh := &fakeHost{
+		devs: []netlink.Link{
+			dev(1, "lo"),
+			dev(2, "lan0"),
+			dev(3, "lan1"),
+			dev(4, "wan0"),
+		},
+		fail: map[int]bool{},
+		open: map[int]int{},
+	}
+	w := newFakeWatcher(fh, "lan*")
+
+	mustSync(t, w)
+	fh.wantOpen(t, w, 2, 3)
+
+	t.Log("nothing changed: no attach, no close")
+	mustSync(t, w)
+	fh.wantOpen(t, w, 2, 3)
+
+	t.Log("lan1 renamed to old1: detached")
+	fh.devs[2] = dev(3, "old1")
+	mustSync(t, w)
+	fh.wantOpen(t, w, 2)
+
+	t.Log("renamed back: attached again")
+	fh.devs[2] = dev(3, "lan1")
+	mustSync(t, w)
+	fh.wantOpen(t, w, 2, 3)
+
+	t.Log("lan1 renamed to lan5, still matching: one program in the end")
+	fh.devs[2] = dev(3, "lan5")
+	mustSync(t, w)
+	fh.wantOpen(t, w, 2, 3)
+	fh.devs[2] = dev(3, "lan1")
+	mustSync(t, w)
+
+	t.Log("lan0 deleted and created again: new index, old one closed")
+	fh.devs[1] = dev(5, "lan0")
+	mustSync(t, w)
+	fh.wantOpen(t, w, 3, 5)
+
+	t.Log("attach to a new lan2 fails: error names it, the others stay")
+	fh.devs = append(fh.devs, dev(6, "lan2"))
+	fh.fail[6] = true
+	err := w.sync(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "lan2") {
+		t.Fatalf("err = %v, want an error naming lan2", err)
+	}
+	fh.wantOpen(t, w, 3, 5)
+
+	t.Log("next sync retries it")
+	fh.fail[6] = false
+	mustSync(t, w)
+	fh.wantOpen(t, w, 3, 5, 6)
+
+	t.Log("listing fails: error, nothing detached")
+	fh.listErr = errors.New("netlink is down")
+	if err := w.sync(t.Context()); err == nil {
+		t.Fatal("sync worked with a failing list, want an error")
+	}
+	fh.wantOpen(t, w, 3, 5, 6)
+
+	t.Log("close detaches everything")
+	if err := w.close(); err != nil {
+		t.Fatal(err)
+	}
+	fh.wantOpen(t, w)
+}
+
+func TestSyncInterrupted(t *testing.T) {
+	fh := &fakeHost{
+		devs:        []netlink.Link{dev(1, "lan0"), dev(2, "lan1")},
+		interrupted: 2,
+		open:        map[int]int{},
+	}
+	w := newFakeWatcher(fh, "lan*")
+
+	t.Log("interrupted twice: retried, lan1 not missed")
+	mustSync(t, w)
+	fh.wantOpen(t, w, 1, 2)
+	if fh.lists != 3 {
+		t.Fatalf("listed %d times, want 3: stop at a clean list", fh.lists)
+	}
+
+	t.Log("interrupted every time: error, lan1 not detached")
+	fh.interrupted = math.MaxInt
+	err := w.sync(t.Context())
+	if !goerrors.Is(err, netlink.ErrDumpInterrupted) {
+		t.Fatalf("err = %v, want ErrDumpInterrupted", err)
+	}
+	fh.wantOpen(t, w, 1, 2)
+}
+
+func TestDecisions(t *testing.T) {
+	fh := &fakeHost{
+		devs: []netlink.Link{dev(1, "lan0"), dev(2, "lan1")},
+		open: map[int]int{},
+	}
+	w := newFakeWatcher(fh, "lan*")
+	both := fh.devs
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 100 {
+			fh.devs = both[:1+i%2]
+			mustSync(t, w)
+		}
+	}()
+	for range 100 {
+		if _, err := w.Decisions(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-done
+
+	d, err := w.Decisions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]map[string]uint64{
+		"lan0": {"to_xray_tcp": 1},
+		"lan1": {"to_xray_tcp": 2},
+	}
+	if diff := cmp.Diff(want, d); diff != "" {
+		t.Fatalf("Decisions (-want +got):\n%s", diff)
 	}
 }
 
