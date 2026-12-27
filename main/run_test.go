@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"io"
 	"os"
@@ -79,6 +81,120 @@ func TestRunConfigCommands(t *testing.T) {
 			}
 			if tc.code == 23 && !strings.Contains(string(output), "failed to load config files") {
 				t.Fatalf("missing config error:\n%s", output)
+			}
+		})
+	}
+}
+
+func TestConvertOutputIntegrity(t *testing.T) {
+	if os.Getenv("XRAY_TEST_CONFIG_COMMAND") == "1" {
+		os.Args = append([]string{os.Args[0]}, flag.Args()...)
+		main()
+		return
+	}
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.json")
+	message := filepath.Join(dir, "user.tmsg")
+	for path, body := range map[string]string{
+		config:  `{"log":{"logLevel":"debug"}}`,
+		message: `{"type":"xray.app.dispatcher.Config","value":""}`,
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(args []string, stdout *bytes.Buffer, stdoutFile *os.File) (int, string, string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestConvertOutputIntegrity$", "--"}, args...)...)
+		cmd.Env = append(os.Environ(), "XRAY_TEST_CONFIG_COMMAND=1")
+		var stderr bytes.Buffer
+		if stdoutFile != nil {
+			cmd.Stdout = stdoutFile
+		} else {
+			cmd.Stdout = stdout
+		}
+		cmd.Stderr = &stderr
+		_ = cmd.Run()
+		if cmd.ProcessState == nil {
+			t.Fatal("process did not start")
+		}
+		return cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()
+	}
+
+	t.Run("reject extra convert json arguments", func(t *testing.T) {
+		var out bytes.Buffer
+		code, stdout, stderr := run([]string{"convert", "json", "-type", message, message}, &out, nil)
+		if code == 0 {
+			t.Fatalf("exit code = 0, want non-zero:\n%s", stderr)
+		}
+		if stdout != "" {
+			t.Fatalf("stdout should stay empty, got:\n%s", stdout)
+		}
+		if !strings.Contains(stderr, "too many input arguments") {
+			t.Fatalf("stderr does not explain the extra argument:\n%s", stderr)
+		}
+	})
+
+	t.Run("convert pb debug writes file and pure json", func(t *testing.T) {
+		outFile := filepath.Join(dir, "release.pb")
+		var out bytes.Buffer
+		code, stdout, stderr := run([]string{"convert", "pb", "-debug", "-o", outFile, config}, &out, nil)
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0:\n%s", code, stderr)
+		}
+		if info, err := os.Stat(outFile); err != nil || info.Size() == 0 {
+			t.Fatalf("output proto file was not created: %v", err)
+		}
+		if !json.Valid([]byte(stdout)) {
+			t.Fatalf("stdout is not pure JSON:\n%s", stdout)
+		}
+		if strings.Contains(stdout, "Reading config") {
+			t.Fatalf("config log leaked into stdout:\n%s", stdout)
+		}
+	})
+
+	t.Run("failed create does not announce output", func(t *testing.T) {
+		missing := filepath.Join(dir, "missing", "output.pb")
+		var out bytes.Buffer
+		code, stdout, stderr := run([]string{"convert", "pb", "-o", missing, config}, &out, nil)
+		if code == 0 {
+			t.Fatal("exit code = 0, want non-zero")
+		}
+		if stdout != "" {
+			t.Fatalf("stdout should stay empty, got:\n%s", stdout)
+		}
+		if strings.Contains(stdout, "Output ProtoBuf file is") {
+			t.Fatalf("failed creation announced the output path:\n%s", stdout)
+		}
+		if !strings.Contains(stderr, "failed to create proto file") {
+			t.Fatalf("stderr missing creation error:\n%s", stderr)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"convert json", []string{"convert", "json", "-type", message}},
+		{"convert pb debug", []string{"convert", "pb", "-debug", config}},
+	} {
+		t.Run("stdout write failure "+tc.name, func(t *testing.T) {
+			sinkPath := filepath.Join(dir, "sink.txt")
+			if err := os.WriteFile(sinkPath, []byte("unchanged"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sink, err := os.Open(sinkPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sink.Close()
+			code, _, stderr := run(tc.args, nil, sink)
+			if code == 0 {
+				t.Fatalf("exit code = 0 when stdout rejected the write:\n%s", stderr)
+			}
+			if !strings.Contains(stderr, "failed to write") {
+				t.Fatalf("stderr missing write failure:\n%s", stderr)
 			}
 		})
 	}

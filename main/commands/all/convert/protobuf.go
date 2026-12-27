@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/xtls/xray-core/common/cmdarg"
+	clog "github.com/xtls/xray-core/common/log"
 	creflect "github.com/xtls/xray-core/common/reflect"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/main/commands/base"
@@ -41,6 +42,9 @@ Examples:
 }
 
 func executeConvertConfigsToProtobuf(cmd *base.Command, args []string) {
+	// Keep stdout reserved for the JSON debug output; informational logs go to stderr.
+	clog.RegisterHandler(clog.NewLogger(clog.CreateStderrLogWriter()))
+
 	var optFile string
 	var optDump bool
 	var optType bool
@@ -61,7 +65,6 @@ func executeConvertConfigsToProtobuf(cmd *base.Command, args []string) {
 	if len(optFile) > 0 {
 		switch core.GetFormat(optFile) {
 		case "protobuf", "":
-			fmt.Println("Output ProtoBuf file is ", optFile)
 		default:
 			base.Fatalf("-outpbfile followed by a possible original config.")
 		}
@@ -78,15 +81,6 @@ func executeConvertConfigsToProtobuf(cmd *base.Command, args []string) {
 		base.Fatalf("failed to load config: %s", err)
 	}
 
-	if optDump {
-		if j, ok := creflect.MarshalToJson(pbConfig, optType); ok {
-			fmt.Println(j)
-			return
-		} else {
-			base.Fatalf("failed to marshal proto config to json.")
-		}
-	}
-
 	if len(optFile) > 0 {
 		bytesConfig, err := proto.Marshal(pbConfig)
 		if err != nil {
@@ -97,10 +91,24 @@ func executeConvertConfigsToProtobuf(cmd *base.Command, args []string) {
 		if err != nil {
 			base.Fatalf("failed to create proto file: %s", err)
 		}
-		defer f.Close()
-
 		if _, err := f.Write(bytesConfig); err != nil {
+			f.Close()
 			base.Fatalf("failed to write proto file: %s", err)
+		}
+		if err := f.Close(); err != nil {
+			base.Fatalf("failed to close proto file: %s", err)
+		}
+		fmt.Fprintln(os.Stderr, "Output ProtoBuf file is ", optFile)
+	}
+
+	if optDump {
+		if j, ok := creflect.MarshalToJson(pbConfig, optType); ok {
+			if _, err := fmt.Fprintln(os.Stdout, j); err != nil {
+				base.Fatalf("failed to write json output: %s", err)
+			}
+			return
+		} else {
+			base.Fatalf("failed to marshal proto config to json.")
 		}
 	}
 }

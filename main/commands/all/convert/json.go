@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 
 	creflect "github.com/xtls/xray-core/common/reflect"
 	cserial "github.com/xtls/xray-core/common/serial"
@@ -46,6 +47,9 @@ func executeTypedMessageToJson(cmd *base.Command, args []string) {
 	if cmd.Flag.NArg() < 1 {
 		base.Fatalf("empty input list")
 	}
+	if cmd.Flag.NArg() > 1 {
+		base.Fatalf("too many input arguments: expected one typedMessage file, got %d", cmd.Flag.NArg())
+	}
 
 	reader, err := confloader.LoadConfig(cmd.Flag.Arg(0))
 	if err != nil {
@@ -63,7 +67,9 @@ func executeTypedMessageToJson(cmd *base.Command, args []string) {
 	}
 
 	if j, ok := creflect.MarshalToJson(&tm, injectTypeInfo); ok {
-		fmt.Println(j)
+		if _, err := fmt.Fprintln(os.Stdout, j); err != nil {
+			base.Fatalf("failed to write json output: %s", err)
+		}
 	} else {
 		base.Fatalf("marshal TypedMessage to json failed")
 	}
