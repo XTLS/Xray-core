@@ -7,7 +7,6 @@ import (
 
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/outbound"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/errors"
 )
 
@@ -27,7 +26,7 @@ func (r *Rule) GetTag() (string, error) {
 }
 
 // Apply checks rule matching of current routing context.
-func (r *Rule) Apply(ctx routing.Context) bool {
+func (r *Rule) Apply(ctx *Context) bool {
 	return r.Condition.Apply(ctx)
 }
 

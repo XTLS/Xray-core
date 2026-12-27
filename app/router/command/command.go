@@ -6,7 +6,6 @@ import (
 
 	"github.com/xtls/xray-core/app/commander"
 	"github.com/xtls/xray-core/app/router"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/core/runtime"
@@ -57,8 +56,8 @@ func (s *routingServer) ListRule(ctx context.Context, request *ListRuleRequest) 
 	response := &ListRuleResponse{}
 	for _, route := range s.router.ListRule() {
 		response.Rules = append(response.Rules, &ListRuleItem{
-			Tag:     route.GetOutboundTag(),
-			RuleTag: route.GetRuleTag(),
+			Tag:     route.OutboundTag,
+			RuleTag: route.RuleTag,
 		})
 	}
 	return response, nil
@@ -103,7 +102,7 @@ func (s *routingServer) SubscribeRoutingStats(request *SubscribeRoutingStatsRequ
 			if !ok {
 				return errors.New("Upstream closed the subscriber channel.")
 			}
-			route, ok := value.(routing.Route)
+			route, ok := value.(*router.Route)
 			if !ok {
 				return errors.New("Upstream sent malformed statistics.")
 			}

@@ -24,8 +24,6 @@ const (
 )
 
 // RoutingContext is the context with information relative to routing process.
-// It conforms to the structure of xray.features.routing.Context and
-// xray.features.routing.Route.
 type RoutingContext struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	InboundTag        string                 `protobuf:"bytes,1,opt,name=InboundTag,proto3" json:"InboundTag,omitempty"`

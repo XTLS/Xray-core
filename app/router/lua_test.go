@@ -7,44 +7,30 @@ import (
 	"strings"
 	"testing"
 
-	routing_session "github.com/xtls/xray-core/app/router/session"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	lua "github.com/yuin/gopher-lua"
 )
 
-type luaRouteTestContext struct {
-	*routing_session.Context
-	sourceIPs, targetIPs, localIPs []net.IP
-}
-
-func (c *luaRouteTestContext) GetSourceIPs() []net.IP { return c.sourceIPs }
-func (c *luaRouteTestContext) GetTargetIPs() []net.IP { return c.targetIPs }
-func (c *luaRouteTestContext) GetLocalIPs() []net.IP  { return c.localIPs }
-
-func newLuaRouteTestContext() *luaRouteTestContext {
-	return &luaRouteTestContext{
-		Context: &routing_session.Context{
-			Inbound: &session.Inbound{
-				Tag: "in", VlessRoute: 4321,
-				Source: net.TCPDestination(net.LocalHostIP, 1234),
-				Local:  net.TCPDestination(net.LocalHostIP, 5678),
-				User:   &protocol.MemoryUser{Email: "user@example.com"},
-			},
-			Outbound: &session.Outbound{
-				Target:      net.TCPDestination(net.LocalHostIP, 443),
-				RouteTarget: net.TCPDestination(net.DomainAddress("MiXeD.Example."), 443),
-			},
-			Content: &session.Content{
-				Protocol: "tls", Attributes: map[string]string{"key": "value"}, SkipDNSResolve: true,
-			},
+func newLuaRouteTestContext() *Context {
+	return &Context{
+		InboundTag:     "in",
+		VlessRoute:     4321,
+		SourcePort:     1234,
+		LocalPort:      5678,
+		TargetPort:     443,
+		Network:        net.Network_TCP,
+		User:           "user@example.com",
+		TargetDomain:   "MiXeD.Example.",
+		Protocol:       "tls",
+		Attributes:     map[string]string{"key": "value"},
+		SkipDNSResolve: true,
+		IPs: &IPs{
+			Source: []net.IP{{127, 0, 0, 2}},
+			Target: []net.IP{{127, 0, 0, 3}},
+			Local:  []net.IP{{127, 0, 0, 1}},
 		},
-		sourceIPs: []net.IP{{127, 0, 0, 2}},
-		targetIPs: []net.IP{{127, 0, 0, 3}},
-		localIPs:  []net.IP{{127, 0, 0, 1}},
 	}
 }
 
@@ -107,16 +93,16 @@ end`)
 		name string
 		want []net.IP
 	}{
-		{"sourceIPs", ctx.sourceIPs},
-		{"targetIPs", ctx.targetIPs},
-		{"localIPs", ctx.localIPs},
+		{"sourceIPs", ctx.IPs.Source},
+		{"targetIPs", ctx.IPs.Target},
+		{"localIPs", ctx.IPs.Local},
 	} {
 		got := L.GetGlobal(tc.name).(*lua.LUserData).Value.([]net.IP)
 		if &got[0] != &tc.want[0] {
 			t.Fatalf("%s storage was copied", tc.name)
 		}
 	}
-	ctx.Content.Attributes["key"] = "updated"
+	ctx.Attributes["key"] = "updated"
 	L.SetGlobal("expectedOS", lua.LString(runtime.GOOS))
 	if err := L.DoString(`
 assert(attributes.key == "updated")
@@ -150,7 +136,7 @@ end
 `)
 			L.SetGlobal("expectNil", lua.LBool(tc.ips == nil))
 			ctx := newLuaRouteTestContext()
-			ctx.sourceIPs, ctx.targetIPs, ctx.localIPs = tc.ips, tc.ips, tc.ips
+			ctx.IPs.Source, ctx.IPs.Target, ctx.IPs.Local = tc.ips, tc.ips, tc.ips
 			if err := callLuaRoute(L, ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -220,7 +206,7 @@ func TestCallLuaRouteCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	L.SetContext(ctx)
-	if err := callLuaRoute(L, &routing_session.Context{}); err == nil {
+	if err := callLuaRoute(L, &Context{}); err == nil {
 		t.Fatal("callLuaRoute did not stop after context cancellation")
 	}
 	if L.Context() != ctx {
@@ -232,23 +218,23 @@ func TestFindProcess(t *testing.T) {
 	for _, tc := range []struct {
 		name, network, target string
 		targetPort            uint16
-		modify                func(*routing_session.Context)
+		modify                func(*Context)
 		wantErr               bool
 	}{
 		{name: "TCP", network: "tcp", target: "127.0.0.3", targetPort: 443},
-		{name: "UDP", network: "udp", target: "127.0.0.3", targetPort: 443, modify: func(c *routing_session.Context) {
-			c.Outbound.Target.Network = net.Network_UDP
+		{name: "UDP", network: "udp", target: "127.0.0.3", targetPort: 443, modify: func(c *Context) {
+			c.Network = net.Network_UDP
 		}},
-		{name: "domain target", network: "tcp", modify: func(c *routing_session.Context) { c.Outbound.OriginalTarget.Address = net.DomainAddress("example.com") }},
-		{name: "missing source", modify: func(c *routing_session.Context) { c.Inbound = nil }, wantErr: true},
-		{name: "unsupported network", modify: func(c *routing_session.Context) {
-			c.Outbound.Target.Network = net.Network_UNIX
+		{name: "domain target", network: "tcp", modify: func(c *Context) { c.outbound.OriginalTarget.Address = net.DomainAddress("example.com") }},
+		{name: "missing source", modify: func(c *Context) { c.IPs.Source = nil }, wantErr: true},
+		{name: "unsupported network", modify: func(c *Context) {
+			c.Network = net.Network_UNIX
 		}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := newLuaRouteTestContext().Context
-			ctx.Inbound.Source.Address = net.ParseAddress("127.0.0.2")
-			ctx.Outbound.OriginalTarget = net.TCPDestination(net.ParseAddress("127.0.0.3"), 443)
+			ctx := newLuaRouteTestContext()
+			ctx.outbound = new(session.Outbound)
+			ctx.outbound.OriginalTarget = net.TCPDestination(net.ParseAddress("127.0.0.3"), 443)
 			if tc.modify != nil {
 				tc.modify(ctx)
 			}
@@ -272,5 +258,3 @@ func TestFindProcess(t *testing.T) {
 		})
 	}
 }
-
-var _ routing.Context = (*luaRouteTestContext)(nil)

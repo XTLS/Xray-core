@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/dns"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
@@ -59,7 +58,7 @@ func (e *scriptEngine) close() {
 	}
 }
 
-func (e *scriptEngine) pickRoute(ctx routing.Context) (routing.Route, error) {
+func (e *scriptEngine) pickRoute(ctx *Context) (*Route, error) {
 	var outboundTag, ruleTag string
 	var routeErr error
 
@@ -80,5 +79,5 @@ func (e *scriptEngine) pickRoute(ctx routing.Context) (routing.Route, error) {
 		return nil, common.ErrNoClue
 	}
 
-	return &Route{Context: ctx, outboundTag: outboundTag, ruleTag: ruleTag}, nil
+	return &Route{Context: ctx, OutboundTag: outboundTag, RuleTag: ruleTag}, nil
 }

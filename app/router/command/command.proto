@@ -10,8 +10,6 @@ import "common/net/network.proto";
 import "common/serial/typed_message.proto";
 
 // RoutingContext is the context with information relative to routing process.
-// It conforms to the structure of xray.features.routing.Context and
-// xray.features.routing.Route.
 message RoutingContext {
   string InboundTag = 1;
   xray.common.net.Network Network = 2;

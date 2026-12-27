@@ -10,7 +10,6 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/xtls/xray-core/app/router"
 	. "github.com/xtls/xray-core/app/router/command"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/geodata"
@@ -358,6 +357,12 @@ func TestServiceTestRoute(t *testing.T) {
 			{Network: net.Network_UDP, Protocol: "bittorrent", OutboundTag: "blocked"},
 			{User: "example@example.com", OutboundTag: "out"},
 			{UserLevel: 42, OutboundTag: "out"},
+			{
+				InboundTag: "in", OutboundTag: "out", TargetDomain: "example.org",
+				SourceIPs: [][]byte{{192, 0, 2, 1}, {192, 0, 2, 2}},
+				TargetIPs: [][]byte{{192, 0, 2, 3}, {192, 0, 2, 4}},
+				LocalIPs:  [][]byte{{127, 0, 0, 1}, {127, 0, 0, 2}},
+			},
 			{SourceIPs: [][]byte{{127, 0, 0, 1}}, Attributes: map[string]string{"attr": "value"}, OutboundTag: "out"},
 		}
 
@@ -393,6 +398,7 @@ func TestServiceTestRoute(t *testing.T) {
 				stat := &RoutingContext{ // Only a subset of stats is retrieved
 					SourceIPs:         tc.SourceIPs,
 					TargetIPs:         tc.TargetIPs,
+					LocalIPs:          tc.LocalIPs,
 					SourcePort:        tc.SourcePort,
 					TargetPort:        tc.TargetPort,
 					TargetDomain:      tc.TargetDomain,
@@ -404,7 +410,7 @@ func TestServiceTestRoute(t *testing.T) {
 				}
 				select { // Check that routing result has been published to statistics channel
 				case msg, received := <-sub:
-					if route, ok := msg.(routing.Route); received && ok {
+					if route, ok := msg.(*router.Route); received && ok {
 						if r := cmp.Diff(AsProtobufMessage(nil)(route), tc, cmpopts.IgnoreUnexported(RoutingContext{})); r != "" {
 							t.Error(r)
 						}
