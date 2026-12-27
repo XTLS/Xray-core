@@ -40,6 +40,8 @@ The -test flag tells Xray to test config files only,
 without launching the server.
 
 The -dump flag tells Xray to print the merged config.
+FOR DEBUGGING ONLY!
+DO NOT PASS THIS OUTPUT TO XRAY-CORE!
 	`,
 }
 
