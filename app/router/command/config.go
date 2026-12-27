@@ -3,83 +3,62 @@ package command
 import (
 	"strings"
 
-	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/common/net"
 )
 
-// routingContext is an wrapper of protobuf RoutingContext as implementation of routing.Context and routing.Route.
-type routingContext struct {
-	*RoutingContext
+// AsRoutingContext builds the same route input used for live sessions.
+func AsRoutingContext(r *RoutingContext) *router.Context {
+	return &router.Context{
+		InboundTag: r.InboundTag,
+		Network:    r.Network,
+		IPs: &router.IPs{
+			Source: mapBytesToIPs(r.SourceIPs),
+			Target: mapBytesToIPs(r.TargetIPs),
+			Local:  mapBytesToIPs(r.LocalIPs),
+		},
+		SourcePort:   net.Port(r.SourcePort),
+		TargetPort:   net.Port(r.TargetPort),
+		LocalPort:    net.Port(r.LocalPort),
+		TargetDomain: r.TargetDomain,
+		Protocol:     r.Protocol,
+		User:         r.User,
+		UserLevel:    uint16(r.UserLevel),
+		Attributes:   r.Attributes,
+		VlessRoute:   net.Port(r.VlessRoute),
+	}
 }
 
-func (c routingContext) GetSourceIPs() []net.IP {
-	return mapBytesToIPs(c.RoutingContext.GetSourceIPs())
+// AsRoutingRoute converts a routing API message into a route.
+func AsRoutingRoute(r *RoutingContext) *router.Route {
+	return &router.Route{
+		Context:           AsRoutingContext(r),
+		OutboundTag:       r.OutboundTag,
+		OutboundGroupTags: r.OutboundGroupTags,
+	}
 }
 
-func (c routingContext) GetSourcePort() net.Port {
-	return net.Port(c.RoutingContext.GetSourcePort())
+var fieldMap = map[string]func(*RoutingContext, *router.Route){
+	"inbound":        func(s *RoutingContext, r *router.Route) { s.InboundTag = r.InboundTag },
+	"network":        func(s *RoutingContext, r *router.Route) { s.Network = r.Network },
+	"ip_source":      func(s *RoutingContext, r *router.Route) { s.SourceIPs = mapIPsToBytes(r.GetSourceIPs()) },
+	"ip_target":      func(s *RoutingContext, r *router.Route) { s.TargetIPs = mapIPsToBytes(r.GetTargetIPs()) },
+	"ip_local":       func(s *RoutingContext, r *router.Route) { s.LocalIPs = mapIPsToBytes(r.GetLocalIPs()) },
+	"port_source":    func(s *RoutingContext, r *router.Route) { s.SourcePort = uint32(r.SourcePort) },
+	"port_target":    func(s *RoutingContext, r *router.Route) { s.TargetPort = uint32(r.TargetPort) },
+	"port_local":     func(s *RoutingContext, r *router.Route) { s.LocalPort = uint32(r.LocalPort) },
+	"user_level":     func(s *RoutingContext, r *router.Route) { s.UserLevel = uint32(r.UserLevel) },
+	"domain":         func(s *RoutingContext, r *router.Route) { s.TargetDomain = r.TargetDomain },
+	"protocol":       func(s *RoutingContext, r *router.Route) { s.Protocol = r.Protocol },
+	"user":           func(s *RoutingContext, r *router.Route) { s.User = r.User },
+	"attributes":     func(s *RoutingContext, r *router.Route) { s.Attributes = r.Attributes },
+	"outbound_group": func(s *RoutingContext, r *router.Route) { s.OutboundGroupTags = r.OutboundGroupTags },
+	"outbound":       func(s *RoutingContext, r *router.Route) { s.OutboundTag = r.OutboundTag },
 }
 
-func (c routingContext) GetTargetIPs() []net.IP {
-	return mapBytesToIPs(c.RoutingContext.GetTargetIPs())
-}
-
-func (c routingContext) GetTargetPort() net.Port {
-	return net.Port(c.RoutingContext.GetTargetPort())
-}
-
-func (c routingContext) GetLocalIPs() []net.IP {
-	return mapBytesToIPs(c.RoutingContext.GetLocalIPs())
-}
-
-func (c routingContext) GetLocalPort() net.Port {
-	return net.Port(c.RoutingContext.GetLocalPort())
-}
-
-func (c routingContext) GetVlessRoute() net.Port {
-	return net.Port(c.RoutingContext.GetVlessRoute())
-}
-
-func (c routingContext) GetRuleTag() string {
-	return ""
-}
-
-// GetSkipDNSResolve implements routing.Context.
-// The protobuf RoutingContext has no skip flag, so API contexts use false.
-func (c routingContext) GetSkipDNSResolve() bool {
-	return false
-}
-
-// AsRoutingContext converts a protobuf RoutingContext into an implementation of routing.Context.
-func AsRoutingContext(r *RoutingContext) routing.Context {
-	return routingContext{r}
-}
-
-// AsRoutingRoute converts a protobuf RoutingContext into an implementation of routing.Route.
-func AsRoutingRoute(r *RoutingContext) routing.Route {
-	return routingContext{r}
-}
-
-var fieldMap = map[string]func(*RoutingContext, routing.Route){
-	"inbound":        func(s *RoutingContext, r routing.Route) { s.InboundTag = r.GetInboundTag() },
-	"network":        func(s *RoutingContext, r routing.Route) { s.Network = r.GetNetwork() },
-	"ip_source":      func(s *RoutingContext, r routing.Route) { s.SourceIPs = mapIPsToBytes(r.GetSourceIPs()) },
-	"ip_target":      func(s *RoutingContext, r routing.Route) { s.TargetIPs = mapIPsToBytes(r.GetTargetIPs()) },
-	"ip_local":       func(s *RoutingContext, r routing.Route) { s.LocalIPs = mapIPsToBytes(r.GetLocalIPs()) },
-	"port_source":    func(s *RoutingContext, r routing.Route) { s.SourcePort = uint32(r.GetSourcePort()) },
-	"port_target":    func(s *RoutingContext, r routing.Route) { s.TargetPort = uint32(r.GetTargetPort()) },
-	"port_local":     func(s *RoutingContext, r routing.Route) { s.LocalPort = uint32(r.GetLocalPort()) },
-	"domain":         func(s *RoutingContext, r routing.Route) { s.TargetDomain = r.GetTargetDomain() },
-	"protocol":       func(s *RoutingContext, r routing.Route) { s.Protocol = r.GetProtocol() },
-	"user":           func(s *RoutingContext, r routing.Route) { s.User = r.GetUser() },
-	"attributes":     func(s *RoutingContext, r routing.Route) { s.Attributes = r.GetAttributes() },
-	"outbound_group": func(s *RoutingContext, r routing.Route) { s.OutboundGroupTags = r.GetOutboundGroupTags() },
-	"outbound":       func(s *RoutingContext, r routing.Route) { s.OutboundTag = r.GetOutboundTag() },
-}
-
-// AsProtobufMessage takes selectors of fields and returns a function to convert routing.Route to protobuf RoutingContext.
-func AsProtobufMessage(fieldSelectors []string) func(routing.Route) *RoutingContext {
-	initializers := []func(*RoutingContext, routing.Route){}
+// AsProtobufMessage takes selectors of fields and returns a function to convert *router.Route to protobuf RoutingContext.
+func AsProtobufMessage(fieldSelectors []string) func(*router.Route) *RoutingContext {
+	initializers := []func(*RoutingContext, *router.Route){}
 	for field, init := range fieldMap {
 		if len(fieldSelectors) == 0 { // If selectors not set, retrieve all fields
 			initializers = append(initializers, init)
@@ -92,7 +71,7 @@ func AsProtobufMessage(fieldSelectors []string) func(routing.Route) *RoutingCont
 			}
 		}
 	}
-	return func(ctx routing.Route) *RoutingContext {
+	return func(ctx *router.Route) *RoutingContext {
 		message := new(RoutingContext)
 		for _, init := range initializers {
 			init(message, ctx)
