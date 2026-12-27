@@ -43,16 +43,17 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 	wsSettings := streamSettings.ProtocolSettings.(*Config)
 
 	dialer := &websocket.Dialer{
-		NetDial: func(network, addr string) (net.Conn, error) {
+		NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			conn, err := streamSettings.FinalMask.DialTCP(ctx, dest)
 			if err != nil {
 				return nil, errors.New("failed to dial to dest").Base(err)
 			}
 			return conn, err
 		},
-		ReadBufferSize:   4 * 1024,
-		WriteBufferSize:  4 * 1024,
-		HandshakeTimeout: time.Second * 8,
+		ReadBufferSize:  4 * 1024,
+		WriteBufferSize: 4 * 1024,
+		// https://github.com/chromium/chromium/blob/40b7d99e342d0a3b6a3612144041b1f9a71d1cec/net/websockets/websocket_stream.cc#L64
+		HandshakeTimeout: 240 * time.Second,
 	}
 
 	protocol := "ws"
@@ -63,7 +64,7 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 		tlsConfig := tConfig.GetTLSConfig(tls.WithDestination(dest), tls.WithNextProto("http/1.1"))
 		dialer.TLSClientConfig = tlsConfig
 		if fingerprint := tls.GetFingerprint(tConfig.Fingerprint); fingerprint != nil {
-			dialer.NetDialTLSContext = func(_ context.Context, _, addr string) (net.Conn, error) {
+			dialer.NetDialTLSContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
 				// Like the NetDial in the dialer
 				pconn, err := streamSettings.FinalMask.DialTCP(ctx, dest)
 				if err != nil {
