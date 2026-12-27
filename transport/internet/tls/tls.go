@@ -11,6 +11,7 @@ import (
 
 	utls "github.com/refraction-networking/utls"
 	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/utils"
 )
@@ -244,6 +245,28 @@ func init() {
 	randomizednoalpn.Weights = &weights
 	PresetFingerprints["randomized"] = &randomized
 	PresetFingerprints["randomizednoalpn"] = &randomizednoalpn
+}
+
+// GetBrowser returns whose HTTP/2 and which special User-Agent of utils.TryDefaultHeadersWith go with a fingerprint,
+// those of Chromium unless it is one of Firefox or Safari.
+func GetBrowser(fingerprint string) (browser http2.Browser, userAgent string) {
+	if id := GetFingerprint(fingerprint); id != nil {
+		switch id.Client {
+		case utls.HelloFirefox_Auto.Client:
+			return http2.Firefox, "firefox"
+		case utls.HelloSafari_Auto.Client:
+			return http2.Safari, "safari"
+		}
+	}
+	return http2.Chromium, "chrome"
+}
+
+// BrowserKeepAlivePeriod returns after how much silence the browser sends a PING.
+func BrowserKeepAlivePeriod(browser http2.Browser) time.Duration {
+	if browser == http2.Firefox {
+		return net.FirefoxH2KeepAlivePeriod
+	}
+	return net.ChromeH2KeepAlivePeriod
 }
 
 func GetFingerprint(name string) (fingerprint *utls.ClientHelloID) {

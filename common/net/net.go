@@ -19,6 +19,9 @@ const QuicgoH3KeepAlivePeriod = 10 * time.Second
 // consistent with chrome
 const ChromeH2KeepAlivePeriod = 45 * time.Second
 
+// FirefoxH2KeepAlivePeriod is network.http.http2.ping-threshold of Firefox.
+const FirefoxH2KeepAlivePeriod = 58 * time.Second
+
 var ErrNotLocal = errors.New("the source address is not from local machine.")
 
 type localIPCacheEntry struct {

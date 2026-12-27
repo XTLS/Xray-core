@@ -1,11 +1,14 @@
 package http
 
 import (
+	"bufio"
 	"context"
 	gotls "crypto/tls"
 	"io"
 	gonet "net"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol/tls/cert"
+	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
 	"golang.org/x/net/http2/hpack"
@@ -68,6 +72,30 @@ func TestH2TunnelChromium(t *testing.T) {
 				t.Error("a tunnel does not ask for compression")
 			}
 			return
+		}
+	}
+}
+
+// The headers go with the fingerprint, but an empty User-Agent of the user stays empty.
+func TestTunnelHeadersOfFingerprint(t *testing.T) {
+	for _, c := range []struct {
+		fingerprint string
+		header      []*Header
+		want        string
+	}{{"", nil, "Chrome/"}, {"firefox", nil, "Firefox/"}, {"firefox", []*Header{{Key: "User-Agent", Value: ""}}, ""}} {
+		client, server := gonet.Pipe()
+		h := &Client{parent: &outbound.Handler{
+			StreamSettings: &internet.MemoryStreamConfig{SecuritySettings: &tls.Config{Fingerprint: c.fingerprint}},
+			Transport:      dialerFunc(func(context.Context, net.Destination) (stat.Connection, error) { return client, nil }),
+		}}
+		go h.setUpHTTPTunnel(context.Background(), net.TCPDestination(net.LocalHostIP, 80), "example.com:443", nil, c.header, nil)
+		req, err := http.ReadRequest(bufio.NewReader(server))
+		server.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ua := req.UserAgent(); !strings.Contains(ua, c.want) || c.want == "" && (ua != "" || req.Header.Get("Accept-Language") != "") {
+			t.Errorf("fingerprint %q, headers %v: User-Agent %q", c.fingerprint, c.header, ua)
 		}
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/common/uuid"
+	"google.golang.org/protobuf/proto"
 )
 
 func (c *Config) parseH2Params() (*http.HTTP2Config, error) {
@@ -64,6 +65,21 @@ func (c *Config) GetNormalizedQuery() string {
 	*/
 
 	return query
+}
+
+// withUserAgent returns c with a special User-Agent, unless there is one already.
+func (c *Config) withUserAgent(userAgent string) *Config {
+	for k := range c.Headers {
+		if strings.EqualFold(k, "User-Agent") {
+			return c
+		}
+	}
+	c = proto.Clone(c).(*Config)
+	if c.Headers == nil {
+		c.Headers = make(map[string]string)
+	}
+	c.Headers["User-Agent"] = userAgent
+	return c
 }
 
 func (c *Config) GetRequestHeader() http.Header {
