@@ -73,6 +73,11 @@ var (
 )
 
 func executeRun(cmd *base.Command, args []string) {
+	if len(args) > 0 {
+		base.Errorf("unexpected argument: %s", strings.Join(args, " "))
+		cmd.Usage()
+	}
+
 	if *dump {
 		clog.ReplaceWithSeverityLogger(clog.Severity_Warning)
 		errCode := dumpConfig()

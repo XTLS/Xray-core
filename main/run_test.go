@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"io"
@@ -79,6 +80,57 @@ func TestRunConfigCommands(t *testing.T) {
 			}
 			if tc.code == 23 && !strings.Contains(string(output), "failed to load config files") {
 				t.Fatalf("missing config error:\n%s", output)
+			}
+		})
+	}
+}
+
+func TestRunRejectsUnexpectedArguments(t *testing.T) {
+	if os.Getenv("XRAY_TEST_CONFIG_COMMAND") == "1" {
+		os.Args = append([]string{os.Args[0]}, flag.Args()...)
+		main()
+		return
+	}
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.json")
+	extra := filepath.Join(dir, "extra.json")
+	for _, path := range []string{config, extra} {
+		if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"test", []string{"run", "-test", "-c", config, extra}},
+		{"dump", []string{"run", "-dump", "-c", config, extra}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			args := append([]string{"-test.run=^TestRunRejectsUnexpectedArguments$", "--"}, tc.args...)
+			cmd := exec.CommandContext(ctx, os.Args[0], args...)
+			cmd.Env = append(os.Environ(), "XRAY_TEST_CONFIG_COMMAND=1")
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			err := cmd.Run()
+			if cmd.ProcessState == nil {
+				t.Fatal(err)
+			}
+			code := cmd.ProcessState.ExitCode()
+			if code != 2 {
+				t.Fatalf("exit code = %d, want 2: %v\nstdout: %s\nstderr: %s", code, err, stdout.String(), stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "unexpected argument: "+extra) {
+				t.Fatalf("stderr does not identify the extra argument:\n%s", stderr.String())
+			}
+			if strings.Contains(stdout.String(), "Configuration OK.") || strings.Contains(stdout.String(), `"log"`) {
+				t.Fatalf("config was processed despite the extra argument:\n%s", stdout.String())
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("expected empty stdout, got:\n%s", stdout.String())
 			}
 		})
 	}
