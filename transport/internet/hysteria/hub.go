@@ -73,6 +73,12 @@ func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
 			h.user = user
 
 			conn := h.conn
+			if user != nil {
+				a := user.Account.(*account.MemoryAccount)
+				stop := context.AfterFunc(a.Ctx, func() { conn.CloseWithError(closeErrCodeOK, "") })
+				context.AfterFunc(conn.Context(), func() { stop() })
+			}
+
 			quicParams := h.quicParams
 			switch quicParams.Congestion {
 			case "reno":
