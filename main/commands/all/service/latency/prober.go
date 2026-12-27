@@ -57,7 +57,7 @@ func executeRun(cmd *base.Command, args []string) {
 		url:  url,
 	}
 	mlog.Info("prober starts")
-	var ctx, cancel = context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
 	wg, err := startWorkers(ctx, upstream, wnum)
 	if err != nil {
 		mlog.Error(err)

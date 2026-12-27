@@ -43,7 +43,6 @@ Examples:
 }
 
 func executeCmdLatency(cmd *base.Command, args []string) {
-
 	var url string
 	var timeout int64
 	var cycle, explen int
