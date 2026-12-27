@@ -9,9 +9,9 @@ import (
 	reflect "reflect"
 
 	gomock "github.com/golang/mock/gomock"
-	net "github.com/xtls/xray-core/common/net"
 	routing "github.com/xtls/xray-core/app/routing"
 	buf "github.com/xtls/xray-core/common/buf"
+	net "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
