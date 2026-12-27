@@ -59,7 +59,7 @@ func (v *SocksServerConfig) Build() (proto.Message, error) {
 	}
 
 	config.UdpEnabled = v.UDP
-	if v.Host != nil {
+	if v.Host != nil && v.Host.Family().IsIP() {
 		config.Address = v.Host.Build()
 	}
 
