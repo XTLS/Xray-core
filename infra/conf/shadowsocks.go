@@ -208,6 +208,10 @@ func (v *ShadowsocksClientConfig) Build() (proto.Message, error) {
 			Port:    uint32(v.Port),
 			Method:  v.Cipher,
 			Key:     v.Password,
+			User: &protocol.User{
+				Level: v.Level,
+				Email: v.Email,
+			},
 		}
 		return config, nil
 	}

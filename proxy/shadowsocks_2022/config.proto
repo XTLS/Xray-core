@@ -49,4 +49,5 @@ message ClientConfig {
   uint32 port = 2;
   string method = 3;
   string key = 4;
+  xray.common.protocol.User user = 5;
 }
