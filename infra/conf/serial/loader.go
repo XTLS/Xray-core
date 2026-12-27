@@ -11,82 +11,51 @@ import (
 	"github.com/xtls/xray-core/core/configpb"
 	"github.com/xtls/xray-core/infra/conf"
 	json_reader "github.com/xtls/xray-core/infra/conf/json"
+	yamlv2 "gopkg.in/yaml.v2"
 )
 
-type offset struct {
-	line int
-	char int
+// DecodeJSONConfig accepts JSON with Java/Python-style comments via json_reader.Reader.
+func DecodeJSONConfig(reader io.Reader) (*conf.Config, error) {
+	return DecodeJSONConfigStrict(&json_reader.Reader{Reader: reader})
 }
 
-func findOffset(b []byte, o int) *offset {
-	if o >= len(b) || o < 0 {
-		return nil
+// DecodeJSONConfigStrict reads standard RFC 8259 JSON without comment-stripping.
+func DecodeJSONConfigStrict(reader io.Reader) (*conf.Config, error) {
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, errors.New("failed to read config file").Base(err)
+	}
+	return decodeJSON(data)
+}
+
+func decodeJSON(data []byte) (*conf.Config, error) {
+	config := &conf.Config{}
+	err := json.Unmarshal(data, config)
+	if err == nil {
+		return config, nil
 	}
 
-	line := 1
-	char := 0
-	for i, x := range b {
-		if i == o {
-			break
-		}
-		if x == '\n' {
+	var offset int64
+	switch cause := errors.Cause(err).(type) {
+	case *json.SyntaxError:
+		offset = cause.Offset
+	case *json.UnmarshalTypeError:
+		offset = cause.Offset
+	}
+	if offset <= 0 || offset > int64(len(data)) {
+		return nil, errors.New("failed to read config file").Base(err)
+	}
+
+	line, char := 1, 0
+	for _, b := range data[:offset] {
+		if b == '\n' {
 			line++
 			char = 0
 		} else {
 			char++
 		}
 	}
-
-	return &offset{line: line, char: char}
-}
-
-// DecodeJSONConfig reads from reader and decode the config into *conf.Config
-// syntax error could be detected.
-//
-// Permissive: accepts JSON with Java/Python-style comments via json_reader.Reader.
-// Used for local files and stdin where the config is human-edited.
-func DecodeJSONConfig(reader io.Reader) (*conf.Config, error) {
-	jsonConfig := &conf.Config{}
-
-	jsonContent := bytes.NewBuffer(make([]byte, 0, 10240))
-	jsonReader := io.TeeReader(&json_reader.Reader{
-		Reader: reader,
-	}, jsonContent)
-	decoder := json.NewDecoder(jsonReader)
-
-	if err := decoder.Decode(jsonConfig); err != nil {
-		var pos *offset
-		cause := errors.Cause(err)
-		switch tErr := cause.(type) {
-		case *json.SyntaxError:
-			pos = findOffset(jsonContent.Bytes(), int(tErr.Offset))
-		case *json.UnmarshalTypeError:
-			pos = findOffset(jsonContent.Bytes(), int(tErr.Offset))
-		}
-		if pos != nil {
-			return nil, errors.New("failed to read config file at line ", pos.line, " char ", pos.char).Base(err)
-		}
-		return nil, errors.New("failed to read config file").Base(err)
-	}
-
-	return jsonConfig, nil
-}
-
-// DecodeJSONConfigStrict reads standard RFC 8259 JSON without comment-stripping.
-// Used for remote sources (http/https/http+unix) where the payload is produced by
-// automated systems and cannot contain JSON5/JSONC extensions. Avoids the
-// byte-by-byte comment stripper and TeeReader, which are significant overhead on
-// large configs.
-func DecodeJSONConfigStrict(reader io.Reader) (*conf.Config, error) {
-	data, err := io.ReadAll(reader)
-	if err != nil {
-		return nil, errors.New("failed to read config file").Base(err)
-	}
-	jsonConfig := &conf.Config{}
-	if err := json.Unmarshal(data, jsonConfig); err != nil {
-		return nil, errors.New("failed to parse remote JSON config").Base(err)
-	}
-	return jsonConfig, nil
+	return nil, errors.New("failed to read config file at line ", line, " char ", char).Base(err)
 }
 
 func LoadJSONConfig(reader io.Reader) (*configpb.Config, error) {
@@ -121,7 +90,7 @@ func DecodeTOMLConfig(reader io.Reader) (*conf.Config, error) {
 		return nil, errors.New("failed to convert map to json").Base(err)
 	}
 
-	return DecodeJSONConfig(bytes.NewReader(jsonFile))
+	return decodeJSON(jsonFile)
 }
 
 func LoadTOMLConfig(reader io.Reader) (*configpb.Config, error) {
@@ -151,7 +120,17 @@ func DecodeYAMLConfig(reader io.Reader) (*conf.Config, error) {
 		return nil, errors.New("failed to convert yaml to json").Base(err)
 	}
 
-	return DecodeJSONConfig(bytes.NewReader(jsonFile))
+	// YAMLToJSON stops at the first document. Check for more when a document
+	// marker is possible, including in UTF-16 input.
+	if bytes.Contains(yamlFile, []byte("---")) || bytes.IndexByte(yamlFile, 0) >= 0 {
+		decoder := yamlv2.NewDecoder(bytes.NewReader(yamlFile))
+		var doc any
+		if err := decoder.Decode(&doc); err == nil && decoder.Decode(&doc) != io.EOF {
+			return nil, errors.New("expected a single YAML document")
+		}
+	}
+
+	return decodeJSON(jsonFile)
 }
 
 func LoadYAMLConfig(reader io.Reader) (*configpb.Config, error) {
