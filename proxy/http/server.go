@@ -127,20 +127,20 @@ Start:
 		}
 	}
 
+	if scheme := request.URL.Scheme; scheme != "" && !strings.EqualFold(scheme, "http") {
+		return common.Error2(conn.Write([]byte("HTTP/1.1 501 Not Implemented\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")))
+	}
+
 	errors.LogInfo(ctx, "request to Method [", request.Method, "] Host [", request.Host, "] with URL [", request.URL, "]")
 	if err := conn.SetReadDeadline(time.Time{}); err != nil {
 		errors.LogDebugInner(ctx, err, "failed to clear read deadline")
 	}
 
-	defaultPort := net.Port(80)
-	if strings.EqualFold(request.URL.Scheme, "https") {
-		defaultPort = net.Port(443)
-	}
 	host := request.Host
 	if host == "" {
 		host = request.URL.Host
 	}
-	dest, err := http_proto.ParseHost(host, defaultPort)
+	dest, err := http_proto.ParseHost(host, 80)
 	if err != nil {
 		return errors.New("malformed proxy host: ", host).Base(err)
 	}
