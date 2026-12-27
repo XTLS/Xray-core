@@ -125,6 +125,7 @@
   - [GenyConnect](https://github.com/genyleap/GenyConnect)
   - [OneXray](https://github.com/OneXray/OneXray)
   - [keqdroid](https://github.com/Lemonochka/keqdroid)
+  - [Caspian-BYOC](https://github.com/Iman/caspian)
 - HarmonyOS
   - [Hey](https://github.com/popsiclelmlm/Hey)
 
