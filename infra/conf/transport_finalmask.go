@@ -508,6 +508,11 @@ func buildNoiseSegment(key, arg string) (*noise.Segment, error) {
 			return nil, errors.New("<n> in noise exp takes no argument")
 		}
 		return &noise.Segment{Kind: noise.Segment_NONCE}, nil
+	case "stun":
+		if arg != "" {
+			return nil, errors.New("<stun> in noise exp takes no argument")
+		}
+		return &noise.Segment{Kind: noise.Segment_STUN}, nil
 	default:
 		return nil, errors.New("unknown <", key, "> in noise exp")
 	}

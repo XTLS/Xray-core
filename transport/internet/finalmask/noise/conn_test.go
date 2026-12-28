@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/stun/v3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -71,6 +72,14 @@ func TestBuildSegmentNonce(t *testing.T) {
 	require.Len(t, a, 8)
 	require.Len(t, b, 8)
 	require.NotEqual(t, a, b)
+}
+
+func TestBuildSegmentSTUN(t *testing.T) {
+	c := newConn()
+	m := stun.New()
+	require.NoError(t, stun.Decode(c.buildSegment(&Segment{Kind: Segment_STUN}), m))
+	require.Equal(t, stun.BindingRequest, m.Type)
+	require.NoError(t, stun.Fingerprint.Check(m))
 }
 
 func TestBuildSegmentRandomSizes(t *testing.T) {

@@ -31,6 +31,7 @@ const (
 	Segment_TIMESTAMP    Segment_Kind = 4
 	Segment_COUNTER      Segment_Kind = 5
 	Segment_NONCE        Segment_Kind = 6
+	Segment_STUN         Segment_Kind = 7
 )
 
 // Enum value maps for Segment_Kind.
@@ -43,6 +44,7 @@ var (
 		4: "TIMESTAMP",
 		5: "COUNTER",
 		6: "NONCE",
+		7: "STUN",
 	}
 	Segment_Kind_value = map[string]int32{
 		"BYTES":        0,
@@ -52,6 +54,7 @@ var (
 		"TIMESTAMP":    4,
 		"COUNTER":      5,
 		"NONCE":        6,
+		"STUN":         7,
 	}
 )
 
@@ -322,12 +325,12 @@ var File_transport_internet_finalmask_noise_config_proto protoreflect.FileDescri
 
 const file_transport_internet_finalmask_noise_config_proto_rawDesc = "" +
 	"\n" +
-	"/transport/internet/finalmask/noise/config.proto\x12'xray.transport.internet.finalmask.noise\"\x8a\x02\n" +
+	"/transport/internet/finalmask/noise/config.proto\x12'xray.transport.internet.finalmask.noise\"\x94\x02\n" +
 	"\aSegment\x12I\n" +
 	"\x04kind\x18\x01 \x01(\x0e25.xray.transport.internet.finalmask.noise.Segment.KindR\x04kind\x12\x14\n" +
 	"\x05bytes\x18\x02 \x01(\fR\x05bytes\x12\x19\n" +
 	"\bmin_size\x18\x03 \x01(\x03R\aminSize\x12\x19\n" +
-	"\bmax_size\x18\x04 \x01(\x03R\amaxSize\"h\n" +
+	"\bmax_size\x18\x04 \x01(\x03R\amaxSize\"r\n" +
 	"\x04Kind\x12\t\n" +
 	"\x05BYTES\x10\x00\x12\n" +
 	"\n" +
@@ -336,7 +339,8 @@ const file_transport_internet_finalmask_noise_config_proto_rawDesc = "" +
 	"\fRANDOM_DIGIT\x10\x03\x12\r\n" +
 	"\tTIMESTAMP\x10\x04\x12\v\n" +
 	"\aCOUNTER\x10\x05\x12\t\n" +
-	"\x05NONCE\x10\x06\"\xa8\x02\n" +
+	"\x05NONCE\x10\x06\x12\b\n" +
+	"\x04STUN\x10\a\"\xa8\x02\n" +
 	"\x04Item\x12\x19\n" +
 	"\brand_min\x18\x01 \x01(\x03R\arandMin\x12\x19\n" +
 	"\brand_max\x18\x02 \x01(\x03R\arandMax\x12$\n" +

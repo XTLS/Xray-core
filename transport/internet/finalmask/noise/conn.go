@@ -78,6 +78,8 @@ func (c *noiseConn) buildSegment(seg *Segment) []byte {
 		b := make([]byte, 8)
 		common.Must2(rand.Read(b))
 		return b
+	case Segment_STUN:
+		return buildSTUN()
 	default:
 		size := crypto.RandBetween(seg.MinSize, seg.MaxSize+1)
 		if size <= 0 {

@@ -15,6 +15,7 @@ message Segment {
         TIMESTAMP = 4;
         COUNTER = 5;
         NONCE = 6;
+        STUN = 7;
     }
     Kind kind = 1;
     bytes bytes = 2;

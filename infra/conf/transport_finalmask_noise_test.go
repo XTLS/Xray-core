@@ -24,13 +24,13 @@ func buildNoiseExp(exp string) (*noise.Config, error) {
 }
 
 func TestNoiseExp(t *testing.T) {
-	cfg, err := buildNoiseExp("<b 0d0a0d0a><t><r 24><rc 20-40><rd 8><c><n>")
+	cfg, err := buildNoiseExp("<b 0d0a0d0a><t><r 24><rc 20-40><rd 8><c><n><stun>")
 	if err != nil {
 		t.Fatal(err)
 	}
 	segments := cfg.Items[0].Segments
-	if len(segments) != 7 {
-		t.Fatalf("got %d segments, want 7", len(segments))
+	if len(segments) != 8 {
+		t.Fatalf("got %d segments, want 8", len(segments))
 	}
 	want := []struct {
 		kind     noise.Segment_Kind
@@ -44,6 +44,7 @@ func TestNoiseExp(t *testing.T) {
 		{noise.Segment_RANDOM_DIGIT, nil, 8, 8},
 		{noise.Segment_COUNTER, nil, 0, 0},
 		{noise.Segment_NONCE, nil, 0, 0},
+		{noise.Segment_STUN, nil, 0, 0},
 	}
 	for i, w := range want {
 		s := segments[i]
@@ -88,6 +89,7 @@ func TestNoiseExpRejects(t *testing.T) {
 		"<r 70000>",
 		"<t 5>",
 		"<n 5>",
+		"<stun 5>",
 		"garbage<t>",
 		"<t> tail",
 		"<t><b>",
