@@ -105,3 +105,13 @@ func TestCmdSegment(t *testing.T) {
 		t.Error(r)
 	}
 }
+
+func TestReadUnknownCommand(t *testing.T) {
+	for cmd := 4; cmd < 256; cmd++ {
+		b := make([]byte, 64)
+		b[2] = byte(cmd)
+		if seg, _ := ReadSegment(b); seg != nil {
+			t.Error("unexpected segment for command ", cmd)
+		}
+	}
+}

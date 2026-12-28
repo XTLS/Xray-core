@@ -301,8 +301,10 @@ func ReadSegment(buf []byte) (Segment, []byte) {
 		seg = NewDataSegment()
 	case CommandACK:
 		seg = NewAckSegment(128)
-	default:
+	case CommandTerminate, CommandPing:
 		seg = NewCmdOnlySegment()
+	default:
+		return nil, nil
 	}
 
 	valid, extra := seg.parse(conv, cmd, opt, buf)

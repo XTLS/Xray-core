@@ -612,7 +612,8 @@ func (c *Connection) flush() {
 	if c.State() == StateTerminated {
 		return
 	}
-	if c.State() == StateActive && current-atomic.LoadUint32(&c.lastIncomingTime) >= 30000 {
+	// A peer that closed its side may also vanish before its CommandTerminate arrives, so it times out as well.
+	if c.State().Is(StateActive, StatePeerClosed) && current-atomic.LoadUint32(&c.lastIncomingTime) >= 30000 {
 		c.Close()
 	}
 	if c.State() == StateReadyToClose && c.sendingWorker.IsEmpty() {

@@ -3,9 +3,11 @@ package kcp_test
 import (
 	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/log"
 	. "github.com/xtls/xray-core/transport/internet/kcp"
 )
 
@@ -54,6 +56,36 @@ func TestConnectionEmptySegment(t *testing.T) {
 	if s := buf.Compact(mb).String(); s != "abcd" {
 		t.Error("unexpected payload: ", s)
 	}
+}
+
+type noOpLog struct{}
+
+func (noOpLog) Handle(log.Message) {}
+
+// The peer says it is closing, and its CommandTerminate never arrives.
+func TestConnectionPeerClosedTimeout(t *testing.T) {
+	log.RegisterHandler(noOpLog{}) // the default one's goroutine would hold the fake clock still
+	synctest.Test(t, func(t *testing.T) {
+		conn := NewConnection(ConnMetadata{Conversation: 1}, buf.DiscardBytes, NoOpCloser(0), NewConfig().(*Config))
+		conn.Input([]Segment{&CmdOnlySegment{Conv: 1, Cmd: CommandPing, Option: SegmentOptionClose}})
+
+		var readErr error
+		go func() {
+			_, readErr = conn.Read(make([]byte, 1))
+		}()
+
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if readErr != io.EOF {
+			t.Error("unexpected read error: ", readErr)
+		}
+		if state := conn.State(); state != StateTerminated {
+			t.Error("unexpected state: ", state)
+		}
+
+		conn.Close() // so that a failure ends the reader too
+		time.Sleep(time.Minute)
+	})
 }
 
 func TestConnectionInterface(t *testing.T) {
