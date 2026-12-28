@@ -82,9 +82,10 @@ the statement. Only statement preparation and reads that have not yet
 returned results can be retried on transport failure. A disconnect during a write can still fail the operation;
 XDRIVE does not automatically replay an ambiguous write.
 
-The internal wire clients support only XDRIVE's prepared statements and
-binary results, not arbitrary SQL or driver options. They use Go's
-`database/sql` connection pool without registering a global driver.
+[common/sqlwire](../../../common/sqlwire) implements only the prepared
+statements and binary results needed here. Use Query for read-only statements
+returning one or two columns, and Exec for writes without results. XDRIVE
+owns the schema, queries and Go `database/sql` pool. No global driver is registered.
 
 - MySQL Classic: use `caching_sha2_password` over TLS. Full authentication
   requires TLS; there is no RSA key exchange on a plaintext connection.

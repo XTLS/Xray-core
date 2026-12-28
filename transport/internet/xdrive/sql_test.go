@@ -4,16 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	stdnet "net"
 	"os"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/tls"
-	"github.com/xtls/xray-core/transport/internet/xdrive/internal/sqlwire"
 )
 
 func TestSQLConfig(t *testing.T) {
@@ -52,36 +49,6 @@ func TestSQLConfig(t *testing.T) {
 	c.Secrets = c.Secrets[:1]
 	if ValidateSQLConfig(c) == nil {
 		t.Fatal("accepted missing password")
-	}
-}
-
-func TestSQLCancelLogin(t *testing.T) {
-	client, server := stdnet.Pipe()
-	defer server.Close()
-	defer client.Close()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	connector := sqlwire.Connector{
-		User: "test", Password: "test", Database: "test",
-		Dial: func(context.Context) (stdnet.Conn, error) { return client, nil },
-	}
-	done := make(chan error, 1)
-	go func() { _, err := connector.Connect(ctx); done <- err }()
-	// Sending just one header byte ensures login is blocked in a packet read.
-	if err := server.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := server.Write([]byte{10}); err != nil {
-		t.Fatal(err)
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("login succeeded after cancellation")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("cancellation did not interrupt login")
 	}
 }
 

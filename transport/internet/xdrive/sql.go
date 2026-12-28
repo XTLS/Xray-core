@@ -14,9 +14,9 @@ import (
 	"unicode/utf8"
 
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/sqlwire"
 	"github.com/xtls/xray-core/transport/internet"
 	xtls "github.com/xtls/xray-core/transport/internet/tls"
-	"github.com/xtls/xray-core/transport/internet/xdrive/internal/sqlwire"
 )
 
 // Accept only an authority. Credentials, database and transport policy are

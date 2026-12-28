@@ -22,6 +22,10 @@ type ServerError struct{ Code, Constraint string }
 
 func (e *ServerError) Error() string { return "SQL server error " + e.Code }
 
+// Connector opens a MySQL or PostgreSQL connection for sql.OpenDB.
+// Dial supplies the transport. A nil TLS callback selects plaintext.
+// Use Query only for read-only statements returning one or two columns.
+// Queries may be retried on disconnect. Writes with RETURNING are unsupported.
 type Connector struct {
 	Dial                     func(context.Context) (net.Conn, error)
 	TLS                      func(context.Context, net.Conn) (net.Conn, error)
@@ -268,6 +272,9 @@ func (*statement) Exec([]driver.Value) (driver.Result, error) { return nil, unsu
 func (*statement) Query([]driver.Value) (driver.Rows, error) { return nil, unsupported }
 
 func (s *statement) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	if len(s.columns) != 0 {
+		return nil, unsupported
+	}
 	if err := s.begin(ctx); err != nil {
 		return nil, err
 	}
@@ -275,6 +282,10 @@ func (s *statement) ExecContext(ctx context.Context, args []driver.NamedValue) (
 }
 
 func (s *statement) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	// Never put a no-result write on the retryable read path.
+	if len(s.columns) == 0 {
+		return nil, unsupported
+	}
 	if err := s.begin(ctx); err != nil {
 		return nil, err
 	}
