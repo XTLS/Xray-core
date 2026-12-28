@@ -607,12 +607,13 @@ func (c *Connection) Input(segments []Segment) {
 }
 
 func (c *Connection) flush() {
+	// The times below may be set after this, so their differences are signed.
 	current := c.Elapsed()
 
 	if c.State() == StateTerminated {
 		return
 	}
-	if c.State() == StateActive && current-atomic.LoadUint32(&c.lastIncomingTime) >= 30000 {
+	if c.State() == StateActive && int32(current-atomic.LoadUint32(&c.lastIncomingTime)) >= 30000 {
 		c.Close()
 	}
 	if c.State() == StateReadyToClose && c.sendingWorker.IsEmpty() {
@@ -623,16 +624,16 @@ func (c *Connection) flush() {
 		errors.LogDebug(context.Background(), "#", c.meta.Conversation, " sending terminating cmd.")
 		c.Ping(current, CommandTerminate)
 
-		if current-atomic.LoadUint32(&c.stateBeginTime) > 8000 {
+		if int32(current-atomic.LoadUint32(&c.stateBeginTime)) > 8000 {
 			c.SetState(StateTerminated)
 		}
 		return
 	}
-	if c.State() == StatePeerTerminating && current-atomic.LoadUint32(&c.stateBeginTime) > 4000 {
+	if c.State() == StatePeerTerminating && int32(current-atomic.LoadUint32(&c.stateBeginTime)) > 4000 {
 		c.SetState(StateTerminating)
 	}
 
-	if c.State() == StateReadyToClose && current-atomic.LoadUint32(&c.stateBeginTime) > 15000 {
+	if c.State() == StateReadyToClose && int32(current-atomic.LoadUint32(&c.stateBeginTime)) > 15000 {
 		c.SetState(StateTerminating)
 	}
 
