@@ -148,14 +148,16 @@ func (h *Handler) applyRules(qType dnsmessage.Type, domain string) (RuleAction, 
 	return RuleAction_Return, dnsmessage.RCodeSuccess
 }
 
+func (h *Handler) Name() string {
+	return "dns"
+}
+
 // Process implements proxy.Outbound.
 func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+	ob := session.OutboundFromContext(ctx)
 	if !ob.Target.IsValid() {
 		return errors.New("invalid outbound")
 	}
-	ob.Name = "dns"
 
 	srcNetwork := ob.Target.Network
 

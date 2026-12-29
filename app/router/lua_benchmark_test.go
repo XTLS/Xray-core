@@ -17,7 +17,7 @@ import (
 func benchmarkRouteContext(target net.Destination) *Context {
 	ctx := session.ContextWithInbound(context.Background(), &session.Inbound{Tag: "in", Source: net.TCPDestination(net.LocalHostIP, 1234), Local: net.TCPDestination(net.LocalHostIP, 5678)})
 	ctx = session.ContextWithContent(ctx, &session.Content{Protocol: "tls"})
-	return ContextFromSession(session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: target}}))
+	return ContextFromSession(session.ContextWithOutbound(ctx, &session.Outbound{Target: target}))
 }
 
 func benchmarkRouteState(b *testing.B, r *Router, script string) *lua.LState {

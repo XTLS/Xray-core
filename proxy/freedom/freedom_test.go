@@ -24,9 +24,9 @@ func TestUnconditionalBlockFastPath(t *testing.T) {
 			}}}, nil); err != nil {
 				t.Fatal(err)
 			}
-			ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
+			ctx := session.ContextWithOutbound(context.Background(), &session.Outbound{
 				Target: net.Destination{Network: network, Address: net.DomainAddress("blocked.invalid"), Port: 443},
-			}})
+			})
 			var output bytes.Buffer
 			link := &buf.Link{
 				Reader: buf.NewReader(bytes.NewReader(nil)),

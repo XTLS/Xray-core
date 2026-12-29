@@ -74,7 +74,7 @@ func TestVisionWriterSwitchesOnBackToBackRecords(t *testing.T) {
 		state.IsTLS, state.IsTLS12orAbove, state.EnableXtls = true, true, true
 
 		padded, raw := &recordWriter{}, &recordConn{}
-		w := NewVisionWriter(padded, state, true, context.Background(), raw, nil, nil)
+		w := NewVisionWriter(padded, state, true, context.Background(), raw, nil)
 		for i, j := 0, 0; i < len(c.stream); j++ {
 			n := 65536
 			if j < len(c.batches) {

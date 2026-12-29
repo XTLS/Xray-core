@@ -22,7 +22,7 @@ func withBackground() *Context {
 }
 
 func withOutbound(outbound *session.Outbound) *Context {
-	return ContextFromSession(session.ContextWithOutbounds(context.Background(), []*session.Outbound{outbound}))
+	return ContextFromSession(session.ContextWithOutbound(context.Background(), outbound))
 }
 
 func withInbound(inbound *session.Inbound) *Context {

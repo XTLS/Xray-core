@@ -42,8 +42,7 @@ const (
 
 // NewSession prepares initiating metadata before any physical admission lock.
 func NewSession(ctx context.Context, link *buf.Link) *Session {
-	outbounds := session.OutboundsFromContext(ctx)
-	target := outbounds[len(outbounds)-1].Target
+	target := session.OutboundFromContext(ctx).Target
 	s := &Session{
 		input: link.Reader, output: link.Writer, target: target,
 		globalID: xudp.GetGlobalID(ctx), first: true,

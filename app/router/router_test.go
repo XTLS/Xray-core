@@ -47,9 +47,9 @@ func TestSimpleRouter(t *testing.T) {
 	r := new(Router)
 	common.Must(r.Init(context.TODO(), config, mockDNS, mockHs, nil))
 
-	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
+	ctx := session.ContextWithOutbound(context.Background(), &session.Outbound{
 		Target: net.TCPDestination(net.DomainAddress("example.com"), 80),
-	}})
+	})
 	route, err := r.PickRoute(ContextFromSession(ctx))
 	common.Must(err)
 	if tag := route.OutboundTag; tag != "test" {
@@ -86,9 +86,9 @@ func TestSimpleBalancer(t *testing.T) {
 	r := new(Router)
 	common.Must(r.Init(context.TODO(), config, mockDNS, mockHs, nil))
 
-	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
+	ctx := session.ContextWithOutbound(context.Background(), &session.Outbound{
 		Target: net.TCPDestination(net.DomainAddress("example.com"), 80),
-	}})
+	})
 	route, err := r.PickRoute(ContextFromSession(ctx))
 	common.Must(err)
 	if tag := route.OutboundTag; tag != "test" {
@@ -175,9 +175,9 @@ func TestIPOnDemand(t *testing.T) {
 	r := new(Router)
 	common.Must(r.Init(context.TODO(), config, mockDNS, nil, nil))
 
-	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
+	ctx := session.ContextWithOutbound(context.Background(), &session.Outbound{
 		Target: net.TCPDestination(net.DomainAddress("example.com"), 80),
-	}})
+	})
 	input := ContextFromSession(ctx)
 	route, err := r.PickRoute(input)
 	common.Must(err)
@@ -226,9 +226,9 @@ func TestIPIfNonMatchDomain(t *testing.T) {
 	r := new(Router)
 	common.Must(r.Init(context.TODO(), config, mockDNS, nil, nil))
 
-	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
+	ctx := session.ContextWithOutbound(context.Background(), &session.Outbound{
 		Target: net.TCPDestination(net.DomainAddress("example.com"), 80),
-	}})
+	})
 	route, err := r.PickRoute(ContextFromSession(ctx))
 	common.Must(err)
 	if tag := route.OutboundTag; tag != "test" {
@@ -265,9 +265,9 @@ func TestIPIfNonMatchIP(t *testing.T) {
 	r := new(Router)
 	common.Must(r.Init(context.TODO(), config, mockDNS, nil, nil))
 
-	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
+	ctx := session.ContextWithOutbound(context.Background(), &session.Outbound{
 		Target: net.TCPDestination(net.LocalHostIP, 80),
-	}})
+	})
 	route, err := r.PickRoute(ContextFromSession(ctx))
 	common.Must(err)
 	if tag := route.OutboundTag; tag != "test" {
@@ -388,7 +388,7 @@ end`)
 	}
 	defer instance.Close()
 	r := instance.Router
-	route, err := r.PickRoute(ContextFromSession(session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: net.TCPDestination(net.DomainAddress("example.com"), 80)}})))
+	route, err := r.PickRoute(ContextFromSession(session.ContextWithOutbound(context.Background(), &session.Outbound{Target: net.TCPDestination(net.DomainAddress("example.com"), 80)})))
 	if err != nil || route.OutboundTag != "direct" || route.RuleTag != "outer-route" {
 		t.Fatalf("nested DNS routing = %v, %v", route, err)
 	}

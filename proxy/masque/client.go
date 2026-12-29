@@ -104,14 +104,15 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	return c, nil
 }
 
+func (c *Client) Name() string {
+	return "masque"
+}
+
 func (c *Client) Process(ctx context.Context, link *buf.Link) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+	ob := session.OutboundFromContext(ctx)
 	if !ob.Target.IsValid() {
 		return errors.New("target not specified")
 	}
-	ob.Name = "masque"
-	ob.CanSpliceCopy = 3
 
 	xmuxClient, t, err := c.getTunnel(ctx)
 	if err != nil {

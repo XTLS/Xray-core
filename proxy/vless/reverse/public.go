@@ -66,7 +66,7 @@ func (p *PublicEndpoint) Dispatch(ctx context.Context, link *buf.Link) {
 func (p *PublicEndpoint) Accept(ctx context.Context, link *buf.Link) error {
 	client := multiplex.NewClientWorker(ctx, *link, multiplex.ClientStrategy{})
 	target := net.UDPDestination(net.DomainAddress(internalDomain), 0)
-	controlCtx := session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: target}})
+	controlCtx := session.ContextWithOutbound(ctx, &session.Outbound{Target: target})
 	s := multiplex.NewSession(controlCtx, &buf.Link{Writer: buf.Discard})
 	if !client.TryAdmit(controlCtx, s) {
 		client.Close()
@@ -114,8 +114,7 @@ func (p *PublicEndpoint) Close() error {
 }
 
 func (p *PublicEndpoint) HandleConnection(ctx context.Context, link *buf.Link) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+	ob := session.OutboundFromContext(ctx)
 	if ob == nil {
 		return errors.New("outbound metadata not found")
 	}
