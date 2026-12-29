@@ -339,7 +339,7 @@ func TestXDriveRedisConfig(t *testing.T) {
 	}
 }
 
-func TestXDriveSQLConfig(t *testing.T) {
+func TestXDriveDBConfig(t *testing.T) {
 	var config XDriveConfig
 	if err := json.Unmarshal([]byte(`{
 		"service":"db", "remoteFolder":"test", "secrets":["user","pass"],
