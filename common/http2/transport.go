@@ -1970,6 +1970,11 @@ func (cc *ClientConn) countReadFrameError(err error) {
 	f("read_frame_other")
 }
 
+// settingsTimeout is how long to wait for the first frame of a server, which may be blocked after the TLS handshake.
+const settingsTimeout = 10 * time.Second
+
+var errNoSettings = errors.New("http2: the server sent no SETTINGS")
+
 func (rl *clientConnReadLoop) run() error {
 	cc := rl.cc
 	gotSettings := false
@@ -1978,6 +1983,8 @@ func (rl *clientConnReadLoop) run() error {
 	if readIdleTimeout != 0 {
 		t = time.AfterFunc(readIdleTimeout, cc.healthCheck)
 	}
+	settingsTimer := time.AfterFunc(settingsTimeout, func() { cc.closeForError(errNoSettings) })
+	defer settingsTimer.Stop()
 	for {
 		f, err := cc.fr.ReadFrame()
 		if t != nil {
@@ -2007,6 +2014,7 @@ func (rl *clientConnReadLoop) run() error {
 				return ConnectionError(ErrCodeProtocol)
 			}
 			gotSettings = true
+			settingsTimer.Stop()
 		}
 
 		switch f := f.(type) {

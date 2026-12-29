@@ -3,10 +3,14 @@ package http2
 import (
 	"context"
 	"crypto/tls"
+	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -67,4 +71,16 @@ func TestCloseIdleConnectionsInUse(t *testing.T) {
 			t.Errorf("request started before %v: the connection is still open", started)
 		}
 	}
+}
+
+func TestServerWithoutSettings(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		go io.Copy(io.Discard, server)
+		tr := &Transport{Browser: Chromium, DialTLSContext: func(context.Context, string, string, *tls.Config) (net.Conn, error) { return client, nil }}
+		req, _ := http.NewRequest("GET", "https://example.com/", nil)
+		if _, err := tr.RoundTrip(req); !errors.Is(err, errNoSettings) {
+			t.Error(err)
+		}
+	})
 }
