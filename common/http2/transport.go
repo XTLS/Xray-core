@@ -1103,6 +1103,7 @@ func (cc *ClientConn) internalRoundTrip(req *http.Request, streamf func(*clientS
 //
 // It sends the request and performs post-request cleanup (closing Request.Body, etc.).
 func (cs *clientStream) doRequest(req *http.Request, streamf func(*clientStream)) {
+	defer context.AfterFunc(cs.ctx, func() { cs.abortStream(cs.ctx.Err()) })() // writeRequestBody may block
 	err := cs.writeRequest(req, streamf)
 	cs.cleanupWriteRequest(err)
 }

@@ -84,3 +84,26 @@ func TestServerWithoutSettings(t *testing.T) {
 		}
 	})
 }
+
+func TestCancelWithBlockedUpload(t *testing.T) {
+	s := serve(t, nil, func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	tr := &Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	defer tr.CloseIdleConnections()
+	ctx, cancel := context.WithCancel(t.Context())
+	upload, w := io.Pipe()
+	defer w.Close()
+	req, _ := http.NewRequestWithContext(ctx, "POST", s.URL, upload)
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(5*time.Second, func() { w.Close() })
+	cancel()
+	start := time.Now()
+	if _, err := resp.Body.Read(make([]byte, 1)); err == nil || time.Since(start) > 4*time.Second {
+		t.Error("the response ended after ", time.Since(start), " with ", err)
+	}
+}
