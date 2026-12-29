@@ -346,7 +346,7 @@ func (c *Client) setUpHTTPTunnel(ctx context.Context, dest net.Destination, targ
 	case "", "http/1.1":
 		return connectHTTP1(rawConn)
 	case "h2":
-		t := http2.Transport{Browser: browser, DisableCompression: true, IdleConnTimeout: net.ConnIdleTimeout}
+		t := http2.Transport{Browser: browser, DisableCompression: true, IdleConnTimeout: net.ConnIdleTimeout, ReadIdleTimeout: tls.BrowserKeepAlivePeriod(browser)}
 		h2clientConn, err := t.NewClientConn(rawConn)
 		if err != nil {
 			rawConn.Close()
