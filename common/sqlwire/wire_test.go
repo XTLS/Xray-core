@@ -120,8 +120,9 @@ func testCancelLogin(t *testing.T, postgres bool) {
 	defer client.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	connector := Connector{Postgres: postgres,
-		User: "test", Password: "test", Database: "test",
+	connector := Connector{
+		Postgres: postgres,
+		User:     "test", Password: "test", Database: "test",
 		Dial: func(context.Context) (net.Conn, error) { return client, nil },
 	}
 	done := make(chan error, 1)
