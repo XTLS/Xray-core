@@ -24,6 +24,7 @@ import (
 	"github.com/apernet/quic-go/http3"
 	"github.com/apernet/quic-go/quicvarint"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/masque/connectip"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -292,10 +293,15 @@ func TestDialWarpHTTP3(t *testing.T) {
 }
 
 func TestDialWarpHTTP2(t *testing.T) {
-	for _, alpn := range []string{http2.NextProtoTLS, ""} {
-		t.Run(map[string]string{http2.NextProtoTLS: "h2 ALPN", "": "no ALPN"}[alpn], func(t *testing.T) {
+	for _, test := range []struct{ name, alpn, fingerprint, userAgent string }{
+		{"h2 ALPN", http2.NextProtoTLS, "", utils.ChromeUA},
+		{"no ALPN", "", "", utils.ChromeUA},
+		{"firefox", http2.NextProtoTLS, "firefox", utils.FirefoxUA},
+		{"safari", http2.NextProtoTLS, "safari", utils.SafariUA},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			key, der := newWarpKey(t)
-			serverTLS, serverKey, _ := warpServerTLS(t, &key.PublicKey, alpn)
+			serverTLS, serverKey, _ := warpServerTLS(t, &key.PublicKey, test.alpn)
 
 			sent := make(chan []byte, 1)
 			replies := make(chan []byte, 2)
@@ -304,6 +310,8 @@ func TestDialWarpHTTP2(t *testing.T) {
 				switch {
 				case r.Method != http.MethodConnect, r.ProtoMajor != 2, r.Host != WarpHost+":443":
 					t.Errorf("unexpected request %s %s %s", r.Method, r.Proto, r.Host)
+				case r.UserAgent() != test.userAgent:
+					t.Errorf("unexpected User-Agent %s", r.UserAgent())
 				case r.Header.Get("Cf-Connect-Proto") != "cf-connect-ip", r.Header.Get("Pq-Enabled") != "false":
 					t.Errorf("unexpected headers %v", r.Header)
 				case r.Header.Get("Capsule-Protocol") != "", r.Header.Get(":protocol") != "":
@@ -350,7 +358,9 @@ func TestDialWarpHTTP2(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			dest := net.TCPDestination(net.LocalHostIP, net.Port(ln.Addr().(*gonet.TCPAddr).Port))
-			conn, err := Dial(ctx, dest, warpStreamSettings(der, serverKey, http2.NextProtoTLS))
+			settings := warpStreamSettings(der, serverKey, http2.NextProtoTLS)
+			settings.SecuritySettings.(*tls.Config).Fingerprint = test.fingerprint
+			conn, err := Dial(ctx, dest, settings)
 			if err != nil {
 				t.Fatal(err)
 			}

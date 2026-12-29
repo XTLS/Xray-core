@@ -13,6 +13,7 @@ import (
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/transport/internet"
@@ -21,7 +22,6 @@ import (
 	"github.com/xtls/xray-core/transport/internet/masque/connectip"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
-	"golang.org/x/net/http2"
 )
 
 const (
@@ -116,7 +116,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	}
 	conn, err := establish(ctx, client, quicConn{qconn}, func() {
 		qconn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeRequestCanceled), "")
-	}, config, authority(config, gotlsConfig.ServerName, dest.Port))
+	}, config, authority(config, gotlsConfig.ServerName, dest.Port), "chrome")
 	if err != nil {
 		qconn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 		return nil, err
@@ -154,11 +154,18 @@ func dialHTTP2(ctx context.Context, dest net.Destination, streamSettings *intern
 		return nil, errors.New("the server negotiated ", strconv.Quote(protocol), " instead of h2")
 	}
 
+	browser, userAgent := tls.GetBrowser(tlsConfig.Fingerprint)
 	keepAlivePeriod := config.keepAlivePeriod()
 	if keepAlivePeriod == 0 {
-		keepAlivePeriod = net.ChromeH2KeepAlivePeriod
+		keepAlivePeriod = tls.BrowserKeepAlivePeriod(browser)
 	}
-	cc, err := newHTTP2ClientConn(conn, keepAlivePeriod)
+	transport := &http2.Transport{
+		Browser:            browser,
+		DisableCompression: true,
+		ReadIdleTimeout:    max(keepAlivePeriod, 0),
+		MaxWindowUpdate:    1 << 20, // the server drops packets while it waits for the window
+	}
+	cc, err := transport.NewClientConn(conn)
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -167,7 +174,7 @@ func dialHTTP2(ctx context.Context, dest net.Destination, streamSettings *intern
 	if config.Warp != nil {
 		client = connectip.NewCloudflareHTTP2ClientConn(cc)
 	}
-	mconn, err := establish(ctx, client, cc, func() { cc.Close() }, config, authority(config, gotlsConfig.ServerName, dest.Port))
+	mconn, err := establish(ctx, client, conn, func() { cc.Close() }, config, authority(config, gotlsConfig.ServerName, dest.Port), userAgent)
 	if err != nil {
 		cc.Close()
 		return nil, err
@@ -179,7 +186,7 @@ type tunnelClient interface {
 	Dial(*connectip.Request) (*connectip.Conn, *http.Response, error)
 }
 
-func establish(ctx context.Context, client tunnelClient, hconn httpConn, abort func(), config *Config, host string) (*Conn, error) {
+func establish(ctx context.Context, client tunnelClient, hconn httpConn, abort func(), config *Config, host, userAgent string) (*Conn, error) {
 	stop := context.AfterFunc(ctx, abort)
 	defer stop()
 
@@ -188,6 +195,7 @@ func establish(ctx context.Context, client tunnelClient, hconn httpConn, abort f
 		return nil, err
 	}
 	header := req.Header()
+	header.Set("User-Agent", userAgent)
 	for k, v := range config.Headers {
 		header.Set(k, v)
 	}
@@ -292,9 +300,6 @@ func authority(config *Config, serverName string, port net.Port) string {
 }
 
 func setUserAgent(header http.Header) {
-	if _, ok := header["User-Agent"]; !ok {
-		header.Set("User-Agent", "chrome")
-	}
 	switch header.Get("User-Agent") {
 	case "":
 		header["User-Agent"] = nil

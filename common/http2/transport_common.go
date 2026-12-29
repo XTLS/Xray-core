@@ -104,6 +104,9 @@ type Transport struct {
 	// the priority of requests and the order of headers. What is set in HTTP2 still applies.
 	Browser Browser
 
+	// MaxWindowUpdate, if set, gives windows back at least this often, more often than the browser does.
+	MaxWindowUpdate int32
+
 	// MaxHeaderListSize is the http2 SETTINGS_MAX_HEADER_LIST_SIZE to
 	// send in the initial settings frame. It is how many bytes
 	// of response headers are allowed. Unlike the http2 spec, zero here

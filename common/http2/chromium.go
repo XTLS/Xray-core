@@ -61,15 +61,19 @@ func (conf *http2Config) defaultConnWindow(window int32) {
 
 // hold is how much of the window of a stream or the connection is kept before it is given back, 0 is as x/net has it.
 func (t *Transport) hold(window int32, conn bool) int32 {
+	var hold int32
 	switch t.Browser {
 	case Chromium:
-		return chromiumHold(window)
+		hold = chromiumHold(window)
 	case Firefox:
-		return firefoxHold(window)
+		hold = firefoxHold(window)
 	case Safari:
-		return safariHold(window, conn)
+		hold = safariHold(window, conn)
 	}
-	return 0
+	if t.MaxWindowUpdate > 0 {
+		hold = min(hold, t.MaxWindowUpdate)
+	}
+	return hold
 }
 
 // chromiumSettings returns the settings in the order of Chromium. MAX_FRAME_SIZE is only there if it is not the default.
