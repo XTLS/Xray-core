@@ -85,6 +85,32 @@ func TestServerWithoutSettings(t *testing.T) {
 	})
 }
 
+func TestTimedOutDialIsNotRepeated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dials := 0
+		tr := &Transport{DialTLSContext: func(ctx context.Context, _, _ string, _ *tls.Config) (net.Conn, error) {
+			dials++
+			ctx, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}
+		var wg sync.WaitGroup
+		for range 100 {
+			wg.Go(func() {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				req, _ := http.NewRequestWithContext(ctx, "GET", "https://example.com/", nil)
+				tr.RoundTrip(req)
+			})
+		}
+		wg.Wait()
+		if dials != 1 {
+			t.Error(dials, " dials")
+		}
+	})
+}
+
 func TestCancelWithBlockedUpload(t *testing.T) {
 	s := serve(t, nil, func(w http.ResponseWriter, r *http.Request) {
 		w.(http.Flusher).Flush()
