@@ -24,6 +24,7 @@ func pgMessage(b []byte, tag byte, body []byte) []byte {
 	}
 	return append(pgBE.AppendUint32(b, uint32(len(body)+4)), body...)
 }
+
 func (p *postgres) pgSend(tag byte, body []byte) error {
 	if len(body) > maxFrame-4 {
 		return errProtocol
