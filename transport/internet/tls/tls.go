@@ -290,7 +290,7 @@ var PresetFingerprints = map[string]*utls.ClientHelloID{
 	"chrome":           &utls.HelloChrome_Auto,
 	"firefox":          &utls.HelloFirefox_Auto,
 	"safari":           &utls.HelloSafari_Auto,
-	"ios":              &utls.HelloIOS_Auto,
+	"ios":              &utls.HelloSafari_Auto, // the same on iPhone, HelloIOS_Auto is iOS 14
 	"android":          &utls.HelloAndroid_11_OkHttp,
 	"edge":             &utls.HelloEdge_Auto,
 	"360":              &utls.Hello360_Auto,
