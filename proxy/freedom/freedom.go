@@ -29,6 +29,7 @@ import (
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/proxy/internal/udpbuffer"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
@@ -480,6 +481,12 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 		return nil
 	}
 
+	var udpReader buf.Reader
+	if destination.Network == net.Network_UDP {
+		var stop func()
+		udpReader, stop = udpbuffer.Wrap(conn, output, NewPacketReader(conn, h, defaultRule, UDPOverride, destination))
+		defer stop()
+	}
 	responseDone := func() error {
 		defer timer.SetTimeout(plcy.Timeouts.UplinkOnly)
 		if destination.Network == net.Network_TCP && useSplice.Load() && proxy.IsRAWTransportWithoutSecurity(conn) { // it would be tls conn in special use case of MITM, we need to let link handle traffic
@@ -495,7 +502,7 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 		if destination.Network == net.Network_TCP {
 			reader = buf.NewReader(conn)
 		} else {
-			reader = NewPacketReader(conn, h, defaultRule, UDPOverride, destination)
+			reader = udpReader
 		}
 		if err := buf.Copy(reader, output, buf.UpdateActivity(timer)); err != nil {
 			return errors.New("failed to process response").Base(err)

@@ -178,7 +178,7 @@ func (s *Session) closeLocked(x *inboundFlow, failed, local bool) {
 					x.requestErr = io.EOF
 				}
 				x.responseErr = io.ErrClosedPipe
-				x.response = buf.ReleaseMulti(x.response)
+				x.discardResponses()
 				x.responseWake.Broadcast()
 			} else {
 				x.Expire = time.Now().Add(time.Minute)

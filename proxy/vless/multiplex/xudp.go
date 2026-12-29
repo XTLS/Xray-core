@@ -18,10 +18,13 @@ import (
 // packet response mailbox retains native bytes until the physical sender claims them.
 // Locks nest association map -> flow -> one carrier; I/O is outside them.
 type inboundFlow struct {
-	access sync.Mutex
+	packetWindow int
+	recovery     *recovery
+	access       sync.Mutex
 
 	requestWake, responseWake sync.Cond
 	request, response         buf.MultiBuffer
+	responseBytes             int64 // bytes still owned by response under access
 	requestErr, responseErr   error
 	uplinkCounter             stats.Counter
 	uplinkPending             int64
@@ -133,15 +136,138 @@ func (x *inboundFlow) Interrupt() {
 	x.access.Unlock()
 }
 
+// A fallback removes the optional packet window. Thousands of small
+// packets can then fit inside the original byte limit. Bound the initial
+// release rate for that flow only. No timer owns packets or a binding.
+const (
+	recoveryThreshold = 1024
+	recoveryBatch     = 20
+	recoveryInterval  = time.Millisecond
+	recoveryLimit     = 600 * time.Millisecond
+)
+
+// Fields are protected by inboundFlow.access. room is immutable.
+type recovery struct {
+	room      func() bool
+	next, end time.Time
+	sent      int
+	held      bool
+}
+
+// This runs under the usual logical locks after the sender has claimed
+// a DATA turn. Only remove this flow from the ready set. No waiting or
+// network operations here, in particular none under the physical lock.
+func (x *inboundFlow) afterTurn(n int) {
+	p := x.recovery
+	if p == nil {
+		return
+	}
+	if p.end.IsZero() {
+		if len(x.response) < recoveryThreshold {
+			if len(x.response) == 0 {
+				x.recovery = nil
+			}
+			return
+		}
+		p.next = time.Now()
+		p.end = p.next.Add(recoveryLimit)
+	}
+	if len(x.response) < 2*recoveryBatch {
+		x.recovery = nil
+		return
+	}
+	p.sent += n
+	if p.sent < recoveryBatch {
+		return
+	}
+	p.sent = 0
+	now := time.Now()
+	if !now.Before(p.end) {
+		x.recovery = nil
+		return
+	}
+	if now.Sub(p.next) >= recoveryInterval {
+		p.next = now
+		return
+	}
+	p.next = p.next.Add(recoveryInterval)
+	if wait := p.next.Sub(now); wait > 0 {
+		p.held = true
+		time.AfterFunc(wait, func() { x.resumeResponse(p) })
+	}
+}
+
+// Probe the original socket outside all locks. A rebind may have
+// replaced the carrier since the timer was armed. Never schedule an old
+// session or let an expired timer reopen a newer gate.
+func (x *inboundFlow) resumeResponse(p *recovery) {
+	safe := p.room()
+	x.access.Lock()
+	defer x.access.Unlock()
+	if p != x.recovery {
+		return
+	}
+	p.held = false
+	if !safe {
+		x.recovery = nil
+	}
+	x.scheduleResponse()
+}
+
+func (x *inboundFlow) scheduleResponse() {
+	if s := x.binding; s != nil {
+		s.parent.Lock()
+		s.parent.scheduleLocked(s)
+		s.parent.Unlock()
+	}
+}
+
+// discardResponses is called with access held. All terminal paths
+// must return both buffer ownership and the corresponding byte credit.
+func (x *inboundFlow) discardResponses() {
+	x.response = buf.ReleaseMulti(x.response)
+	x.responseBytes = 0
+}
+
 type flowOutput struct{ *inboundFlow }
+
+// RestoreByteWindow restores the byte policy and wakes any writer on
+// the optional packet window, even while the transport is stalled.
+func (w *flowOutput) RestoreByteWindow(room func() bool) {
+	w.access.Lock()
+	if room != nil && w.recovery == nil {
+		w.recovery = &recovery{room: room}
+	}
+	w.packetWindow = 0
+	w.responseWake.Broadcast()
+	w.access.Unlock()
+}
+
+// SetPacketWindow limits queued packets in addition to the configured byte limit.
+func (w *flowOutput) SetPacketWindow(n int) {
+	w.access.Lock()
+	old := w.packetWindow
+	w.packetWindow = n
+	if p := w.recovery; p != nil {
+		w.recovery = nil
+		if p.held {
+			w.scheduleResponse()
+		}
+	}
+	if old > 0 && (n == 0 || n > old) {
+		w.responseWake.Broadcast()
+	}
+	w.access.Unlock()
+}
 
 func (w *flowOutput) Interrupt()   { w.finish(true) }
 func (w *flowOutput) Close() error { w.finish(false); return nil }
 func (x *inboundFlow) finish(abort bool) {
 	x.access.Lock()
+	x.recovery = nil
 	if abort {
 		x.responseErr = io.ErrClosedPipe
-		x.response = buf.ReleaseMulti(x.response)
+		x.discardResponses()
 	} else if x.responseErr == nil {
 		x.responseErr = io.EOF
 	}
@@ -175,7 +301,8 @@ func (w *flowOutput) WriteMultiBuffer(data buf.MultiBuffer) error {
 	x := w.inboundFlow
 	x.access.Lock()
 	defer x.access.Unlock()
-	for x.responseErr == nil && x.limit >= 0 && x.response.Len() > x.limit {
+	for x.responseErr == nil && ((x.limit >= 0 && x.responseBytes > int64(x.limit)) ||
+		(x.packetWindow > 0 && len(x.response) >= x.packetWindow)) {
 		x.responseWake.Wait()
 	}
 	if x.responseErr != nil {
@@ -186,23 +313,22 @@ func (w *flowOutput) WriteMultiBuffer(data buf.MultiBuffer) error {
 		buf.ReleaseMulti(data)
 		return nil
 	}
+	for _, b := range data {
+		x.responseBytes += int64(b.Len())
+	}
 	if len(x.response) == 0 {
 		x.response = data
 	} else {
 		x.response, _ = buf.MergeMulti(x.response, data)
 	}
-	if s := x.binding; s != nil {
-		s.parent.Lock()
-		s.parent.scheduleLocked(s)
-		s.parent.Unlock()
-	}
+	x.scheduleResponse()
 	return nil
 }
 
 // packetReady is checked with the flow and carrier locked.
 func (s *Session) packetReady() bool {
 	x := s.flow
-	return x != nil && x.binding == s &&
+	return x != nil && x.binding == s && (x.recovery == nil || !x.recovery.held) &&
 		(s.phase == outputOpen && (len(x.response) != 0 || x.responseErr != nil) ||
 			s.phase == outputStarting && x.requestErr == nil && len(x.response) != 0)
 }
@@ -242,6 +368,10 @@ func (c *carrier) responseTurn(id uint16, s *Session) (buf.MultiBuffer, bool) {
 	n := min(4, len(x.response))
 	data := x.response[:n:n]
 	x.response = x.response[n:]
+	for _, b := range data {
+		x.responseBytes -= int64(b.Len())
+	}
+	x.afterTurn(n)
 	if len(x.response) == 0 {
 		x.response = nil
 	}
@@ -317,7 +447,7 @@ func (w *ServerWorker) bindXUDP(ctx context.Context, meta *FrameMetadata, reader
 			s.closeLocked(x, false, false)
 			if retry {
 				x.responseErr = io.ErrClosedPipe
-				x.response = buf.ReleaseMulti(x.response)
+				x.discardResponses()
 				x.responseWake.Broadcast()
 				delete(XUDPManager.Map, meta.GlobalID)
 			}

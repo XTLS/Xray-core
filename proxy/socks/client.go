@@ -15,6 +15,7 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core/runtime"
+	"github.com/xtls/xray-core/proxy/internal/udpbuffer"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -143,6 +144,8 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		}
 		udpConn = c.parent.WrapStatConn(udpConn)
 		defer udpConn.Close()
+		reader, stop := udpbuffer.Wrap(udpConn, link.Writer, &UDPReader{Reader: udpConn})
+		defer stop()
 		requestFunc = func() error {
 			defer timer.SetTimeout(p.Timeouts.DownlinkOnly)
 			writer := &UDPWriter{Writer: udpConn, Request: request}
@@ -151,7 +154,6 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		responseFunc = func() error {
 			ob.CanSpliceCopy = 1
 			defer timer.SetTimeout(p.Timeouts.UplinkOnly)
-			reader := &UDPReader{Reader: udpConn}
 			return buf.Copy(reader, link.Writer, buf.UpdateActivity(timer))
 		}
 	}

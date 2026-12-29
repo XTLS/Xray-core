@@ -27,3 +27,20 @@ func (w *Writer) Len() int32 {
 func (w *Writer) Interrupt() {
 	w.pipe.Interrupt()
 }
+
+// SetPacketWindow applies an additional packet limit only to blocking
+// pipes. Releasing it must wake a writer already asleep on the lower limit.
+// The configured byte limit and discard behavior never change.
+func (w *Writer) SetPacketWindow(n int) {
+	p := w.pipe
+	p.Lock()
+	wake := false
+	if !p.option.discardOverflow && n >= 0 {
+		wake = p.packetWindow > 0 && (n == 0 || n > p.packetWindow)
+		p.packetWindow = n
+	}
+	p.Unlock()
+	if wake {
+		p.writeSignal.Signal()
+	}
+}

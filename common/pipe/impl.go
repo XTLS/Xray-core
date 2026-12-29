@@ -31,13 +31,14 @@ func (o *pipeOption) isFull(curSize int32) bool {
 
 type pipe struct {
 	sync.Mutex
-	data        buf.MultiBuffer
-	readSignal  *signal.Notifier
-	writeSignal *signal.Notifier
-	done        *done.Instance
-	errChan     chan error
-	option      pipeOption
-	state       state
+	data         buf.MultiBuffer
+	readSignal   *signal.Notifier
+	writeSignal  *signal.Notifier
+	done         *done.Instance
+	errChan      chan error
+	option       pipeOption
+	state        state
+	packetWindow int
 }
 
 var (
@@ -56,7 +57,7 @@ func (p *pipe) Len() int32 {
 func (p *pipe) getState(forRead bool) error {
 	switch p.state {
 	case open:
-		if !forRead && p.option.isFull(p.data.Len()) {
+		if !forRead && ((p.packetWindow > 0 && len(p.data) >= p.packetWindow) || p.option.isFull(p.data.Len())) {
 			return errBufferFull
 		}
 		return nil
