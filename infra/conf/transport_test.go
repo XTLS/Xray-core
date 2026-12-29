@@ -374,19 +374,22 @@ func TestXDriveRejectsUnknownService(t *testing.T) {
 }
 
 func TestXDriveGoogleDriveName(t *testing.T) {
-	for _, service := range []string{"google-drive", "Google Drive"} {
-		config := &XDriveConfig{RemoteFolder: "folder-id", Service: service, Secrets: []string{"a", "b", "c"}}
-		built, err := config.Build()
-		if err != nil {
-			t.Fatalf("%s: %v", service, err)
-		}
-		if got := built.(*xdrive.Config).Service; got != "google-drive" {
-			t.Errorf("%s: service is %q, want google-drive", service, got)
-		}
-		config = &XDriveConfig{RemoteFolder: "folder-id", Service: service, Secrets: []string{"a", "b"}}
-		if _, err := config.Build(); err == nil {
-			t.Errorf("%s: accepted two secrets", service)
-		}
+	config := &XDriveConfig{RemoteFolder: "folder-id", Service: "google-drive", Secrets: []string{"a", "b", "c"}}
+	built, err := config.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := built.(*xdrive.Config).Service; got != "google-drive" {
+		t.Errorf("service is %q, want google-drive", got)
+	}
+	config.Service = "Google Drive"
+	if _, err := config.Build(); err == nil {
+		t.Error("accepted legacy service name")
+	}
+	config.Service = "google-drive"
+	config.Secrets = config.Secrets[:2]
+	if _, err := config.Build(); err == nil {
+		t.Error("accepted two secrets")
 	}
 }
 

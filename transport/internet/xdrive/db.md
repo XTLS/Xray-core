@@ -16,6 +16,12 @@ Point both peers at the same writable database and use one listener per
 }
 ```
 
+In this example, `db.name` selects the MySQL database `xdrive`, while
+`remoteFolder` identifies the link `link-a` within it. Both peers must use
+the same folder. Other links can share the database by using different
+folders. MySQL and PostgreSQL store the folder in `xdrive_objects.folder`;
+Redis encodes it in the key prefix.
+
 | Endpoint | Default port | Database |
 | --- | ---: | --- |
 | `mysql://host[:port]` | 3306 | `db.name` (required) |
