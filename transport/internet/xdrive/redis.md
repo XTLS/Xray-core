@@ -9,17 +9,19 @@ Redis support, the same logical database and the same folder. For example:
   "security": "tls",
   "tlsSettings": { "serverName": "redis.example.org" },
   "xdriveSettings": {
-    "service": "redis",
+    "service": "db",
     "remoteFolder": "link-a",
     "secrets": ["username", "password"],
-    "redis": { "endpoint": "redis.example.org:6379", "db": 0 }
+    "db": { "endpoint": "redis://redis.example.org:6379", "index": 0 }
   }
 }
 ```
 
-Use a host or IP with an optional port (default 6379; bracket IPv6 with a
-port). The database defaults to 0. Use `["password"]` for password-only AUTH.
-Do not put credentials or a URL scheme in the endpoint.
+Use `redis://host[:port]` (default 6379). Bracket IPv6 addresses.
+The logical database (`db.index`) defaults to 0. Use `["password"]` for
+password-only AUTH. Keep credentials out of the endpoint. For MySQL
+and PostgreSQL see [SQL storage](sql.md). Use a fresh folder when
+switching from the unindexed Redis draft; upgrade both peers together.
 
 Like SQL, Redis uses the stream's dial address and TLS settings. Omit the
 outbound address and port to dial the endpoint. A front changes the dial
@@ -34,12 +36,15 @@ from the operator.
 Keys start with `xdrive:{<hex of remoteFolder bytes>}:`. Use a nonempty
 folder of at most 128 bytes. Restrict ACLs to the key prefix. Each direction
 and the session announcements use hashes. A set indexes streams for the
-existing collector. Two fixed Lua scripts keep that index and the direction
-hashes consistent with concurrent cleanup. No database-wide scans or flushes
+existing collector. A sorted set per direction indexes object names
+at score zero. ZRANGEBYLEX starts at the next undelivered WAL sequence
+without scanning retained history. Later names remain visible across gaps.
+Lua scripts update the hash and indexes together and remove both directions
+during session cleanup. No database-wide scans or flushes
 are needed.
 
-Allow AUTH, PING, HSET, HGET, HKEYS, EVAL and SADD. Nonzero databases
-also need SELECT. The listener additionally needs SMEMBERS, HDEL, DEL
+Allow AUTH, PING, HSET, HGET, HKEYS, EVAL, SADD, ZADD and ZRANGEBYLEX. Nonzero databases
+also need SELECT. The listener additionally needs SMEMBERS, HDEL, ZREM, DEL
 and SREM. Use a dedicated database with no eviction. Budget for retained
 downlink data until session cleanup. Cleanup is best effort, not a key TTL.
 
@@ -52,12 +57,12 @@ supported.
 
 ## Testing
 
-Set `XRAY_XDRIVE_REDIS_ENDPOINT`, `XRAY_XDRIVE_REDIS_PASSWORD` and optionally
+Set `XRAY_XDRIVE_REDIS_ENDPOINT` (including `redis://`), `XRAY_XDRIVE_REDIS_PASSWORD` and optionally
 `XRAY_XDRIVE_REDIS_USER` for a disposable instance with database 1 enabled.
 The test uses a random folder and a system-trusted TLS certificate by default.
 Set `XRAY_XDRIVE_REDIS_PLAINTEXT=1` only for an isolated plaintext test.
 
 ```sh
-go test -race ./common/rediswire ./transport/internet/xdrive -count=1
+go test -race ./common/dbwire ./transport/internet/xdrive -count=1
 go test ./infra/conf -run XDrive
 ```

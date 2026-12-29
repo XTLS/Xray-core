@@ -406,8 +406,29 @@ func (r *walReader) run() {
 	}
 }
 
+// %09d is a minimum width. Only a leading zero guarantees that wider
+// sequences sort after the lower bound, including across a gap.
+func walLowerBound(next int64) string {
+	name := objectName("", next, "")[1:]
+	if name[0] != '0' {
+		return ""
+	}
+	return name
+}
+
+// A backend may omit entries below next, but must still report later
+// segments across holes. Only delivery to r.ch advances the cursor.
+type walLister interface {
+	listWAL(ctx context.Context, prefix string, next int64) ([]Entry, error)
+}
+
 func (r *walReader) poll() (advanced, eof bool, err error) {
-	listed, err := r.storage.List(r.ctx, r.prefix)
+	var listed []Entry
+	if l, ok := r.storage.(walLister); ok {
+		listed, err = l.listWAL(r.ctx, r.prefix, r.seq)
+	} else {
+		listed, err = r.storage.List(r.ctx, r.prefix)
+	}
 	if err != nil {
 		return false, false, err
 	}

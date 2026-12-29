@@ -1,6 +1,6 @@
-// Package sqlwire implements only the prepared statements and result types
+// Package dbwire implements the SQL and RESP2 subsets
 // used by XDRIVE. It is not a general SQL driver and has no global registry.
-package sqlwire
+package dbwire
 
 import (
 	"context"

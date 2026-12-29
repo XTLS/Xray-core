@@ -4,91 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"net"
-	"net/url"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
-	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/sqlwire"
-	"github.com/xtls/xray-core/transport/internet"
-	xtls "github.com/xtls/xray-core/transport/internet/tls"
+	"github.com/xtls/xray-core/common/dbwire"
 )
-
-// Accept only an authority. Credentials, database and transport policy are
-// configured separately and never parsed as driver options.
-func sqlEndpoint(raw string) (*url.URL, error) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || strings.ContainsAny(raw, "?#%") || strings.HasSuffix(u.Host, ":") {
-		return nil, errors.New("sql endpoint must be postgres://host[:port] or mysql://host[:port]")
-	}
-	port := u.Port()
-	switch u.Scheme {
-	case "postgres":
-		if port == "" {
-			port = "5432"
-		}
-	case "mysql":
-		if port == "" {
-			port = "3306"
-		}
-	default:
-		return nil, errors.New("unsupported sql endpoint scheme")
-	}
-	p, err := strconv.ParseUint(port, 10, 16)
-	if err != nil || p == 0 || (strings.ContainsAny(u.Host, "[]") && net.ParseIP(u.Hostname()) == nil) || (strings.Contains(u.Hostname(), ":") && !strings.HasPrefix(u.Host, "[")) {
-		return nil, errors.New("invalid sql endpoint")
-	}
-	u.Host = net.JoinHostPort(u.Hostname(), strconv.FormatUint(p, 10))
-	return u, nil
-}
-
-func openSQL(stream *internet.MemoryStreamConfig, u *url.URL, n *SQLConfig, secrets []string) (*sql.DB, error) {
-	dest, err := xnet.ParseDestination("tcp:" + u.Host)
-	if err != nil {
-		return nil, err
-	}
-	if stream == nil {
-		stream = &internet.MemoryStreamConfig{}
-	} else if front := stream.Destination; front != nil && front.Address == xnet.AnyIP && front.Port == 0 {
-		// VLESS represents an omitted outbound address and port as 0.0.0.0:0.
-		stream = new(*stream)
-		stream.Destination = nil
-	}
-	connect := serviceDial(context.Background(), stream, func(_ context.Context, conn net.Conn, _ xnet.Destination) (net.Conn, error) {
-		return conn, nil
-	})
-	c := &sqlwire.Connector{
-		Dial:     func(ctx context.Context) (net.Conn, error) { return connect(ctx, "tcp", u.Host) },
-		Postgres: u.Scheme == "postgres", Database: n.Name,
-		User: secrets[0], Password: secrets[1],
-	}
-	if cfg := xtls.ConfigFromStreamSettings(stream); cfg != nil {
-		secure := cfg.GetTLSConfig(xtls.WithDestination(dest))
-		secure.NextProtos = nil
-		if c.Postgres {
-			secure.NextProtos = []string{"postgresql"}
-		}
-		// The dialect determines when TLS starts. Xray owns SNI, trust and ALPN.
-		c.TLS = func(ctx context.Context, raw net.Conn) (net.Conn, error) {
-			client := xtls.Client(raw, secure).(xtls.Interface)
-			if err := client.HandshakeContext(ctx); err != nil {
-				return nil, err
-			}
-			if c.Postgres && client.NegotiatedProtocol() != "postgresql" {
-				return nil, errors.New("PostgreSQL direct TLS requires postgresql ALPN")
-			}
-			return client, nil
-		}
-	} else if stream.SecurityType != "" || stream.SecuritySettings != nil {
-		return nil, errors.New("SQL transport requires TLS or no security settings")
-	}
-	return sql.OpenDB(c), nil
-}
 
 // Only fixed internal templates use '?' markers, never literals or user SQL.
 // Number them once per prepared statement, not on every execution.
@@ -183,95 +106,11 @@ type sqlStorage struct {
 	*sqlPool
 	folder   string
 	owner    bool
-	options  *SQLConfig
+	options  *DBConfig
 	mu       sync.Mutex
-	hint     int64
 	cache    map[string][]byte
 	revision uint64
 	pending  *sqlDelete
-}
-
-func sqlOptions(c *Config) *SQLConfig {
-	m := c.Sql
-	if m == nil {
-		return nil
-	}
-	n := &SQLConfig{MaxOpenConns: m.GetMaxOpenConns(), MaxIdleConns: m.GetMaxIdleConns()}
-	n.AutoCreateTable = new(m.AutoCreateTable == nil || m.GetAutoCreateTable())
-	n.DeleteBatchSize = m.GetDeleteBatchSize()
-	if n.DeleteBatchSize == 0 {
-		n.DeleteBatchSize = 8
-	}
-	if !m.GetDisablePrefetch() {
-		n.PrefetchCount = m.GetPrefetchCount()
-		if n.PrefetchCount == 0 {
-			n.PrefetchCount = 8
-		}
-		n.PrefetchBytes = m.GetPrefetchBytes()
-		if n.PrefetchBytes == 0 {
-			n.PrefetchBytes = 4 << 20
-		}
-	}
-	if n.MaxOpenConns == 0 {
-		n.MaxOpenConns = 8
-	}
-	if n.MaxIdleConns == 0 {
-		n.MaxIdleConns = min(4, n.MaxOpenConns)
-	}
-
-	n.Name = m.Name
-	n.Endpoint = m.Endpoint
-	if u, err := sqlEndpoint(m.Endpoint); err == nil {
-		n.Endpoint = u.String()
-	}
-	return n
-}
-
-func ValidateSQLConfig(c *Config) error {
-	if c == nil || c.Sql == nil {
-		return errors.New("missing sql configuration")
-	}
-	if len(c.Secrets) != 2 || c.Secrets[0] == "" || c.Secrets[1] == "" || strings.ContainsRune(c.Secrets[0], 0) || strings.ContainsRune(c.Secrets[1], 0) {
-		return errors.New("sql needs a username and password in secrets")
-	}
-	if len(c.RemoteFolder) == 0 || len(c.RemoteFolder) > 128 || !utf8.ValidString(c.RemoteFolder) || strings.ContainsRune(c.RemoteFolder, 0) {
-		return errors.New("sql needs a 1-128 byte UTF-8 remoteFolder without NUL")
-	}
-	if strings.TrimSpace(c.Sql.GetName()) == "" || strings.ContainsRune(c.Sql.GetName(), 0) {
-		return errors.New("sql needs a database")
-	}
-	if _, err := sqlEndpoint(c.Sql.GetEndpoint()); err != nil {
-		return err
-	}
-	n := sqlOptions(c)
-	if n.DeleteBatchSize > 64 {
-		return errors.New("sql deleteBatchSize must not exceed 64")
-	}
-	if n.PrefetchCount > 32 || n.PrefetchBytes > 8<<20 || n.PrefetchBytes < n.PrefetchCount {
-		return errors.New("sql prefetch requires at most 32 segments and up to 8 MiB, with at least one byte per segment")
-	}
-	if n.MaxOpenConns > 128 || n.MaxIdleConns > n.MaxOpenConns {
-		return errors.New("sql requires maxIdleConns <= maxOpenConns <= 128")
-	}
-	return nil
-}
-
-func newSQLStorage(stream *internet.MemoryStreamConfig, c *Config) (backend, error) {
-	if err := ValidateSQLConfig(c); err != nil {
-		return nil, err
-	}
-	n := sqlOptions(c)
-	u, _ := sqlEndpoint(n.Endpoint)
-	db, err := openSQL(stream, u, n, c.Secrets)
-	if err != nil {
-		return nil, err
-	}
-	pool := &sqlPool{db: db, postgres: u.Scheme == "postgres", statements: make(map[string]*sql.Stmt)}
-	db.SetMaxOpenConns(int(n.MaxOpenConns))
-	db.SetMaxIdleConns(int(n.MaxIdleConns))
-	db.SetConnMaxIdleTime(time.Minute)
-	db.SetConnMaxLifetime(10 * time.Minute)
-	return &sqlStorage{sqlPool: pool, folder: c.RemoteFolder, owner: true, options: n}, nil
 }
 
 // storageOwner retains the root until all sessions have been released.
@@ -315,7 +154,7 @@ func (s *sqlStorage) createMissingTable(ctx context.Context, cause error) error 
     payload BYTEA NOT NULL,
     PRIMARY KEY (folder, dir, name)
 )`
-	var e *sqlwire.ServerError
+	var e *dbwire.ServerError
 	if !errors.As(cause, &e) || (s.postgres && e.Code != "42P01") || (!s.postgres && e.Code != "1146") {
 		return cause
 	}
@@ -333,7 +172,7 @@ func (s *sqlStorage) createMissingTable(ctx context.Context, cause error) error 
 	_, err := s.db.ExecContext(ctx, ddl)
 	// Two peers can race in PostgreSQL's catalog even with IF NOT EXISTS.
 	// Retry the original operation once; it still fails if the table is absent.
-	var pg *sqlwire.ServerError
+	var pg *dbwire.ServerError
 	if s.postgres && errors.As(err, &pg) && (pg.Code == "42P07" || (pg.Code == "23505" && pg.Constraint == "pg_type_typname_nsp_index")) {
 		return nil
 	}
@@ -367,11 +206,6 @@ func (s *sqlStorage) Get(ctx context.Context, path string) ([]byte, error) {
 			return nil, err
 		}
 		s.mu.Lock()
-		// Concurrent Get calls may finish out of order. This is only a
-		// prefetch hint, never a lower bound on the names returned by List.
-		if seq, ok := parseEntry(name); ok {
-			s.hint = max(s.hint, seq+1)
-		}
 		data := s.cache[path]
 		delete(s.cache, path)
 		s.mu.Unlock()
@@ -472,19 +306,25 @@ func (s *sqlStorage) List(ctx context.Context, prefix string) ([]Entry, error) {
 		return entries, nil
 	}
 	if !s.owner && strings.HasPrefix(prefix, streamsDir+"/") {
-		return s.listSegments(ctx, prefix)
+		return s.listSegments(ctx, prefix, "", 0)
 	}
 	return s.query(ctx, `SELECT name FROM xdrive_objects WHERE folder=? AND dir=?`, s.folder, prefix)
 }
 
-func (s *sqlStorage) listSegments(ctx context.Context, prefix string) ([]Entry, error) {
-	const from = " FROM xdrive_objects WHERE folder=? AND dir=?"
+func (s *sqlStorage) listWAL(ctx context.Context, prefix string, next int64) ([]Entry, error) {
+	if s.owner {
+		return s.List(ctx, prefix)
+	}
+	return s.listSegments(ctx, prefix, walLowerBound(next), next)
+}
+
+func (s *sqlStorage) listSegments(ctx context.Context, prefix, lower string, next int64) ([]Entry, error) {
+	const from = " FROM xdrive_objects WHERE folder=? AND dir=? AND name>=?"
 	count := s.options.PrefetchCount
 	if count == 0 {
-		return s.query(ctx, "SELECT name"+from, s.folder, prefix)
+		return s.query(ctx, "SELECT name"+from, s.folder, prefix, lower)
 	}
 	s.mu.Lock()
-	start := s.hint
 	// Reserve keys before querying. A concurrent write, delete or newer
 	// listing must not let an older result repopulate an invalidated key.
 	s.revision++
@@ -492,13 +332,13 @@ func (s *sqlStorage) listSegments(ctx context.Context, prefix string) ([]Entry, 
 	s.cache = make(map[string][]byte, count)
 	args := make([]any, 0, count+4)
 	for i := range count {
-		path := objectName(prefix, start+int64(i), segSuffix)
+		path := objectName(prefix, next+int64(i), segSuffix)
 		s.cache[path] = nil
 		_, name := sqlObjectParts(path)
 		args = append(args, name)
 	}
 	s.mu.Unlock()
-	args = append(args, int64(s.options.PrefetchBytes/count), s.folder, prefix)
+	args = append(args, int64(s.options.PrefetchBytes/count), s.folder, prefix, lower)
 	q := "SELECT name, CASE WHEN name IN (?" + strings.Repeat(",?", int(count)-1) + ") AND OCTET_LENGTH(payload) <= ? THEN payload END" + from
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

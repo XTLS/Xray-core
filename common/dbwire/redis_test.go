@@ -1,4 +1,4 @@
-package rediswire
+package dbwire
 
 import (
 	"bufio"
@@ -15,10 +15,13 @@ func TestBulk(t *testing.T) {
 		reply            string
 		missing, invalid bool
 	}{
-		{"$-1\r\n", true, false}, {"$0\r\n\r\n", false, false},
-		{"$17\r\n", false, true}, {"$2\r\nab!!", false, true}, {"$-2\r\n", false, true},
+		{"$-1\r\n", true, false},
+		{"$0\r\n\r\n", false, false},
+		{"$17\r\n", false, true},
+		{"$2\r\nab!!", false, true},
+		{"$-2\r\n", false, true},
 	} {
-		p := conn{r: bufio.NewReader(strings.NewReader(tc.reply))}
+		p := redisConn{r: bufio.NewReader(strings.NewReader(tc.reply))}
 		data, err := p.bulk(16)
 		if (err != nil) != tc.invalid || err == nil && (data == nil) != tc.missing {
 			t.Errorf("%q: data %q, error %v", tc.reply, data, err)
@@ -29,7 +32,7 @@ func TestBulk(t *testing.T) {
 func TestCloseDuringAuth(t *testing.T) {
 	client, server := net.Pipe()
 	defer server.Close()
-	c := New(func(context.Context) (net.Conn, error) { return client, nil }, []string{"pass"}, 0)
+	c := NewRedis(func(context.Context) (net.Conn, error) { return client, nil }, []string{"pass"}, 0)
 	done := make(chan error, 1)
 	go func() { done <- c.Exec(t.Context(), "DEL", "key") }()
 	const auth = "*2\r\n$4\r\nAUTH\r\n$4\r\npass\r\n"

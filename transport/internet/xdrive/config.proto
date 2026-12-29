@@ -20,16 +20,11 @@ message Config {
   string template = 12;
   xray.transport.internet.splithttp.XmuxConfig xmux = 13;
   S3Config s3 = 14;
-  SQLConfig sql = 15;
-  RedisConfig redis = 16;
+  DBConfig db = 15;
+  reserved 16;
 }
 
-message RedisConfig {
-  string endpoint = 1;
-  uint32 db = 2;
-}
-
-message SQLConfig {
+message DBConfig {
   reserved 1, 4;
   string endpoint = 2;
   string name = 3;
@@ -40,6 +35,7 @@ message SQLConfig {
   bool disable_prefetch = 9;
   uint32 delete_batch_size = 10;
   optional bool auto_create_table = 11;
+  uint32 index = 12;
 }
 
 message S3Config {

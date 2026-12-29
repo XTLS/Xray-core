@@ -26,15 +26,15 @@ func TestRedisTransport(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	config := &Config{
-		Service: "redis", RemoteFolder: newSessionID(), Secrets: secrets,
-		Redis:        &RedisConfig{Endpoint: endpoint, Db: 1},
+		Service: "db", RemoteFolder: newSessionID(), Secrets: secrets,
+		Db:           &DBConfig{Endpoint: endpoint, Index: 1},
 		SegmentBytes: 32768, PollIntervalMs: 10, MaxPollIntervalMs: 50,
 	}
 	settings := &internet.MemoryStreamConfig{ProtocolSettings: config}
 	if os.Getenv("XRAY_XDRIVE_REDIS_PLAINTEXT") != "1" {
 		settings.SecuritySettings = &tls.Config{UseSystemCa: true}
 	}
-	store, err := newRedisStorage(settings, config)
+	store, err := newDBStorage(settings, config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +49,11 @@ func TestRedisTransport(t *testing.T) {
 			if err := s.Delete(ctx, sessionPrefix(id.Name)); err != nil {
 				t.Error(err)
 			}
+			for _, p := range []string{uplinkPrefix(id.Name), downlinkPrefix(id.Name)} {
+				if names, err := s.listWAL(ctx, p, 0); err != nil || len(names) != 0 {
+					t.Errorf("index cleanup: %v %v", names, err)
+				}
+			}
 			if _, err := s.Get(ctx, objectName(downlinkPrefix(id.Name), 0, segSuffix)); err != errNotFound {
 				t.Errorf("cleanup: %v", err)
 			}
@@ -57,6 +62,7 @@ func TestRedisTransport(t *testing.T) {
 			t.Error(err)
 		}
 	}()
+	checkWALCursor(t, s)
 	settings.OwnerCtx = ctx
 	accepted := make(chan stat.Connection, 1)
 	listener, err := Serve(ctx, net.LocalHostIP, 0, settings, func(_ context.Context, c stat.Connection) { accepted <- c })

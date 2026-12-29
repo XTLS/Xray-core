@@ -1,4 +1,4 @@
-package sqlwire
+package dbwire
 
 import (
 	"bytes"

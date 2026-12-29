@@ -2,98 +2,28 @@ package xdrive
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
-	"net"
-	"strconv"
 	"strings"
 
-	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/rediswire"
-	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/tls"
+	"github.com/xtls/xray-core/common/dbwire"
 )
 
 // Keep both directions and the collector index in the same Redis slot.
 // Index first so a failed write cannot leave an undiscoverable stream.
 const redisPut = `redis.call('SADD', KEYS[1], ARGV[1])
+redis.call('ZADD', KEYS[3], 0, ARGV[2])
 return redis.call('HSET', KEYS[2], ARGV[2], ARGV[3])`
 
-const redisDrop = `redis.call('DEL', KEYS[2], KEYS[3])
+const redisDelete = `redis.call('HDEL', KEYS[1], ARGV[1])
+return redis.call('ZREM', KEYS[2], ARGV[1])`
+
+const redisDrop = `redis.call('DEL', KEYS[2], KEYS[3], KEYS[4], KEYS[5])
 return redis.call('SREM', KEYS[1], ARGV[1])`
 
-func redisAddress(c *Config) (string, error) {
-	if c == nil || c.Redis == nil {
-		return "", errors.New("missing redis configuration")
-	}
-	if len(c.RemoteFolder) == 0 || len(c.RemoteFolder) > 128 {
-		return "", errors.New("redis needs a 1-128 byte remoteFolder")
-	}
-	if (len(c.Secrets) != 1 && len(c.Secrets) != 2) || c.Secrets[0] == "" || c.Secrets[len(c.Secrets)-1] == "" {
-		return "", errors.New("redis needs a password or username and password in secrets")
-	}
-	if c.Redis.GetDb() > 1<<31-1 {
-		return "", errors.New("redis db out of range")
-	}
-	host, port := c.Redis.GetEndpoint(), "6379"
-	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") && net.ParseIP(host[1:len(host)-1]) != nil {
-		host = host[1 : len(host)-1]
-	} else if strings.Contains(host, ":") && net.ParseIP(host) == nil {
-		var err error
-		host, port, err = net.SplitHostPort(host)
-		if err != nil {
-			return "", errors.New("redis endpoint must be host or host:port")
-		}
-	}
-	p, err := strconv.ParseUint(port, 10, 16)
-	if err != nil || p == 0 || host == "" || strings.ContainsAny(host, " \r\n\t/@?#[]\\\x00") {
-		return "", errors.New("invalid redis host or port")
-	}
-	return net.JoinHostPort(host, strconv.FormatUint(p, 10)), nil
-}
-
-func ValidateRedisConfig(c *Config) error {
-	_, err := redisAddress(c)
-	return err
-}
-
 type redisStorage struct {
-	client *rediswire.Client
+	client *dbwire.RedisClient
 	prefix string
 	owner  bool
-}
-
-func newRedisStorage(stream *internet.MemoryStreamConfig, c *Config) (backend, error) {
-	addr, err := redisAddress(c)
-	if err != nil {
-		return nil, err
-	}
-	if stream == nil {
-		stream = &internet.MemoryStreamConfig{}
-	} else if front := stream.Destination; front != nil && front.Address == xnet.AnyIP && front.Port == 0 {
-		// VLESS uses 0.0.0.0:0 for an omitted front.
-		stream = new(*stream)
-		stream.Destination = nil
-	}
-	cfg := tls.ConfigFromStreamSettings(stream)
-	if cfg == nil && (stream.SecurityType != "" || stream.SecuritySettings != nil) {
-		return nil, errors.New("Redis transport requires TLS or no security settings")
-	}
-	connect := serviceDial(context.Background(), stream, func(ctx context.Context, raw net.Conn, host xnet.Destination) (net.Conn, error) {
-		if cfg == nil {
-			return raw, nil
-		}
-		secure := cfg.GetTLSConfig(tls.WithDestination(host))
-		secure.NextProtos = nil
-		client := tls.Client(raw, secure).(tls.Interface)
-		if err := client.HandshakeContext(ctx); err != nil {
-			raw.Close()
-			return nil, err
-		}
-		return client, nil
-	})
-	client := rediswire.New(func(ctx context.Context) (net.Conn, error) { return connect(ctx, "tcp", addr) }, c.Secrets, c.Redis.Db)
-	return &redisStorage{client: client, prefix: "xdrive:{" + hex.EncodeToString([]byte(c.RemoteFolder)) + "}:", owner: true}, nil
 }
 
 func (s *redisStorage) session() backend {
@@ -138,7 +68,7 @@ func (s *redisStorage) Put(ctx context.Context, path string, data []byte) error 
 	if id == "" {
 		return s.client.Put(ctx, data, "HSET", s.prefix+dir, name)
 	}
-	return s.client.Put(ctx, data, "EVAL", redisPut, "2", s.prefix+streamsDir, s.prefix+dir, id, name)
+	return s.client.Put(ctx, data, "EVAL", redisPut, "3", s.prefix+streamsDir, s.prefix+dir, s.prefix+dir+":wal", id, name)
 }
 
 func (s *redisStorage) Get(ctx context.Context, path string) ([]byte, error) {
@@ -155,11 +85,15 @@ func (s *redisStorage) Get(ctx context.Context, path string) ([]byte, error) {
 
 func (s *redisStorage) Delete(ctx context.Context, path string) error {
 	if id, ok := strings.CutPrefix(path, streamsDir+"/"); ok && safeSessionID(id) {
-		return s.client.Exec(ctx, "EVAL", redisDrop, "3", s.prefix+streamsDir, s.prefix+uplinkPrefix(id), s.prefix+downlinkPrefix(id), id)
+		up, down := s.prefix+uplinkPrefix(id), s.prefix+downlinkPrefix(id)
+		return s.client.Exec(ctx, "EVAL", redisDrop, "5", s.prefix+streamsDir, up, down, up+":wal", down+":wal", id)
 	}
 	dir, name, _, err := redisObject(path)
 	if err != nil {
 		return err
+	}
+	if dir != sessionsDir {
+		return s.client.Exec(ctx, "EVAL", redisDelete, "2", s.prefix+dir, s.prefix+dir+":wal", name)
 	}
 	return s.client.Exec(ctx, "HDEL", s.prefix+dir, name)
 }
@@ -171,7 +105,21 @@ func (s *redisStorage) List(ctx context.Context, prefix string) ([]Entry, error)
 	} else if _, ok := redisStream(prefix); !ok && prefix != sessionsDir {
 		return nil, errors.New("invalid redis directory")
 	}
-	names, err := s.client.Names(ctx, cmd, s.prefix+prefix)
+	return redisEntries(s.client.Names(ctx, cmd, s.prefix+prefix))
+}
+
+func (s *redisStorage) listWAL(ctx context.Context, prefix string, next int64) ([]Entry, error) {
+	if _, ok := redisStream(prefix); !ok {
+		return nil, errors.New("invalid redis stream directory")
+	}
+	min := "-"
+	if lower := walLowerBound(next); lower != "" {
+		min = "[" + lower
+	}
+	return redisEntries(s.client.Names(ctx, "ZRANGEBYLEX", s.prefix+prefix+":wal", min, "+"))
+}
+
+func redisEntries(names []string, err error) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}

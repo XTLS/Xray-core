@@ -1,6 +1,4 @@
-// Package rediswire implements the RESP2 subset used by XDRIVE.
-// It does not follow redirects, pipeline commands or replay failed writes.
-package rediswire
+package dbwire
 
 import (
 	"bufio"
@@ -16,39 +14,39 @@ import (
 
 const poolSize = 8
 
-var errProtocol = errors.New("invalid Redis response")
+var errRESP = errors.New("invalid Redis response")
 
-type conn struct {
+type redisConn struct {
 	net.Conn
 	r    *bufio.Reader
 	w    *bufio.Writer
 	last time.Time
 }
 
-// Client owns the connections returned by dial, including authentication.
-type Client struct {
+// RedisClient owns the connections returned by dial, including authentication.
+type RedisClient struct {
 	dial   func(context.Context) (net.Conn, error)
 	auth   []string
 	db     uint32
 	slots  chan struct{}
-	idle   chan *conn
+	idle   chan *redisConn
 	mu     sync.RWMutex
 	closed bool
 	ctx    context.Context
 	cancel context.CancelFunc
 }
 
-// New is lazy. The caller supplies the transport, including any TLS handshake.
-func New(dial func(context.Context) (net.Conn, error), secrets []string, db uint32) *Client {
+// NewRedis is lazy. The caller supplies the transport, including any TLS handshake.
+func NewRedis(dial func(context.Context) (net.Conn, error), secrets []string, db uint32) *RedisClient {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Client{
+	return &RedisClient{
 		ctx: ctx, cancel: cancel,
 		dial: dial, auth: append([]string{"AUTH"}, secrets...), db: db,
-		slots: make(chan struct{}, poolSize), idle: make(chan *conn, poolSize),
+		slots: make(chan struct{}, poolSize), idle: make(chan *redisConn, poolSize),
 	}
 }
 
-func (c *Client) Close() error {
+func (c *RedisClient) Close() error {
 	// Interrupt pending I/O before waiting for all checked-out slots.
 	c.cancel()
 	c.mu.Lock()
@@ -63,7 +61,7 @@ func (c *Client) Close() error {
 	return nil
 }
 
-func (c *Client) acquire(ctx context.Context) (*conn, error) {
+func (c *RedisClient) acquire(ctx context.Context) (*redisConn, error) {
 	select {
 	case p := <-c.idle:
 		if time.Since(p.last) >= time.Minute {
@@ -87,7 +85,7 @@ func (c *Client) acquire(ctx context.Context) (*conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &conn{Conn: raw, r: bufio.NewReader(raw), w: bufio.NewWriter(raw)}
+	p := &redisConn{Conn: raw, r: bufio.NewReader(raw), w: bufio.NewWriter(raw)}
 	err = p.run(ctx, c.auth, nil, status("OK"))
 	if err == nil && c.db != 0 {
 		err = p.run(ctx, []string{"SELECT", strconv.FormatUint(uint64(c.db), 10)}, nil, status("OK"))
@@ -99,7 +97,7 @@ func (c *Client) acquire(ctx context.Context) (*conn, error) {
 	return p, nil
 }
 
-func (c *Client) do(ctx context.Context, args []string, data []byte, read func(*conn) error) error {
+func (c *RedisClient) do(ctx context.Context, args []string, data []byte, read func(*redisConn) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	defer context.AfterFunc(c.ctx, cancel)()
@@ -127,7 +125,7 @@ func (c *Client) do(ctx context.Context, args []string, data []byte, read func(*
 	return nil
 }
 
-func (p *conn) run(ctx context.Context, args []string, data []byte, read func(*conn) error) error {
+func (p *redisConn) run(ctx context.Context, args []string, data []byte, read func(*redisConn) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -159,19 +157,19 @@ func (p *conn) run(ctx context.Context, args []string, data []byte, read func(*c
 		return ctx.Err()
 	}
 	if err == nil && p.r.Buffered() != 0 {
-		return errProtocol
+		return errRESP
 	}
 	return err
 }
 
 // Never include server text: it can contain arguments or credentials.
-func (p *conn) line(kind byte) (string, error) {
+func (p *redisConn) line(kind byte) (string, error) {
 	b, err := p.r.ReadSlice('\n')
 	if err != nil {
 		return "", err
 	}
 	if len(b) < 3 || b[len(b)-2] != '\r' {
-		return "", errProtocol
+		return "", errRESP
 	}
 	if b[0] == '-' {
 		code, _, _ := strings.Cut(string(b[1:len(b)-2]), " ")
@@ -182,60 +180,60 @@ func (p *conn) line(kind byte) (string, error) {
 		return "", errors.New("Redis rejected command")
 	}
 	if b[0] != kind {
-		return "", errProtocol
+		return "", errRESP
 	}
 	return string(b[1 : len(b)-2]), nil
 }
 
-func status(want string) func(*conn) error {
-	return func(p *conn) error {
+func status(want string) func(*redisConn) error {
+	return func(p *redisConn) error {
 		s, err := p.line('+')
 		if err == nil && s != want {
-			return errProtocol
+			return errRESP
 		}
 		return err
 	}
 }
 
-func (p *conn) number(kind byte) (int, error) {
+func (p *redisConn) number(kind byte) (int, error) {
 	s, err := p.line(kind)
 	if err != nil {
 		return 0, err
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil {
-		return 0, errProtocol
+		return 0, errRESP
 	}
 	return n, nil
 }
 
-func (p *conn) bulk(limit int) ([]byte, error) {
+func (p *redisConn) bulk(limit int) ([]byte, error) {
 	n, err := p.number('$')
 	if err != nil || n == -1 {
 		return nil, err
 	}
 	if n < 0 || n > limit {
-		return nil, errProtocol
+		return nil, errRESP
 	}
 	b := make([]byte, n+2)
 	if _, err = io.ReadFull(p.r, b); err != nil {
 		return nil, err
 	}
 	if b[n] != '\r' || b[n+1] != '\n' {
-		return nil, errProtocol
+		return nil, errRESP
 	}
 	return b[:n], nil
 }
 
 // Exec expects an integer reply.
-func (c *Client) Exec(ctx context.Context, args ...string) error {
+func (c *RedisClient) Exec(ctx context.Context, args ...string) error {
 	return c.do(ctx, args, nil, integer)
 }
 
-func integer(p *conn) error { _, err := p.number(':'); return err }
+func integer(p *redisConn) error { _, err := p.number(':'); return err }
 
 // Put appends a binary argument, including empty payloads, without copying it to a string.
-func (c *Client) Put(ctx context.Context, data []byte, args ...string) error {
+func (c *RedisClient) Put(ctx context.Context, data []byte, args ...string) error {
 	if data == nil {
 		data = []byte{}
 	}
@@ -243,8 +241,8 @@ func (c *Client) Put(ctx context.Context, data []byte, args ...string) error {
 }
 
 // Get returns nil for a missing field, distinct from an empty value.
-func (c *Client) Get(ctx context.Context, key, field string, limit int) (data []byte, err error) {
-	err = c.do(ctx, []string{"HGET", key, field}, nil, func(p *conn) error {
+func (c *RedisClient) Get(ctx context.Context, key, field string, limit int) (data []byte, err error) {
+	err = c.do(ctx, []string{"HGET", key, field}, nil, func(p *redisConn) error {
 		var e error
 		data, e = p.bulk(limit)
 		return e
@@ -253,14 +251,14 @@ func (c *Client) Get(ctx context.Context, key, field string, limit int) (data []
 }
 
 // Names reads a flat list of short keys. Bound both count and total size.
-func (c *Client) Names(ctx context.Context, cmd, key string) (names []string, err error) {
-	err = c.do(ctx, []string{cmd, key}, nil, func(p *conn) error {
+func (c *RedisClient) Names(ctx context.Context, args ...string) (names []string, err error) {
+	err = c.do(ctx, args, nil, func(p *redisConn) error {
 		n, e := p.number('*')
 		if e != nil {
 			return e
 		}
 		if n < 0 || n > 1<<20 {
-			return errProtocol
+			return errRESP
 		}
 		budget := 32 << 20
 		for range n {
@@ -269,7 +267,7 @@ func (c *Client) Names(ctx context.Context, cmd, key string) (names []string, er
 				return e
 			}
 			if len(b) == 0 {
-				return errProtocol
+				return errRESP
 			}
 			budget -= len(b)
 			names = append(names, string(b))

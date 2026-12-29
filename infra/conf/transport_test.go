@@ -321,18 +321,18 @@ func TestXDriveStreamConfig(t *testing.T) {
 
 func TestXDriveRedisConfig(t *testing.T) {
 	var c XDriveConfig
-	if err := json.Unmarshal([]byte(`{"service":"redis","remoteFolder":"test","secrets":["user","pass"],"redis":{"endpoint":"[::1]:6380","db":2}}`), &c); err != nil {
+	if err := json.Unmarshal([]byte(`{"service":"db","remoteFolder":"test","secrets":["user","pass"],"db":{"endpoint":"redis://[::1]:6380","index":2}}`), &c); err != nil {
 		t.Fatal(err)
 	}
 	built, err := c.Build()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := built.(*xdrive.Config).Redis; r.GetEndpoint() != "[::1]:6380" || r.GetDb() != 2 {
+	if r := built.(*xdrive.Config).Db; r.GetEndpoint() != "redis://[::1]:6380" || r.GetIndex() != 2 {
 		t.Fatal("redis settings lost")
 	}
-	for _, addr := range []string{"", "host:65536", "user@host", "redis://host"} {
-		c.Redis.Endpoint = addr
+	for _, addr := range []string{"", "redis://host:65536", "redis://user@host", "host", "mysql://host"} {
+		c.DB.Endpoint = addr
 		if _, err := c.Build(); err == nil {
 			t.Fatalf("accepted endpoint %q", addr)
 		}
@@ -342,8 +342,8 @@ func TestXDriveRedisConfig(t *testing.T) {
 func TestXDriveSQLConfig(t *testing.T) {
 	var config XDriveConfig
 	if err := json.Unmarshal([]byte(`{
-		"service":"sql", "remoteFolder":"test", "secrets":["user","pass"],
-		"sql":{"endpoint":"postgres://localhost","name":"test","autoCreateTable":false}
+		"service":"db", "remoteFolder":"test", "secrets":["user","pass"],
+		"db":{"endpoint":"postgres://localhost","name":"test","autoCreateTable":false}
 	}`), &config); err != nil {
 		t.Fatal(err)
 	}
@@ -351,12 +351,12 @@ func TestXDriveSQLConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := built.(*xdrive.Config).Sql
+	db := built.(*xdrive.Config).Db
 	if db.GetEndpoint() != "postgres://localhost" || db.GetName() != "test" || db.AutoCreateTable == nil || db.GetAutoCreateTable() {
 		t.Fatal("database settings lost during build")
 	}
-	for _, endpoint := range []string{"", "unknown://localhost"} {
-		config.SQL.Endpoint = endpoint
+	for _, endpoint := range []string{"", "unknown://localhost", "redis://localhost"} {
+		config.DB.Endpoint = endpoint
 		if _, err := config.Build(); err == nil {
 			t.Fatalf("accepted unsupported endpoint %q", endpoint)
 		}
@@ -368,7 +368,7 @@ func TestXDriveRejectsUnknownService(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"remoteFolder": "/tmp/xdrive", "service": "Dropbox"}`), config); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
-	if _, err := config.Build(); err == nil || !strings.Contains(err.Error(), `use "google-drive", "template", "s3", "sql", "redis" or "local"`) {
+	if _, err := config.Build(); err == nil || !strings.Contains(err.Error(), `use "google-drive", "template", "s3", "db" or "local"`) {
 		t.Fatalf("expected an unknown service error, got %v", err)
 	}
 }

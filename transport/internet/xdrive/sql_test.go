@@ -13,42 +13,57 @@ import (
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
-func TestSQLConfig(t *testing.T) {
-	c := &Config{Service: "sql", RemoteFolder: "test", Secrets: []string{"user", "p?@:/#"}, Sql: &SQLConfig{Endpoint: "mysql://localhost", Name: "test"}}
-	store, err := newSQLStorage(nil, c)
+func TestDBConfig(t *testing.T) {
+	c := &Config{Service: "db", RemoteFolder: "test", Secrets: []string{"user", "p?@:/#"}, Db: &DBConfig{Endpoint: "mysql://localhost", Name: "test"}}
+	store, err := newDBStorage(nil, c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if n := sqlOptions(c); !n.GetAutoCreateTable() {
+	if n := sqlOptions(c.Db); !n.GetAutoCreateTable() {
 		t.Fatal("expected automatic table creation")
 	}
-	if other, err := newSQLStorage(&internet.MemoryStreamConfig{SecurityType: "invalid"}, c); err == nil {
+	if other, err := newDBStorage(&internet.MemoryStreamConfig{SecurityType: "invalid"}, c); err == nil {
 		other.Close()
 		t.Fatal("unexpected plaintext fallback")
 	}
 	key := shareKey(nil, c)
-	c.Sql.Endpoint = "mysql://localhost:3306"
+	c.Db.Endpoint = "mysql://localhost:3306"
 	if shareKey(nil, c) != key {
 		t.Fatal("explicit default port changed the pool key")
 	}
-	c.Sql.AutoCreateTable = new(false)
-	if n := sqlOptions(c); n.GetAutoCreateTable() || shareKey(nil, c) == key {
+	c.Db.AutoCreateTable = new(false)
+	if n := sqlOptions(c.Db); n.GetAutoCreateTable() || shareKey(nil, c) == key {
 		t.Fatal("explicit overrides ignored")
 	}
 	for raw, want := range map[string]string{"mysql://localhost": "localhost:3306", "postgres://[::1]": "[::1]:5432", "postgres://localhost:5433": "localhost:5433", "mysql://127.0.0.1:3307": "127.0.0.1:3307"} {
-		if got, err := sqlEndpoint(raw); err != nil || got.Host != want {
+		if got, err := dbEndpoint(raw); err != nil || got.Host != want {
 			t.Errorf("%q: %v, %v", raw, got, err)
 		}
 	}
 	for _, raw := range []string{"", "mysql://:3306", "postgres://host:0", "mysql://host:65536", "postgres://host?tls=false", "tcp://host", "mysql://user:pass@host", "postgres://host/db", "mysql://host#x"} {
-		if _, err := sqlEndpoint(raw); err == nil {
+		if _, err := dbEndpoint(raw); err == nil {
 			t.Errorf("accepted %q", raw)
 		}
 	}
+	c.Db.Index = 1
+	if ValidateDBConfig(c) == nil {
+		t.Fatal("accepted Redis index for SQL")
+	}
+	c.Db.Index = 0
 	c.Secrets = c.Secrets[:1]
-	if ValidateSQLConfig(c) == nil {
+	if ValidateDBConfig(c) == nil {
 		t.Fatal("accepted missing password")
+	}
+	c.Db = &DBConfig{Endpoint: "redis://localhost"}
+	key = shareKey(nil, c)
+	c.Db.Endpoint += ":6379"
+	if shareKey(nil, c) != key {
+		t.Fatal("explicit Redis port changed pool key")
+	}
+	c.Db.Index = 1
+	if shareKey(nil, c) == key {
+		t.Fatal("shared pool across Redis databases")
 	}
 }
 
@@ -58,7 +73,7 @@ func testSQL(t testing.TB) *sqlStorage {
 	if endpoint == "" {
 		t.Skip("set XRAY_XDRIVE_SQL_ENDPOINT to use an isolated test schema")
 	}
-	m := &SQLConfig{Endpoint: endpoint, Name: os.Getenv("XRAY_XDRIVE_SQL_DATABASE")}
+	m := &DBConfig{Endpoint: endpoint, Name: os.Getenv("XRAY_XDRIVE_SQL_DATABASE")}
 	secure := &tls.Config{UseSystemCa: true, ServerName: os.Getenv("XRAY_XDRIVE_SQL_SERVER_NAME")}
 	if pin := os.Getenv("XRAY_XDRIVE_SQL_CERT_SHA256"); pin != "" {
 		hash, err := hex.DecodeString(pin)
@@ -78,7 +93,7 @@ func testSQL(t testing.TB) *sqlStorage {
 		}
 		stream.Destination = &dest
 	}
-	store, err := newSQLStorage(stream, &Config{Service: "sql", RemoteFolder: newSessionID(), Secrets: []string{os.Getenv("XRAY_XDRIVE_SQL_USER"), os.Getenv("XRAY_XDRIVE_SQL_PASSWORD")}, Sql: m})
+	store, err := newDBStorage(stream, &Config{Service: "db", RemoteFolder: newSessionID(), Secrets: []string{os.Getenv("XRAY_XDRIVE_SQL_USER"), os.Getenv("XRAY_XDRIVE_SQL_PASSWORD")}, Db: m})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +116,7 @@ func TestSQLPrefetch(t *testing.T) {
 	defer s.Close()
 	ctx := t.Context()
 	p := downlinkPrefix(newSessionID())
-	s.options = &SQLConfig{PrefetchCount: 2, PrefetchBytes: 4}
+	s.options = &DBConfig{PrefetchCount: 2, PrefetchBytes: 4}
 	a, b := objectName(p, 0, segSuffix), objectName(p, 1, segSuffix)
 	for name, data := range map[string]string{a: "ok", b: "big"} {
 		if err := s.Put(ctx, name, []byte(data)); err != nil {
@@ -124,7 +139,7 @@ func TestSQLPrefetch(t *testing.T) {
 		}
 	}
 	if entries, err := s.List(ctx, p); err != nil || len(entries) != 2 {
-		t.Fatalf("hint hid entries: %v %v", entries, err)
+		t.Fatalf("List omitted entries: %v %v", entries, err)
 	}
 }
 
@@ -212,5 +227,61 @@ func TestSQLMaxSegment(t *testing.T) {
 	got, err := s.Get(t.Context(), key)
 	if err != nil || !bytes.Equal(got, data) {
 		t.Fatalf("full segment: got %d bytes: %v", len(got), err)
+	}
+}
+
+func TestWALCursor(t *testing.T) {
+	t.Run("local", func(t *testing.T) {
+		s, err := newLocalStorage(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		checkWALCursor(t, s)
+	})
+	t.Run("sql", func(t *testing.T) {
+		s := testSQL(t).session().(*sqlStorage)
+		defer s.Close()
+		checkWALCursor(t, s)
+	})
+}
+
+func checkWALCursor(t *testing.T, s Storage) {
+	t.Helper()
+	ctx := t.Context()
+	p := downlinkPrefix(newSessionID())
+	put := func(seq int64) {
+		t.Helper()
+		if err := s.Put(ctx, objectName(p, seq, segSuffix), []byte{byte(seq)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(0)
+	put(2)
+	r := walReader{ctx: ctx, storage: s, prefix: p, params: paramsFromConfig(&Config{}), seq: 1, ch: make(chan []byte, 3)}
+	if advanced, _, err := r.poll(); err != nil || advanced || r.holeSince.IsZero() {
+		t.Fatalf("missing segment not detected: %v", err)
+	}
+	put(1)
+	if _, _, err := r.poll(); err != nil || r.seq != 3 || len(r.ch) != 2 || (<-r.ch)[0] != 1 || (<-r.ch)[0] != 2 {
+		t.Fatalf("out of order delivery: %v", err)
+	}
+	if l, ok := s.(walLister); ok {
+		if entries, err := l.listWAL(ctx, p, r.seq); err != nil || len(entries) != 0 {
+			t.Fatalf("history returned: %v %v", entries, err)
+		}
+	}
+	if err := s.Delete(ctx, objectName(p, 2, segSuffix)); err != nil {
+		t.Fatal(err)
+	}
+	if l, ok := s.(walLister); ok {
+		if entries, err := l.listWAL(ctx, p, 2); err != nil || len(entries) != 0 {
+			t.Fatalf("deleted segment returned: %v %v", entries, err)
+		}
+	}
+	put(1_000_000_000)
+	r.seq = 999_999_999
+	if _, _, err := r.poll(); err != nil || r.holeSince.IsZero() {
+		t.Fatalf("lost hole at width change: %v", err)
 	}
 }

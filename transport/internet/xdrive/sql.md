@@ -1,10 +1,12 @@
 # XDRIVE: SQL storage
 
-Use `service: "sql"` with a writable PostgreSQL or MySQL primary.
+Use `service: "db"` with a writable PostgreSQL or MySQL primary.
+For Redis, see [Redis storage](redis.md). Replace both the old service value
+and the settings key `sql` with `db`; the SQL schema is unchanged.
 Both peers need a build with this backend. Create the database and accounts
 first. Xray can create the object table, not the database or accounts.
 
-`sql.name` names the existing database on the server.
+`db.name` names the existing database on the server.
 
 The SQL backend uses prepared statements for object operations. Values
 are bound separately, including binary payloads. Only the number of
@@ -24,10 +26,10 @@ must identify the same storage on the same writable primary.
   "network": "xdrive",
   "security": "tls",
   "xdriveSettings": {
-    "service": "sql",
+    "service": "db",
     "remoteFolder": "link-a",
     "secrets": ["username", "password"],
-    "sql": {
+    "db": {
       "endpoint": "postgres://db.example.org",
       "name": "xdrive"
     }
@@ -82,7 +84,7 @@ the statement. Only statement preparation and reads that have not yet
 returned results can be retried on transport failure. A disconnect during a write can still fail the operation;
 XDRIVE does not automatically replay an ambiguous write.
 
-[common/sqlwire](../../../common/sqlwire) implements only the prepared
+[common/dbwire](../../../common/dbwire) implements only the prepared
 statements and binary results needed here. Use Query for read-only statements
 returning one or two columns, and Exec for writes without results. XDRIVE
 owns the schema, queries and Go `database/sql` pool. No global driver is registered.
@@ -104,13 +106,13 @@ Only the server needs DELETE. For automatic setup, grant CREATE on the
 database (MySQL) or schema (PostgreSQL) to the initializing account.
 Start that peer first. Give PostgreSQL users USAGE on the same trusted
 schema and configure their search paths accordingly.
-Revoke CREATE after setup. The default `sql.autoCreateTable: true` attempts
+Revoke CREATE after setup. The default `db.autoCreateTable: true` attempts
 creation only if a server listing or client announcement
 returns a missing-table error (PostgreSQL 42P01 or MySQL 1146), then
 retries once. Other errors are propagated. Existing tables are not
 altered or migrated. If peers use different accounts, grant table
 permissions to the second account after initialization.
-To avoid any DDL, set `sql.autoCreateTable` to `false` on both peers and
+To avoid any DDL, set `db.autoCreateTable` to `false` on both peers and
 provision the table manually. Use byte ordering for object keys: directory
 ranges depend on it.
 
@@ -145,7 +147,7 @@ CREATE TABLE xdrive_objects (
   "network": "xdrive",
   "security": "tls",
   "xdriveSettings": {
-    "service": "sql",
+    "service": "db",
     "remoteFolder": "link-a",
     "secrets": ["username", "password"],
     "segmentBytes": 131072,
@@ -154,7 +156,7 @@ CREATE TABLE xdrive_objects (
     "pollIntervalMs": 8,
     "maxPollIntervalMs": 80,
     "eagerWindowMs": 80,
-    "sql": {
+    "db": {
       "endpoint": "postgres://db.example.org",
       "name": "xdrive",
       "autoCreateTable": true,
@@ -169,27 +171,30 @@ CREATE TABLE xdrive_objects (
 }
 ```
 
-Connection and tuning options belong to `sql`. Omitted options and zero
+Connection and tuning options belong to `db`. Omitted options and zero
 numeric values use these defaults:
 
 | Field | Default | Meaning |
 | --- | ---: | --- |
-| sql.autoCreateTable | true | Create the fixed object table if missing |
-| sql.maxOpenConns | 8 | Connections per pool, at most 128 |
-| sql.maxIdleConns | min(4, maxOpenConns) | Idle connections, at most maxOpenConns |
-| sql.prefetchCount | 8 | Number of candidate segments per listing, at most 32 |
-| sql.prefetchBytes | 4194304 | Per-session payload budget, at most 8 MiB |
-| sql.disablePrefetch | false | Fetch each payload with a separate Get |
-| sql.deleteBatchSize | 8 | Maximum concurrent uplink discards per statement, 1 disables grouping, maximum 64 |
+| db.autoCreateTable | true | Create the fixed object table if missing |
+| db.maxOpenConns | 8 | Connections per pool, at most 128 |
+| db.maxIdleConns | min(4, maxOpenConns) | Idle connections, at most maxOpenConns |
+| db.prefetchCount | 8 | Number of candidate segments per listing, at most 32 |
+| db.prefetchBytes | 4194304 | Per-session payload budget, at most 8 MiB |
+| db.disablePrefetch | false | Fetch each payload with a separate Get |
+| db.deleteBatchSize | 8 | Maximum concurrent uplink discards per statement, 1 disables grouping, maximum 64 |
 
 The adapter can return payloads alongside names in a single SELECT. Each
 candidate gets an equal share of the byte budget. For example, 4 MiB / 8
 covers eight 512 KiB segments. Larger objects are fetched normally. The
 budget excludes object names, application buffers and driver overhead.
 Multiply it by the number of simultaneous sessions when sizing memory.
-Only the current listing is cached; consuming a key evicts it. A session
-predicts the next candidates from Get requests. This hint never suppresses
-names or acknowledges a segment. A miss or a retry uses a normal Get.
+Only the current listing is cached; consuming a key evicts it. WAL readers request
+names starting at the next undelivered sequence and prefetch from there.
+Later segments remain visible across gaps. If numeric width can break
+lexical ordering, the reader uses a full listing. Only in-order delivery
+advances the cursor. Ordinary List requests still return all names.
+A miss or a retry uses a normal Get.
 Use unique session IDs and do not modify another peer's live WAL objects.
 
 Concurrent uplink deletes in a session can share one statement for the same
@@ -242,7 +247,7 @@ Set `XRAY_XDRIVE_SQL_ENDPOINT`, `XRAY_XDRIVE_SQL_DATABASE`,
 `XRAY_XDRIVE_SQL_USER` and `XRAY_XDRIVE_SQL_PASSWORD` for an isolated
 test database with TLS trusted by the system. The account needs server permissions and
 CREATE if the table is absent. Run
-`go test ./transport/internet/xdrive -run TestSQL` from the repository root.
+`go test ./transport/internet/xdrive -run 'TestSQL|TestDBConfig|TestWALCursor'` from the repository root.
 Repeat with each database endpoint. For MySQL, allow room in
 `max_allowed_packet` for the 16 MiB segment plus protocol overhead
 in `TestSQLMaxSegment` (64 MiB was used in testing). To test a front, set
