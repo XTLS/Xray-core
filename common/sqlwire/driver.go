@@ -14,8 +14,10 @@ import (
 // A 16 MiB segment plus framing, parameters and object names.
 const maxFrame = 17 << 20
 
-var errProtocol = errors.New("invalid SQL protocol message")
-var unsupported = errors.New("unsupported XDRIVE SQL operation")
+var (
+	errProtocol = errors.New("invalid SQL protocol message")
+	unsupported = errors.New("unsupported XDRIVE SQL operation")
+)
 
 // ServerError deliberately excludes server text, which may echo user data.
 type ServerError struct{ Code, Constraint string }
