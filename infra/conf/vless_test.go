@@ -1,6 +1,7 @@
 package conf_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/xtls/xray-core/common/net"
@@ -48,6 +49,41 @@ func TestVLessOutbound(t *testing.T) {
 			},
 		},
 	})
+}
+
+func TestVLessOutboundVlessRoute(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{`"id":"example-user"`, "83f813e8-1b93-5c42-a9a0-b5e49d98fabb"},
+		{`"id":"example-user","vlessRoute":4660`, "83f813e8-1b93-1234-a9a0-b5e49d98fabb"},
+		{`"id":"example-user","vlessRoute":0`, "83f813e8-1b93-0000-a9a0-b5e49d98fabb"},
+		{`"id":"27848739-7e62-4138-9fd3-098a63964b6b","vlessRoute":65535`, "27848739-7e62-ffff-9fd3-098a63964b6b"},
+	} {
+		var c VLessOutboundConfig
+		input := `{"address":"example.com","port":443,"encryption":"none",` + tc.input + `}`
+		if err := json.Unmarshal([]byte(input), &c); err != nil {
+			t.Fatal(err)
+		}
+		msg, err := c.Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		account, err := msg.(*outbound.Config).Vnext.User.Account.GetInstance()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := account.(*vless.Account).Id; got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.input, got, tc.want)
+		}
+	}
+
+	for _, input := range []string{`{"vlessRoute":-1}`, `{"vlessRoute":65536}`} {
+		if err := json.Unmarshal([]byte(input), new(VLessOutboundConfig)); err == nil {
+			t.Errorf("accepted out-of-range route: %s", input)
+		}
+	}
 }
 
 func TestVLessInbound(t *testing.T) {

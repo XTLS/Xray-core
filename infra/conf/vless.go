@@ -2,6 +2,7 @@ package conf
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"path/filepath"
 	"runtime"
@@ -226,6 +227,7 @@ type VLessOutboundConfig struct {
 	Level      uint32              `json:"level"`
 	Email      string              `json:"email"`
 	Id         string              `json:"id"`
+	VlessRoute *uint16             `json:"vlessRoute"`
 	Flow       string              `json:"flow"`
 	Seed       string              `json:"seed"`
 	Encryption string              `json:"encryption"`
@@ -251,6 +253,9 @@ func (c *VLessOutboundConfig) Build() (proto.Message, error) {
 	uid, err := uuid.ParseString(c.Id)
 	if err != nil {
 		return nil, err
+	}
+	if c.VlessRoute != nil {
+		binary.BigEndian.PutUint16(uid[6:8], *c.VlessRoute)
 	}
 
 	switch c.Flow {
