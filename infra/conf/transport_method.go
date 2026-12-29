@@ -1090,6 +1090,17 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 			HKeepAlivePeriod: c.Xmux.HKeepAlivePeriod,
 		},
 	}
+	if c.Service == "s3" {
+		config.S3 = &xdrive.S3Config{
+			Endpoint:  c.S3.Endpoint,
+			Region:    c.S3.Region,
+			Bucket:    c.S3.Bucket,
+			PathStyle: c.S3.PathStyle == nil || *c.S3.PathStyle,
+		}
+		if err := xdrive.ValidateS3Config(config); err != nil {
+			return nil, err
+		}
+	}
 	if c.Service == "db" {
 		d := c.DB
 		config.Db = &xdrive.DBConfig{
@@ -1105,17 +1116,6 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 			MaxIdleConns:    d.MaxIdleConns,
 		}
 		if err := xdrive.ValidateDBConfig(config); err != nil {
-			return nil, err
-		}
-	}
-	if c.Service == "s3" {
-		config.S3 = &xdrive.S3Config{
-			Endpoint:  c.S3.Endpoint,
-			Region:    c.S3.Region,
-			Bucket:    c.S3.Bucket,
-			PathStyle: c.S3.PathStyle == nil || *c.S3.PathStyle,
-		}
-		if err := xdrive.ValidateS3Config(config); err != nil {
 			return nil, err
 		}
 	}
