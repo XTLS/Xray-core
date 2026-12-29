@@ -373,7 +373,7 @@ func (t *Transport) roundTripViaPool(req *http.Request, opt RoundTripOpt, pool C
 				}
 			}
 		}
-		if err == errClientConnNotEstablished {
+		if errors.Is(err, errClientConnNotEstablished) {
 			// This ClientConn was created recently,
 			// this is the first request to use it,
 			// and the connection is closed and not usable.

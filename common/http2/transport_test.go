@@ -2,7 +2,11 @@ package http2
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"testing"
 
@@ -33,5 +37,22 @@ func TestConnectIgnoresContentLength(t *testing.T) {
 	}
 	if body, err := io.ReadAll(resp.Body); err != nil || string(body) != "hello" {
 		t.Fatalf("got %q, %v", body, err)
+	}
+}
+
+func TestErrorSaysWhyConnectionFailed(t *testing.T) {
+	client, server := net.Pipe()
+	tr := &Transport{Browser: Chromium, DialTLSContext: func(context.Context, string, string, *tls.Config) (net.Conn, error) { return client, nil }}
+	go func() {
+		io.ReadFull(server, make([]byte, len(clientPreface)))
+		fr := NewFramer(nil, server)
+		fr.ReadFrame() // SETTINGS
+		fr.ReadFrame() // WINDOW_UPDATE
+		server.Close()
+	}()
+	req, _ := http.NewRequest("CONNECT", "https://example.com/", nil)
+	req.Header[":protocol"] = []string{"connect-ip"} // waits for the SETTINGS of the server
+	if _, err := tr.RoundTrip(req); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal(err)
 	}
 }
