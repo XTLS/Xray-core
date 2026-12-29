@@ -42,3 +42,29 @@ func TestMoreRequestsThanStreams(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestCloseIdleConnectionsInUse(t *testing.T) {
+	s := serve(t, nil, func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	for _, started := range []bool{true, false} {
+		tr := &Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+		req, _ := http.NewRequest("GET", s.URL, nil)
+		cc, err := tr.connPool().GetClientConn(req, s.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !started {
+			tr.CloseIdleConnections()
+		}
+		if resp, err := cc.RoundTrip(req); err == nil {
+			tr.CloseIdleConnections()
+			resp.Body.Close()
+		}
+		time.Sleep(100 * time.Millisecond)
+		if !cc.State().Closed {
+			t.Errorf("request started before %v: the connection is still open", started)
+		}
+	}
+}

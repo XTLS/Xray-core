@@ -248,6 +248,7 @@ func (p *clientConnPool) closeIdleConnections() {
 	// break some caller's RoundTrip.
 	for _, vv := range p.conns {
 		for _, cc := range vv {
+			cc.setDoNotReuse() // closes it after the last stream
 			cc.closeIfIdle()
 		}
 	}

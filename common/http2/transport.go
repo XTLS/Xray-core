@@ -1427,6 +1427,8 @@ func (cs *clientStream) cleanupWriteRequest(err error) {
 	}
 	if cs.ID != 0 {
 		cc.forgetStreamID(cs.ID)
+	} else if closeOnIdle {
+		cc.closeIfIdle()
 	}
 
 	cc.wmu.Lock()
