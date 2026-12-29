@@ -990,24 +990,30 @@ func readFileOrString(f string, s []string) ([]byte, error) {
 }
 
 type XDriveConfig struct {
-	RemoteFolder      string           `json:"remoteFolder"`
-	Service           string           `json:"service"`
-	Secrets           []string         `json:"secrets"`
-	SegmentBytes      uint32           `json:"segmentBytes"`
-	FlushIntervalMs   uint32           `json:"flushIntervalMs"`
-	PollIntervalMs    uint32           `json:"pollIntervalMs"`
-	MaxPollIntervalMs uint32           `json:"maxPollIntervalMs"`
-	SessionTTLSeconds uint32           `json:"sessionTtlSeconds"`
-	Concurrency       uint32           `json:"concurrency"`
-	EagerWindowMs     uint32           `json:"eagerWindowMs"`
-	HoleTimeoutMs     uint32           `json:"holeTimeoutMs"`
-	Template          json.RawMessage  `json:"template"`
-	S3                *XDriveS3Config  `json:"s3"`
-	SQL               *XDriveSQLConfig `json:"sql"`
-	Xmux              XmuxConfig       `json:"xmux"`
+	RemoteFolder      string             `json:"remoteFolder"`
+	Service           string             `json:"service"`
+	Secrets           []string           `json:"secrets"`
+	SegmentBytes      uint32             `json:"segmentBytes"`
+	FlushIntervalMs   uint32             `json:"flushIntervalMs"`
+	PollIntervalMs    uint32             `json:"pollIntervalMs"`
+	MaxPollIntervalMs uint32             `json:"maxPollIntervalMs"`
+	SessionTTLSeconds uint32             `json:"sessionTtlSeconds"`
+	Concurrency       uint32             `json:"concurrency"`
+	EagerWindowMs     uint32             `json:"eagerWindowMs"`
+	HoleTimeoutMs     uint32             `json:"holeTimeoutMs"`
+	Template          json.RawMessage    `json:"template"`
+	S3                *XDriveS3Config    `json:"s3"`
+	Redis             *XDriveRedisConfig `json:"redis"`
+	SQL               *XDriveSQLConfig   `json:"sql"`
+	Xmux              XmuxConfig         `json:"xmux"`
 
 	// set by StreamConfig when "alpn" is ["h3"]
 	h3 bool
+}
+
+type XDriveRedisConfig struct {
+	Endpoint string `json:"endpoint"`
+	DB       uint32 `json:"db"`
 }
 
 type XDriveSQLConfig struct {
@@ -1033,6 +1039,10 @@ type XDriveS3Config struct {
 func (c *XDriveConfig) Build() (proto.Message, error) {
 	switch c.Service {
 	case "local":
+	case "redis":
+		if c.Redis == nil {
+			return nil, errors.New(`service "redis" needs a "redis" object`)
+		}
 	case "sql":
 		if c.SQL == nil {
 			return nil, errors.New(`service "sql" needs a "sql" object`)
@@ -1054,7 +1064,7 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 			return nil, errors.New(`service "s3" needs an "s3" object`)
 		}
 	default:
-		return nil, errors.New(`unknown "service": "`, c.Service, `", use "google-drive", "template", "s3", "sql" or "local"`)
+		return nil, errors.New(`unknown "service": "`, c.Service, `", use "google-drive", "template", "s3", "sql", "redis" or "local"`)
 	}
 	if c.Xmux.MaxConnections.To > 0 && c.Xmux.MaxConcurrency.To > 0 {
 		return nil, errors.New("maxConnections cannot be specified together with maxConcurrency")
@@ -1092,6 +1102,12 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 			HMaxReusableSecs: newRangeConfig(c.Xmux.HMaxReusableSecs),
 			HKeepAlivePeriod: c.Xmux.HKeepAlivePeriod,
 		},
+	}
+	if c.Service == "redis" {
+		config.Redis = &xdrive.RedisConfig{Endpoint: c.Redis.Endpoint, Db: c.Redis.DB}
+		if err := xdrive.ValidateRedisConfig(config); err != nil {
+			return nil, err
+		}
 	}
 	if c.Service == "sql" {
 		d := c.SQL

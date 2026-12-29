@@ -21,6 +21,12 @@ message Config {
   xray.transport.internet.splithttp.XmuxConfig xmux = 13;
   S3Config s3 = 14;
   SQLConfig sql = 15;
+  RedisConfig redis = 16;
+}
+
+message RedisConfig {
+  string endpoint = 1;
+  uint32 db = 2;
 }
 
 message SQLConfig {

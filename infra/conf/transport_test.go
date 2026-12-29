@@ -319,6 +319,26 @@ func TestXDriveStreamConfig(t *testing.T) {
 	}
 }
 
+func TestXDriveRedisConfig(t *testing.T) {
+	var c XDriveConfig
+	if err := json.Unmarshal([]byte(`{"service":"redis","remoteFolder":"test","secrets":["user","pass"],"redis":{"endpoint":"[::1]:6380","db":2}}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	built, err := c.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := built.(*xdrive.Config).Redis; r.GetEndpoint() != "[::1]:6380" || r.GetDb() != 2 {
+		t.Fatal("redis settings lost")
+	}
+	for _, addr := range []string{"", "host:65536", "user@host", "redis://host"} {
+		c.Redis.Endpoint = addr
+		if _, err := c.Build(); err == nil {
+			t.Fatalf("accepted endpoint %q", addr)
+		}
+	}
+}
+
 func TestXDriveSQLConfig(t *testing.T) {
 	var config XDriveConfig
 	if err := json.Unmarshal([]byte(`{
@@ -348,7 +368,7 @@ func TestXDriveRejectsUnknownService(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"remoteFolder": "/tmp/xdrive", "service": "Dropbox"}`), config); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
-	if _, err := config.Build(); err == nil || !strings.Contains(err.Error(), `use "google-drive", "template", "s3", "sql" or "local"`) {
+	if _, err := config.Build(); err == nil || !strings.Contains(err.Error(), `use "google-drive", "template", "s3", "sql", "redis" or "local"`) {
 		t.Fatalf("expected an unknown service error, got %v", err)
 	}
 }
