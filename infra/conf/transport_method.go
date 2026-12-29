@@ -1003,9 +1003,8 @@ type XDriveConfig struct {
 	HoleTimeoutMs     uint32          `json:"holeTimeoutMs"`
 	Template          json.RawMessage `json:"template"`
 	S3                *XDriveS3Config `json:"s3"`
-
-	DB   *XDriveDBConfig `json:"db"`
-	Xmux XmuxConfig      `json:"xmux"`
+	Xmux              XmuxConfig      `json:"xmux"`
+	DB                *XDriveDBConfig `json:"db"`
 
 	// set by StreamConfig when "alpn" is ["h3"]
 	h3 bool
@@ -1035,14 +1034,6 @@ type XDriveS3Config struct {
 func (c *XDriveConfig) Build() (proto.Message, error) {
 	switch c.Service {
 	case "local":
-	case "db":
-		if c.DB == nil {
-			return nil, errors.New(`service "db" needs a "db" object`)
-		}
-	case "Google Drive":
-		errors.PrintDeprecatedFeatureWarning(`"service": "Google Drive"`, `"service": "google-drive"`)
-		c.Service = "google-drive"
-		fallthrough
 	case "google-drive":
 		if len(c.Secrets) != 3 {
 			return nil, errors.New("Google Drive needs 3 secrets in order of ClientID, ClientSecret, RefreshToken")
@@ -1054,6 +1045,10 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 	case "s3":
 		if c.S3 == nil {
 			return nil, errors.New(`service "s3" needs an "s3" object`)
+		}
+	case "db":
+		if c.DB == nil {
+			return nil, errors.New(`service "db" needs a "db" object`)
 		}
 	default:
 		return nil, errors.New(`unknown "service": "`, c.Service, `", use "google-drive", "template", "s3", "db" or "local"`)
