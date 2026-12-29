@@ -110,6 +110,7 @@ type dialCall struct {
 	done chan struct{} // closed when done
 	res  *ClientConn   // valid after done is closed
 	err  error         // valid after done is closed
+	gone bool          // ctx was over when the dial ended, valid after done is closed
 }
 
 // requires p.mu is held.
@@ -131,6 +132,7 @@ func (p *clientConnPool) getStartDialLocked(ctx context.Context, addr string) *d
 func (c *dialCall) dial(ctx context.Context, addr string) {
 	const singleUse = false // shared conn
 	c.res, c.err = c.p.t.dialClientConn(ctx, addr, singleUse)
+	c.gone = ctx.Err() != nil
 
 	c.p.mu.Lock()
 	delete(c.p.dialing, addr)
@@ -248,6 +250,7 @@ func (p *clientConnPool) closeIdleConnections() {
 	// break some caller's RoundTrip.
 	for _, vv := range p.conns {
 		for _, cc := range vv {
+			cc.setDoNotReuse() // closes it after the last stream
 			cc.closeIfIdle()
 		}
 	}
@@ -299,5 +302,5 @@ func shouldRetryDial(call *dialCall, req *http.Request) bool {
 	}
 	// Only retry if the error is a context cancellation error or deadline expiry
 	// and the context associated with the call was canceled or expired.
-	return call.ctx.Err() != nil
+	return call.gone
 }

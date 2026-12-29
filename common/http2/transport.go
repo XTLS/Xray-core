@@ -1109,6 +1109,7 @@ func (cc *ClientConn) internalRoundTrip(req *http.Request, streamf func(*clientS
 //
 // It sends the request and performs post-request cleanup (closing Request.Body, etc.).
 func (cs *clientStream) doRequest(req *http.Request, streamf func(*clientStream)) {
+	defer context.AfterFunc(cs.ctx, func() { cs.abortStream(cs.ctx.Err()) })() // writeRequestBody may block
 	err := cs.writeRequest(req, streamf)
 	cs.cleanupWriteRequest(err)
 }
@@ -1433,6 +1434,8 @@ func (cs *clientStream) cleanupWriteRequest(err error) {
 	}
 	if cs.ID != 0 {
 		cc.forgetStreamID(cs.ID)
+	} else if closeOnIdle {
+		cc.closeIfIdle()
 	}
 
 	cc.wmu.Lock()
@@ -1463,7 +1466,8 @@ func (cc *ClientConn) awaitOpenSlotForStreamLocked(cs *clientStream) error {
 			return errClientConnUnusable
 		}
 		cc.lastIdle = time.Time{}
-		if cc.currentRequestCountLocked() < int(cc.maxConcurrentStreams) {
+		// Reservations belong to requests that wait behind this one.
+		if len(cc.streams)+cc.pendingResets < int(cc.maxConcurrentStreams) {
 			return nil
 		}
 		cc.pendingRequests++
@@ -1979,6 +1983,11 @@ func (cc *ClientConn) countReadFrameError(err error) {
 	f("read_frame_other")
 }
 
+// settingsTimeout is how long to wait for the first frame of a server, which may be blocked after the TLS handshake.
+const settingsTimeout = 10 * time.Second
+
+var errNoSettings = errors.New("http2: the server sent no SETTINGS")
+
 func (rl *clientConnReadLoop) run() error {
 	cc := rl.cc
 	gotSettings := false
@@ -1987,6 +1996,8 @@ func (rl *clientConnReadLoop) run() error {
 	if readIdleTimeout != 0 {
 		t = time.AfterFunc(readIdleTimeout, cc.healthCheck)
 	}
+	settingsTimer := time.AfterFunc(settingsTimeout, func() { cc.closeForError(errNoSettings) })
+	defer settingsTimer.Stop()
 	for {
 		f, err := cc.fr.ReadFrame()
 		if t != nil {
@@ -2016,6 +2027,7 @@ func (rl *clientConnReadLoop) run() error {
 				return ConnectionError(ErrCodeProtocol)
 			}
 			gotSettings = true
+			settingsTimer.Stop()
 		}
 
 		switch f := f.(type) {
