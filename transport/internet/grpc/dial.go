@@ -68,7 +68,7 @@ func NewDialer(ctx context.Context, streamSettings *internet.MemoryStreamConfig)
 	if config.InitialWindowsSize > 65535 {
 		d.transport.HTTP2 = &http.HTTP2Config{MaxReceiveBufferPerStream: int(config.InitialWindowsSize)}
 	}
-	// Not by default, old servers close connections that send PING too often.
+	d.transport.ReadIdleTimeout = -1 // no PING by default, old servers close connections that send it too often
 	if config.IdleTimeout > 0 || config.HealthCheckTimeout > 0 || config.PermitWithoutStream {
 		d.transport.ReadIdleTimeout = time.Duration(max(config.IdleTimeout, 10)) * time.Second
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/net/http2/hpack"
@@ -338,4 +340,58 @@ func TestChromiumConnectionWindow(t *testing.T) {
 			t.Errorf("%d: window %d, refund on arrival %v", set, conf.MaxUploadBufferPerConnection, conf.refundOnArrival)
 		}
 	}
+}
+
+func TestChromiumPingAndSlowDownload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		tr := &Transport{Browser: Chromium, DialTLSContext: func(context.Context, string, string, *tls.Config) (net.Conn, error) { return client, nil }}
+		failed := make(chan error, 1)
+		go func() {
+			req, _ := http.NewRequest("GET", "https://example.com/", nil)
+			resp, _ := tr.RoundTrip(req)
+			go io.Copy(io.Discard, resp.Body)
+			time.Sleep(100 * time.Second)
+			req, _ = http.NewRequest("POST", "https://example.com/", strings.NewReader("upload"))
+			_, err := tr.RoundTrip(req)
+			failed <- err
+		}()
+
+		io.ReadFull(server, make([]byte, len(clientPreface)))
+		fr := NewFramer(server, server)
+		next := func() string {
+			f, err := fr.ReadFrame()
+			if err != nil {
+				return err.Error()
+			}
+			switch f := f.(type) {
+			case *WindowUpdateFrame:
+				return fmt.Sprint("update ", f.StreamID, " ", f.Increment)
+			case *PingFrame:
+				return fmt.Sprint("ping ", f.Data)
+			}
+			return f.Header().Type.String()
+		}
+		var got []string
+		for range 3 { // SETTINGS, WINDOW_UPDATE, HEADERS
+			got = append(got, next())
+		}
+		fr.WriteSettings()
+		got = append(got, next())                                                                      // the ACK
+		fr.WriteHeaders(HeadersFrameParam{StreamID: 1, BlockFragment: []byte{0x88}, EndHeaders: true}) // :status 200
+		fr.WriteData(1, false, []byte("sl"))
+		time.Sleep(6 * time.Second)
+		fr.WriteData(1, false, []byte("ow"))
+		for range 5 { // both windows, then the second request after 94 seconds of silence
+			got = append(got, next())
+		}
+		want := []string{"SETTINGS", "update 0 15663105", "HEADERS", "SETTINGS", "update 0 4", "update 1 4", "HEADERS", "ping [0 0 0 0 0 0 0 1]", "DATA"}
+		if !slices.Equal(got, want) {
+			t.Errorf("got  %q, want %q", got, want)
+		}
+		start := time.Now()
+		if err := <-failed; err == nil || time.Since(start) != 10*time.Second {
+			t.Error("without an answer the request ended after ", time.Since(start), " with ", err)
+		}
+	})
 }

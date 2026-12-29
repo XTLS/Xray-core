@@ -261,12 +261,15 @@ func GetBrowser(fingerprint string) (browser http2.Browser, userAgent string) {
 	return http2.Chromium, "chrome"
 }
 
-// BrowserKeepAlivePeriod returns after how much silence the browser sends a PING.
+// BrowserKeepAlivePeriod returns after how much silence the browser sends a PING, Chromium only does it with its next frame.
 func BrowserKeepAlivePeriod(browser http2.Browser) time.Duration {
-	if browser == http2.Firefox {
+	switch browser {
+	case http2.Firefox:
 		return net.FirefoxH2KeepAlivePeriod
+	case http2.Safari:
+		return net.SafariH2KeepAlivePeriod
 	}
-	return net.ChromeH2KeepAlivePeriod
+	return 0
 }
 
 func GetFingerprint(name string) (fingerprint *utls.ClientHelloID) {

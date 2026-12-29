@@ -6,6 +6,8 @@
 
 package http2
 
+import "time"
+
 // inflowMinRefresh is the minimum number of bytes we'll send for a
 // flow control window update.
 const inflowMinRefresh = 4 << 10
@@ -20,11 +22,15 @@ type inflow struct {
 	avail  int32
 	unsent int32
 	hold   int32 // if set, unsent is sent only once it is more than this, see chromiumHold
+
+	late    bool // unsent is also sent chromiumMaxUpdateDelay after the last update
+	updated time.Time
 }
 
 // init sets the initial window.
 func (f *inflow) init(n int32) {
 	f.avail = n
+	f.updated = time.Now()
 }
 
 // add adds n bytes to the window, with a maximum window size of max,
@@ -47,9 +53,10 @@ func (f *inflow) add(n int) (connAdd int32) {
 	}
 	f.unsent = int32(unsent)
 	if f.hold != 0 {
-		if f.unsent <= f.hold {
+		if f.unsent <= f.hold && (!f.late || n == 0 || time.Since(f.updated) < chromiumMaxUpdateDelay) {
 			return 0
 		}
+		f.updated = time.Now()
 	} else if f.unsent < inflowMinRefresh && f.unsent < f.avail {
 		// If there aren't at least inflowMinRefresh bytes of window to send,
 		// and this update won't at least double the window, buffer the update for later.

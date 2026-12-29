@@ -205,7 +205,7 @@ func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSet
 		Dial:            dialContext,
 		HTTP2:           h2Config,
 		IdleConnTimeout: net.ConnIdleTimeout,
-		ReadIdleTimeout: max(keepAlivePeriod, 0),
+		ReadIdleTimeout: keepAlivePeriod,
 		// Keep-alives break chunked downloads with our custom dialer.
 		DisableHTTP1KeepAlives: true,
 		Browser:                browser,
