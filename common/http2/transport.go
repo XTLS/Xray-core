@@ -300,6 +300,7 @@ type clientStream struct {
 	bufPipe       pipe // buffered pipe with the flow-controlled response payload
 	requestedGzip bool
 	isHead        bool
+	isConnect     bool
 
 	abortOnce sync.Once
 	abort     chan struct{} // closed to signal stream should end immediately
@@ -998,6 +999,7 @@ func (cc *ClientConn) internalRoundTrip(req *http.Request, streamf func(*clientS
 		ctx:                  ctx,
 		reqCancel:            req.Cancel,
 		isHead:               req.Method == "HEAD",
+		isConnect:            req.Method == "CONNECT",
 		reqBody:              req.Body,
 		reqBodyContentLength: actualContentLength(req),
 		trace:                httptrace.ContextClientTrace(ctx),
@@ -2210,6 +2212,9 @@ func (rl *clientConnReadLoop) handleResponse(cs *clientStream, f *MetaHeadersFra
 		delete(res.Header, k)
 	}
 	res.ContentLength = -1
+	if cs.isConnect && statusCode/100 == 2 {
+		delete(res.Header, "Content-Length") // means nothing for a tunnel, RFC 9110 9.3.6
+	}
 	if clens, ok := res.Header["Content-Length"]; ok {
 		// Repeated Content-Length values may be collapsed into one only if
 		// they are identical per RFC 9110 Section 8.6.
