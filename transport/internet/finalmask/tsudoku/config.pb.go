@@ -23,12 +23,11 @@ const (
 
 type Config struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
+	Key   []byte                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
 	// Pads per data symbol, 0 to 1.
-	PaddingRate float64 `protobuf:"fixed64,1,opt,name=padding_rate,json=paddingRate,proto3" json:"padding_rate,omitempty"`
+	PaddingRate float64 `protobuf:"fixed64,2,opt,name=padding_rate,json=paddingRate,proto3" json:"padding_rate,omitempty"`
 	// The low-entropy layout instead of printable ASCII and dense symbols.
-	LowEntropy bool `protobuf:"varint,2,opt,name=low_entropy,json=lowEntropy,proto3" json:"low_entropy,omitempty"`
-	// Not configured: taken from the protocol the mask wraps (see infra/conf).
-	Key           []byte `protobuf:"bytes,3,opt,name=key,proto3" json:"key,omitempty"`
+	LowEntropy    bool `protobuf:"varint,3,opt,name=low_entropy,json=lowEntropy,proto3" json:"low_entropy,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -63,6 +62,13 @@ func (*Config) Descriptor() ([]byte, []int) {
 	return file_transport_internet_finalmask_tsudoku_config_proto_rawDescGZIP(), []int{0}
 }
 
+func (x *Config) GetKey() []byte {
+	if x != nil {
+		return x.Key
+	}
+	return nil
+}
+
 func (x *Config) GetPaddingRate() float64 {
 	if x != nil {
 		return x.PaddingRate
@@ -77,24 +83,17 @@ func (x *Config) GetLowEntropy() bool {
 	return false
 }
 
-func (x *Config) GetKey() []byte {
-	if x != nil {
-		return x.Key
-	}
-	return nil
-}
-
 var File_transport_internet_finalmask_tsudoku_config_proto protoreflect.FileDescriptor
 
 const file_transport_internet_finalmask_tsudoku_config_proto_rawDesc = "" +
 	"\n" +
 	"1transport/internet/finalmask/tsudoku/config.proto\x12)xray.transport.internet.finalmask.tsudoku\"^\n" +
-	"\x06Config\x12!\n" +
-	"\fpadding_rate\x18\x01 \x01(\x01R\vpaddingRate\x12\x1f\n" +
-	"\vlow_entropy\x18\x02 \x01(\bR\n" +
-	"lowEntropy\x12\x10\n" +
-	"\x03key\x18\x03 \x01(\fR\x03keyB\x9d\x01\n" +
-	"-com.xray.transport.internet.finalmask.tsudokuP\x01Z>github.com/xtls/Xray-core/transport/internet/finalmask/tsudoku\xaa\x02)Xray.Transport.Internet.Finalmask.Tsudokub\x06proto3"
+	"\x06Config\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\fR\x03key\x12!\n" +
+	"\fpadding_rate\x18\x02 \x01(\x01R\vpaddingRate\x12\x1f\n" +
+	"\vlow_entropy\x18\x03 \x01(\bR\n" +
+	"lowEntropyB\x9d\x01\n" +
+	"-com.xray.transport.internet.finalmask.tsudokuP\x01Z>github.com/xtls/xray-core/transport/internet/finalmask/tsudoku\xaa\x02)Xray.Transport.Internet.Finalmask.Tsudokub\x06proto3"
 
 var (
 	file_transport_internet_finalmask_tsudoku_config_proto_rawDescOnce sync.Once

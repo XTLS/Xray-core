@@ -1,6 +1,5 @@
 // Package tsudoku is the tsudoku finalmask: 4x4 sudoku codecs wrapped around
-// whatever protocol runs inside, keyed by that protocol's own key and
-// handshake. See config.go for how the pieces fit.
+// whatever protocol runs inside. See config.go for how the pieces fit.
 package tsudoku
 
 // A board is a solved 4x4 sudoku; cell i (row i/4, column i%4) holds 0..3.

@@ -11,12 +11,9 @@ import (
 	"github.com/xtls/xray-core/transport/internet"
 )
 
-// The mask has no handshake of its own: it borrows the one of the protocol
-// it wraps, whatever that protocol is.
-//
-// Its key K is that protocol's key, which infra/conf puts in Config.Key:
-// a REALITY or VLESS Encryption public key, a Shadowsocks 2022 or WireGuard
-// key, or else the credential of the only user.
+// The mask has no handshake of its own: it borrows the randomness of the
+// protocol it wraps, whatever that protocol is, under pre-shared key K
+// (Config.Key, configured as a UUID password).
 //
 // Over TCP, each direction sends its first handshakeBytes bytes, the start
 // of the wrapped handshake, through the 4-hint ASCII codec, under tables
@@ -71,7 +68,7 @@ func (c *Config) derive(label string, d dir, data []byte) []byte {
 
 func (c *Config) check() error {
 	if len(c.Key) == 0 {
-		return errors.New("finalmask tsudoku: no key; it is taken from the protocol of the inbound or outbound")
+		return errors.New("finalmask tsudoku: empty key")
 	}
 	return nil
 }

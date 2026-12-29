@@ -1540,16 +1540,24 @@ func (c *Turn) Build() (proto.Message, error) {
 	}, nil
 }
 
-// Tsudoku is the finalmask settings of tsudoku. Its key is not set here: it is
-// taken from the protocol of the inbound or outbound, see bindTsudokuKey.
+// Tsudoku is the finalmask settings of tsudoku.
 type Tsudoku struct {
+	Password    string  `json:"password"`
 	PaddingRate float64 `json:"paddingRate"`
 	LowEntropy  bool    `json:"lowEntropy"`
 }
 
 func (c *Tsudoku) Build() (proto.Message, error) {
+	id, err := googleuuid.Parse(c.Password)
+	if err != nil {
+		return nil, errors.New(`tsudoku: "password" must be a UUID`).Base(err)
+	}
 	if c.PaddingRate < 0 || c.PaddingRate > 1 {
 		return nil, errors.New(`tsudoku: "paddingRate" must be between 0 and 1`)
 	}
-	return &tsudoku.Config{PaddingRate: c.PaddingRate, LowEntropy: c.LowEntropy}, nil
+	return &tsudoku.Config{
+		Key:         id[:],
+		PaddingRate: c.PaddingRate,
+		LowEntropy:  c.LowEntropy,
+	}, nil
 }
