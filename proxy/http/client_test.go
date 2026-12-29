@@ -7,6 +7,7 @@ import (
 	"io"
 	gonet "net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -97,5 +98,45 @@ func TestTunnelHeadersOfFingerprint(t *testing.T) {
 		if ua := req.UserAgent(); !strings.Contains(ua, c.want) || c.want == "" && (ua != "" || req.Header.Get("Accept-Language") != "") {
 			t.Errorf("fingerprint %q, headers %v: User-Agent %q", c.fingerprint, c.header, ua)
 		}
+	}
+}
+
+func TestRefusedTunnelKeepsOthers(t *testing.T) {
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "refused.com:443" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.(http.Flusher).Flush()
+		b := make([]byte, 5)
+		for {
+			if _, err := io.ReadFull(r.Body, b); err != nil {
+				return
+			}
+			w.Write(b)
+			w.(http.Flusher).Flush()
+		}
+	}))
+	s.EnableHTTP2 = true
+	s.StartTLS()
+	defer s.Close()
+	c := &Client{parent: &outbound.Handler{Transport: dialerFunc(func(context.Context, net.Destination) (stat.Connection, error) {
+		conn, err := gonet.Dial("tcp", s.Listener.Addr().String())
+		return tls.Client(conn, &gotls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2"}}), err
+	})}}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := c.setUpHTTPTunnel(ctx, net.Destination{}, "example.com:443", nil, nil, []byte("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.setUpHTTPTunnel(ctx, net.Destination{}, "refused.com:443", nil, nil, []byte("hello")); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Errorf("got %v, want the status", err)
+	}
+	conn.Write([]byte("world"))
+	b := make([]byte, 10)
+	if _, err := io.ReadFull(conn, b); err != nil || string(b) != "helloworld" {
+		t.Errorf("got %q, %v", b, err)
 	}
 }

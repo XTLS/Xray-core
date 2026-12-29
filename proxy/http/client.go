@@ -287,15 +287,18 @@ func (c *Client) setUpHTTPTunnel(ctx context.Context, dest net.Destination, targ
 			return nil, err
 		}
 
-		wg.Wait()
-		if pErr != nil {
-			rawConn.Close()
-			return nil, pErr
+		// Only the stream is closed on errors, other tunnels may use the connection.
+		if resp.StatusCode != http.StatusOK {
+			_ = pw.Close()
+			_ = resp.Body.Close()
+			wg.Wait()
+			return nil, errors.New("Proxy responded with non 200 code: " + resp.Status)
 		}
 
-		if resp.StatusCode != http.StatusOK {
-			rawConn.Close()
-			return nil, errors.New("Proxy responded with non 200 code: " + resp.Status)
+		wg.Wait()
+		if pErr != nil {
+			_ = resp.Body.Close()
+			return nil, pErr
 		}
 		return newHTTP2Conn(rawConn, pw, resp.Body), nil
 	}
