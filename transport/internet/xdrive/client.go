@@ -17,6 +17,7 @@ import (
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/crypto"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/net"
@@ -102,6 +103,7 @@ func (t *serviceTransport) roundTrip(r *http.Request, release func()) (*http.Res
 		r.Header.Set("User-Agent", t.userAgent)
 	}
 	utils.TryDefaultHeadersWith(r.Header, "fetch")
+	r.Header.Set("X-Padding", utils.H2Base62Pad(crypto.RandBetween(100, 1000)))
 	upload := func(body io.ReadCloser, err error) (io.ReadCloser, error) {
 		if body != nil && body != http.NoBody {
 			body = &progressBody{Reader: body, close: body.Close, alive: alive}
