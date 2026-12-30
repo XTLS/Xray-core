@@ -27,6 +27,13 @@ type params struct {
 	concurrency     int
 }
 
+func (p params) nextPollDelay(previous time.Duration, active bool) time.Duration {
+	if active {
+		return p.minPollInterval
+	}
+	return min(2*previous, p.maxPollInterval)
+}
+
 func millis(value uint32, fallback time.Duration) time.Duration {
 	if value == 0 {
 		return fallback
@@ -51,30 +58,20 @@ func capped(value uint32, fallback, limit int) int {
 	return int(value)
 }
 
-func paramsFromConfig(c *Config) params {
-	p := params{
-		segmentBytes:    capped(c.SegmentBytes, defaultSegmentBytes, maxSegmentBytes),
+func paramsForStorage(c *Config, storage backend) params {
+	segmentDefault, segmentLimit, idlePoll := defaultSegmentBytes, maxSegmentBytes, defaultMaxPollInterval
+	if _, drive := storage.(*driveStorage); drive {
+		segmentDefault, segmentLimit, idlePoll = maxFramePayloadBytes, maxFramePayloadBytes, 200*time.Millisecond
+	}
+	minPoll := millis(c.PollIntervalMs, defaultMinPollInterval)
+	return params{
+		segmentBytes:    capped(c.SegmentBytes, segmentDefault, segmentLimit),
 		flushInterval:   millis(c.FlushIntervalMs, defaultFlushInterval),
-		minPollInterval: millis(c.PollIntervalMs, defaultMinPollInterval),
-		maxPollInterval: millis(c.MaxPollIntervalMs, defaultMaxPollInterval),
+		minPollInterval: minPoll,
+		maxPollInterval: max(minPoll, millis(c.MaxPollIntervalMs, idlePoll)),
 		eagerWindow:     millis(c.EagerWindowMs, defaultEagerWindow),
 		holeTimeout:     millis(c.HoleTimeoutMs, defaultHoleTimeout),
 		sessionTTL:      seconds(c.SessionTtlSeconds, defaultSessionTTL),
 		concurrency:     capped(c.Concurrency, defaultConcurrency, maxConcurrency),
 	}
-	if p.maxPollInterval < p.minPollInterval {
-		p.maxPollInterval = p.minPollInterval
-	}
-	return p
-}
-
-// Drive slots use their own default ring depth and idle poll interval.
-// Only WAL uses the configured flush interval.
-func paramsForStorage(c *Config, storage backend) params {
-	p := paramsFromConfig(c)
-	if _, ok := storage.(*driveStorage); ok {
-		p.concurrency = capped(c.Concurrency, 64, maxConcurrency)
-		p.maxPollInterval = max(p.minPollInterval, millis(c.MaxPollIntervalMs, 200*time.Millisecond))
-	}
-	return p
 }

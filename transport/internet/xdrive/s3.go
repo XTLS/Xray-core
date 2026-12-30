@@ -27,7 +27,6 @@ type s3Storage struct {
 	*s3Shared
 	client   *http.Client
 	inflight chan struct{}
-	release  func()
 }
 
 type s3Shared struct {
@@ -135,23 +134,20 @@ func newS3Storage(streamSettings *internet.MemoryStreamConfig, c *Config) (*s3St
 		base.Host = host
 	}
 	h1Hosts := new(sync.Map)
-	newClient := func(ctx context.Context) *http.Client {
-		client := newServiceClient(ctx, h1Hosts, streamSettings, driveTimeout, driveMaxInflight)
-		// A redirect changes the signed host/path. Do not follow it with the old
-		// signature or send the session token to a different endpoint.
-		client.CheckRedirect = s3NoRedirect
-		return client
+	newTransport := func(ctx context.Context) *serviceTransport {
+		return newServiceTransport(ctx, h1Hosts, streamSettings, driveTimeout, driveMaxInflight)
 	}
+	pool := newConnPool(c.Xmux, 0, newTransport)
 	s := &s3Storage{
 		s3Shared: &s3Shared{
-			conns:     newConnPool(c.Xmux, 0, newClient),
+			conns:     pool,
 			base:      *base,
 			prefix:    strings.TrimSuffix(c.RemoteFolder, "/") + "/",
 			region:    s3Region(c.S3.Region),
 			accessKey: c.Secrets[0],
 			secretKey: c.Secrets[1],
 		},
-		client:   newClient(context.Background()),
+		client:   &http.Client{Transport: newTransport(pool.ctx), CheckRedirect: s3NoRedirect},
 		inflight: make(chan struct{}, driveMaxInflight),
 	}
 	if len(c.Secrets) == 3 {
@@ -168,13 +164,12 @@ func (s *s3Storage) session() backend {
 		s3Shared: s.s3Shared,
 		client:   &http.Client{Transport: transport, CheckRedirect: s3NoRedirect},
 		inflight: make(chan struct{}, cap(s.inflight)),
-		release:  transport.Close,
 	}
 }
 
 func (s *s3Storage) Close() error {
-	if s.release != nil {
-		s.release()
+	if session, ok := s.client.Transport.(*sessionTransport); ok {
+		session.Close()
 	} else {
 		s.conns.Close()
 		s.client.CloseIdleConnections()
@@ -260,45 +255,58 @@ func (s *s3Storage) objectKey(name string) (string, error) {
 }
 
 // Retries use fresh signatures and hold a concurrency slot until the response body is read.
-func (s *s3Storage) do(ctx context.Context, method, key string, query url.Values, body []byte) (int, []byte, error) {
+func (s *s3Storage) do(ctx context.Context, method, key string, query url.Values, body []byte) ([]byte, error) {
 	payloadHash := s3Hash(body)
-	backoff := driveInitialBackoff
 	var lastErr error
 	var retryAfter time.Duration
-	for attempt := 0; attempt < driveMaxAttempts; attempt++ {
+	for attempt := 0; attempt < requestMaxAttempts; attempt++ {
 		if attempt > 0 {
-			delay := max(jitter(backoff), retryAfter)
-			if err := sleepContext(ctx, min(delay, driveMaxBackoff)); err != nil {
-				return 0, nil, err
+			delay := max(requestRetryDelay(attempt), retryAfter)
+			if err := sleepContext(ctx, min(delay, requestMaxBackoff)); err != nil {
+				return nil, err
 			}
-			backoff = min(backoff*2, driveMaxBackoff)
 		}
 		select {
 		case s.inflight <- struct{}{}:
 		case <-ctx.Done():
-			return 0, nil, ctx.Err()
+			return nil, ctx.Err()
 		}
 		if err := ctx.Err(); err != nil {
 			<-s.inflight
-			return 0, nil, err
+			return nil, err
 		}
 		status, payload, after, err := s.attempt(ctx, method, key, query, body, payloadHash)
 		<-s.inflight
 		if ctx.Err() != nil {
-			return 0, nil, ctx.Err()
+			return nil, ctx.Err()
 		}
-		if err != nil && (!retryS3Error(err) || status >= 300 && !retryableStatus(status)) {
-			return 0, nil, err
+		if err != nil && (!retryS3Error(err) || status >= 300 && !retryableHTTPStatus(status)) {
+			return nil, err
 		}
-		if err == nil && !retryableStatus(status) {
-			return status, payload, nil
+		if err == nil {
+			if status == http.StatusOK || method == http.MethodDelete && status == http.StatusNoContent {
+				return payload, nil
+			}
+			response := s3StatusError{method: method, status: status, code: s3ErrorCode(payload)}
+			if !retryableHTTPStatus(status) {
+				if status == http.StatusNotFound && (response.code == "NoSuchKey" || response.code == "NotFound") {
+					switch {
+					case method == http.MethodDelete:
+						return nil, nil
+					case method == http.MethodGet && key != "":
+						return nil, errNotFound
+					}
+				}
+				if method == http.MethodGet && key == "" {
+					response.method = "LIST"
+				}
+				return nil, response
+			}
+			err = response
 		}
 		lastErr, retryAfter = err, after
-		if lastErr == nil {
-			lastErr = s3ResponseError(method, status, payload)
-		}
 	}
-	return 0, nil, lastErr
+	return nil, lastErr
 }
 
 func retryS3Error(err error) bool {
@@ -323,12 +331,8 @@ func (s *s3Storage) attempt(ctx context.Context, method, key string, query url.V
 	s.sign(req, hash, time.Now())
 	resp, err := s.client.Do(req)
 	if err != nil {
-		if urlErr, ok := err.(*url.Error); ok {
-			err = urlErr.Err
-		}
-		return 0, nil, 0, errors.New("S3 request failed").Base(err)
+		return 0, nil, 0, adapterRequestError("S3 request failed", err)
 	}
-	defer resp.Body.Close()
 	limit := int64(adapterMaxMetadataBody)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		limit = adapterMaxErrorBody
@@ -346,20 +350,12 @@ func (s *s3Storage) attempt(ctx context.Context, method, key string, query url.V
 	var after time.Duration
 	if raw := resp.Header.Get("Retry-After"); raw != "" {
 		if seconds, err := strconv.ParseInt(raw, 10, 32); err == nil && seconds > 0 {
-			after = min(time.Duration(seconds)*time.Second, driveMaxBackoff)
+			after = min(time.Duration(seconds)*time.Second, requestMaxBackoff)
 		} else if at, err := http.ParseTime(raw); err == nil {
-			after = min(max(time.Until(at), 0), driveMaxBackoff)
+			after = min(max(time.Until(at), 0), requestMaxBackoff)
 		}
 	}
 	return resp.StatusCode, payload, after, nil
-}
-
-func s3Missing(status int, payload []byte) bool {
-	if status != http.StatusNotFound {
-		return false
-	}
-	code := s3ErrorCode(payload)
-	return code == "NoSuchKey" || code == "NotFound"
 }
 
 func s3ErrorCode(payload []byte) string {
@@ -373,11 +369,18 @@ func s3ErrorCode(payload []byte) string {
 	return response.Code
 }
 
-func s3ResponseError(method string, status int, payload []byte) error {
-	if code := s3ErrorCode(payload); code != "" {
-		return errors.New("S3 ", method, " answered ", status, " (", strconv.Quote(code), ")")
+type s3StatusError struct {
+	method string
+	status int
+	code   string
+}
+
+func (e s3StatusError) Error() string {
+	message := "S3 " + e.method + " answered " + strconv.Itoa(e.status)
+	if e.code != "" {
+		message += " (" + strconv.Quote(e.code) + ")"
 	}
-	return errors.New("S3 ", method, " answered ", status)
+	return message
 }
 
 func (s *s3Storage) Put(ctx context.Context, name string, data []byte) error {
@@ -385,14 +388,8 @@ func (s *s3Storage) Put(ctx context.Context, name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	status, payload, err := s.do(ctx, http.MethodPut, key, nil, data)
-	if err != nil {
-		return err
-	}
-	if status != http.StatusOK {
-		return s3ResponseError("PUT", status, payload)
-	}
-	return nil
+	_, err = s.do(ctx, http.MethodPut, key, nil, data)
+	return err
 }
 
 func (s *s3Storage) Get(ctx context.Context, name string) ([]byte, error) {
@@ -400,17 +397,7 @@ func (s *s3Storage) Get(ctx context.Context, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	status, payload, err := s.do(ctx, http.MethodGet, key, nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	if s3Missing(status, payload) {
-		return nil, errNotFound
-	}
-	if status != http.StatusOK {
-		return nil, s3ResponseError("GET", status, payload)
-	}
-	return payload, nil
+	return s.do(ctx, http.MethodGet, key, nil, nil)
 }
 
 type s3ListPage struct {
@@ -428,12 +415,9 @@ func (s *s3Storage) list(ctx context.Context, prefix, delimiter string, visit fu
 	}
 	seen := make(map[string]bool)
 	for {
-		status, payload, err := s.do(ctx, http.MethodGet, "", query, nil)
+		payload, err := s.do(ctx, http.MethodGet, "", query, nil)
 		if err != nil {
 			return err
-		}
-		if status != http.StatusOK {
-			return s3ResponseError("LIST", status, payload)
 		}
 		var page s3ListPage
 		if err := xml.Unmarshal(payload, &page); err != nil {
@@ -494,17 +478,9 @@ func (s *s3Storage) List(ctx context.Context, prefix string) ([]Entry, error) {
 	return entries, err
 }
 
-func (s *s3Storage) deleteObject(ctx context.Context, key string) (mayBeNonEmpty bool, err error) {
-	status, payload, err := s.do(ctx, http.MethodDelete, key, nil, nil)
-	if err != nil {
-		return false, err
-	}
-	if status != http.StatusNoContent && status != http.StatusOK && !s3Missing(status, payload) {
-		mayBeNonEmpty = status == http.StatusPreconditionFailed ||
-			status == http.StatusConflict && s3ErrorCode(payload) == "DirectoryNotEmpty"
-		return mayBeNonEmpty, s3ResponseError("DELETE", status, payload)
-	}
-	return false, nil
+func (s *s3Storage) deleteObject(ctx context.Context, key string) error {
+	_, err := s.do(ctx, http.MethodDelete, key, nil, nil)
+	return err
 }
 
 // The trailing "/" prevents deleting streams/abcd when removing streams/abc.
@@ -513,10 +489,8 @@ func (s *s3Storage) Delete(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	session, ok := strings.CutPrefix(name, streamsDir+"/")
-	if !ok || strings.Contains(session, "/") {
-		_, err := s.deleteObject(ctx, key)
-		return err
+	if !isSessionRoot(name) {
+		return s.deleteObject(ctx, key)
 	}
 	prefix := key + "/"
 	keys := []string{key}
@@ -531,19 +505,19 @@ func (s *s3Storage) Delete(ctx context.Context, name string) error {
 	// A directory key is a prefix of its children, even across list pages.
 	slices.Sort(keys)
 	for _, target := range slices.Backward(keys) {
-		mayBeNonEmpty, err := s.deleteObject(ctx, target)
-		if mayBeNonEmpty && (target == key || target == prefix) {
-			// Some stores omit implicit directories from the flat listing.
-			for _, dir := range [...]string{uplinkDir, downlinkDir} {
-				dirKey := prefix + dir + "/"
-				if _, listed := slices.BinarySearch(keys, dirKey); listed {
-					continue
-				}
-				if _, err := s.deleteObject(ctx, dirKey); err != nil {
-					return err
+		err := s.deleteObject(ctx, target)
+		if status, ok := err.(s3StatusError); ok && (target == key || target == prefix) &&
+			(status.status == http.StatusPreconditionFailed || status.status == http.StatusConflict && status.code == "DirectoryNotEmpty") {
+			// Some stores omit implicit directories from a flat listing.
+			for _, direction := range [...]string{uplinkDir, downlinkDir} {
+				dir := prefix + direction + "/"
+				if _, listed := slices.BinarySearch(keys, dir); !listed {
+					if err := s.deleteObject(ctx, dir); err != nil {
+						return err
+					}
 				}
 			}
-			_, err = s.deleteObject(ctx, target)
+			err = s.deleteObject(ctx, target)
 		}
 		if err != nil {
 			return err

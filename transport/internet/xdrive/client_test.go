@@ -30,7 +30,7 @@ func TestServiceClientChromium(t *testing.T) {
 	client := func(h1Hosts *sync.Map) *http.Client {
 		clientSec := &tls.Config{PinnedPeerCertSha256: [][]byte{ctHash[:]}, NextProtocol: []string{"h2", "http/1.1"}}
 		settings := &internet.MemoryStreamConfig{ProtocolSettings: &Config{}, SecurityType: "tls", SecuritySettings: clientSec}
-		c := newServiceClient(context.Background(), h1Hosts, settings, 10*time.Second, 4)
+		c := &http.Client{Transport: newServiceTransport(context.Background(), h1Hosts, settings, 10*time.Second, 4)}
 		t.Cleanup(func() { c.Transport.(*serviceTransport).Close() })
 		return c
 	}
