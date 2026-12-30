@@ -110,7 +110,7 @@ type driveShared struct {
 }
 
 func newDriveStorage(settings *internet.MemoryStreamConfig, config *Config) (*driveStorage, error) {
-	if config.RemoteFolder == "" || len(config.Secrets) != 3 || slices.Contains(config.Secrets, "") {
+	if config.Endpoint == "" || len(config.Secrets) != 3 || slices.Contains(config.Secrets, "") {
 		return nil, errors.New("Drive requires a folder ID, client ID, client secret and refresh token")
 	}
 	hosts := new(sync.Map)
@@ -119,7 +119,7 @@ func newDriveStorage(settings *internet.MemoryStreamConfig, config *Config) (*dr
 	}
 	mediaConns := cmp.Or(max(config.Xmux.GetMaxConnections().GetTo(), 0), 4)
 	s := &driveStorage{driveShared: &driveShared{
-		folder: config.RemoteFolder, space: "drive",
+		folder: config.Endpoint, space: "drive",
 		tokenForm: url.Values{
 			"client_id": {config.Secrets[0]}, "client_secret": {config.Secrets[1]},
 			"refresh_token": {config.Secrets[2]}, "grant_type": {"refresh_token"},

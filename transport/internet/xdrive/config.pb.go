@@ -24,7 +24,7 @@ const (
 
 type Config struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
-	RemoteFolder      string                 `protobuf:"bytes,1,opt,name=remote_folder,json=remoteFolder,proto3" json:"remote_folder,omitempty"`
+	Endpoint          string                 `protobuf:"bytes,1,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
 	Service           string                 `protobuf:"bytes,2,opt,name=service,proto3" json:"service,omitempty"`
 	Secrets           []string               `protobuf:"bytes,3,rep,name=secrets,proto3" json:"secrets,omitempty"`
 	SegmentBytes      uint32                 `protobuf:"varint,4,opt,name=segment_bytes,json=segmentBytes,proto3" json:"segment_bytes,omitempty"`
@@ -39,7 +39,6 @@ type Config struct {
 	Xmux              *splithttp.XmuxConfig  `protobuf:"bytes,13,opt,name=xmux,proto3" json:"xmux,omitempty"`
 	S3                *S3Config              `protobuf:"bytes,14,opt,name=s3,proto3" json:"s3,omitempty"`
 	Db                *DBConfig              `protobuf:"bytes,15,opt,name=db,proto3" json:"db,omitempty"`
-	Endpoint          string                 `protobuf:"bytes,16,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -74,9 +73,9 @@ func (*Config) Descriptor() ([]byte, []int) {
 	return file_transport_internet_xdrive_config_proto_rawDescGZIP(), []int{0}
 }
 
-func (x *Config) GetRemoteFolder() string {
+func (x *Config) GetEndpoint() string {
 	if x != nil {
-		return x.RemoteFolder
+		return x.Endpoint
 	}
 	return ""
 }
@@ -177,13 +176,6 @@ func (x *Config) GetDb() *DBConfig {
 		return x.Db
 	}
 	return nil
-}
-
-func (x *Config) GetEndpoint() string {
-	if x != nil {
-		return x.Endpoint
-	}
-	return ""
 }
 
 type DBConfig struct {
@@ -334,9 +326,9 @@ var File_transport_internet_xdrive_config_proto protoreflect.FileDescriptor
 
 const file_transport_internet_xdrive_config_proto_rawDesc = "" +
 	"\n" +
-	"&transport/internet/xdrive/config.proto\x12\x1exray.transport.internet.xdrive\x1a)transport/internet/splithttp/config.proto\"\x9e\x05\n" +
-	"\x06Config\x12#\n" +
-	"\rremote_folder\x18\x01 \x01(\tR\fremoteFolder\x12\x18\n" +
+	"&transport/internet/xdrive/config.proto\x12\x1exray.transport.internet.xdrive\x1a)transport/internet/splithttp/config.proto\"\xf9\x04\n" +
+	"\x06Config\x12\x1a\n" +
+	"\bendpoint\x18\x01 \x01(\tR\bendpoint\x12\x18\n" +
 	"\aservice\x18\x02 \x01(\tR\aservice\x12\x18\n" +
 	"\asecrets\x18\x03 \x03(\tR\asecrets\x12#\n" +
 	"\rsegment_bytes\x18\x04 \x01(\rR\fsegmentBytes\x12*\n" +
@@ -351,8 +343,7 @@ const file_transport_internet_xdrive_config_proto_rawDesc = "" +
 	"\btemplate\x18\f \x01(\tR\btemplate\x12A\n" +
 	"\x04xmux\x18\r \x01(\v2-.xray.transport.internet.splithttp.XmuxConfigR\x04xmux\x128\n" +
 	"\x02s3\x18\x0e \x01(\v2(.xray.transport.internet.xdrive.S3ConfigR\x02s3\x128\n" +
-	"\x02db\x18\x0f \x01(\v2(.xray.transport.internet.xdrive.DBConfigR\x02db\x12\x1a\n" +
-	"\bendpoint\x18\x10 \x01(\tR\bendpoint\"\xc2\x02\n" +
+	"\x02db\x18\x0f \x01(\v2(.xray.transport.internet.xdrive.DBConfigR\x02db\"\xc2\x02\n" +
 	"\bDBConfig\x12$\n" +
 	"\x0emax_open_conns\x18\x03 \x01(\rR\fmaxOpenConns\x12$\n" +
 	"\x0emax_idle_conns\x18\x04 \x01(\rR\fmaxIdleConns\x12%\n" +

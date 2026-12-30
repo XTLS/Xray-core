@@ -1,7 +1,8 @@
 # XDRIVE database storage
 
 Use the same endpoint on both peers. Give each independent listener its own
-table or Redis key prefix. No separate `remoteFolder` is needed.
+table or Redis key prefix. The legacy JSON key
+`remoteFolder` is an alias for `endpoint`; use one or the other.
 
 ```json
 {

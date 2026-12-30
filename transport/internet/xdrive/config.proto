@@ -6,7 +6,7 @@ option go_package = "github.com/xtls/xray-core/transport/internet/xdrive";
 import "transport/internet/splithttp/config.proto";
 
 message Config {
-  string remote_folder = 1;
+  string endpoint = 1;
   string service = 2;
   repeated string secrets = 3;
   uint32 segment_bytes = 4;
@@ -21,7 +21,6 @@ message Config {
   xray.transport.internet.splithttp.XmuxConfig xmux = 13;
   S3Config s3 = 14;
   DBConfig db = 15;
-  string endpoint = 16;
 }
 
 message DBConfig {

@@ -1057,9 +1057,14 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 		c.Xmux.HMaxReusableSecs.From = 1800
 		c.Xmux.HMaxReusableSecs.To = 3000
 	}
+	endpoint := c.Endpoint
+	if endpoint == "" {
+		endpoint = c.RemoteFolder
+	} else if c.RemoteFolder != "" && c.RemoteFolder != endpoint {
+		return nil, errors.New("conflicting XDRIVE endpoint and remoteFolder")
+	}
 	config := &xdrive.Config{
-		Endpoint:          c.Endpoint,
-		RemoteFolder:      c.RemoteFolder,
+		Endpoint:          endpoint,
 		Service:           c.Service,
 		Secrets:           c.Secrets,
 		SegmentBytes:      c.SegmentBytes,

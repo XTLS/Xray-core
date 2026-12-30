@@ -178,8 +178,8 @@ func ValidateDBConfig(c *Config) error {
 }
 
 func parseDB(c *Config) (*databaseEndpoint, *DBConfig, error) {
-	if c == nil || c.RemoteFolder != "" {
-		return nil, nil, errors.New("db requires an endpoint instead of remoteFolder")
+	if c == nil || c.Endpoint == "" {
+		return nil, nil, errors.New("db requires an endpoint")
 	}
 	u, err := dbEndpoint(c.Endpoint)
 	if err != nil {

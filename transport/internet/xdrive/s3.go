@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/common/errors"
@@ -31,6 +32,7 @@ type s3Storage struct {
 }
 
 type s3Shared struct {
+	noStartAfter         atomic.Bool
 	conns                *connPool
 	base                 url.URL
 	prefix               string
@@ -47,8 +49,8 @@ func s3Region(region string) string {
 }
 
 func ValidateS3Config(c *Config) error {
-	if c == nil || c.RemoteFolder != "" {
-		return errors.New("S3 requires a bucket endpoint instead of remoteFolder")
+	if c == nil || c.Endpoint == "" {
+		return errors.New("S3 requires a bucket endpoint")
 	}
 	u, err := url.Parse(c.Endpoint)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
@@ -398,16 +400,39 @@ type s3ListPage struct {
 	CommonPrefixes        []struct{ Prefix string }
 }
 
-func (s *s3Storage) list(ctx context.Context, prefix, delimiter string, visit func(*s3ListPage) error) error {
+func s3RejectsCursor(status int, payload []byte) bool {
+	if status == http.StatusBadRequest {
+		switch s3ErrorCode(payload) {
+		case "InvalidArgument", "InvalidRequest", "NotImplemented", "NotSupported":
+			return true
+		}
+	}
+	return status == http.StatusNotImplemented
+}
+
+func (s *s3Storage) list(ctx context.Context, prefix, delimiter, lower string, visit func(*s3ListPage) error) error {
 	query := url.Values{"list-type": {"2"}, "prefix": {prefix}, "max-keys": {"1000"}}
 	if delimiter != "" {
 		query.Set("delimiter", delimiter)
+	}
+	if lower != "" && !s.noStartAfter.Load() {
+		query.Set("start-after", prefix+lower)
 	}
 	seen := make(map[string]bool)
 	for {
 		status, payload, err := s.do(ctx, http.MethodGet, "", query, nil)
 		if err != nil {
 			return err
+		}
+		if query.Has("start-after") && s3RejectsCursor(status, payload) {
+			query.Del("start-after")
+			status, payload, err = s.do(ctx, http.MethodGet, "", query, nil)
+			if err != nil {
+				return err
+			}
+			if status == http.StatusOK {
+				s.noStartAfter.Store(true)
+			}
 		}
 		if status != http.StatusOK {
 			return s3ResponseError("LIST", status, payload)
@@ -439,27 +464,37 @@ func (s *s3Storage) list(ctx context.Context, prefix, delimiter string, visit fu
 		if !page.IsTruncated {
 			return nil
 		}
+		query.Del("start-after")
 		query.Set("continuation-token", page.NextContinuationToken)
 	}
 }
 
 func (s *s3Storage) List(ctx context.Context, prefix string) ([]Entry, error) {
+	return s.listWAL(ctx, prefix, 0)
+}
+
+func (s *s3Storage) listWAL(ctx context.Context, prefix string, next int64) ([]Entry, error) {
 	key, err := s.objectKey(prefix)
 	if err != nil {
 		return nil, err
 	}
 	key += "/"
+	// StartAfter is exclusive. The bare sequence sorts before all its suffixes.
+	var lower string
+	if next > 0 {
+		lower = walLowerBound(next)
+	}
 	seen := make(map[string]bool)
 	var entries []Entry
 	add := func(full string) {
 		rest := strings.TrimPrefix(full, key)
 		name, _, _ := strings.Cut(rest, "/")
-		if name != "" && validS3Name(name) && !seen[name] {
+		if name != "" && name >= lower && validS3Name(name) && !seen[name] {
 			seen[name] = true
 			entries = append(entries, Entry{Name: name})
 		}
 	}
-	err = s.list(ctx, key, "/", func(page *s3ListPage) error {
+	err = s.list(ctx, key, "/", lower, func(page *s3ListPage) error {
 		for _, item := range page.Contents {
 			add(item.Key)
 		}
@@ -497,7 +532,7 @@ func (s *s3Storage) Delete(ctx context.Context, name string) error {
 	}
 	prefix := key + "/"
 	keys := []string{key}
-	if err := s.list(ctx, prefix, "", func(page *s3ListPage) error {
+	if err := s.list(ctx, prefix, "", "", func(page *s3ListPage) error {
 		for _, item := range page.Contents {
 			keys = append(keys, item.Key)
 		}

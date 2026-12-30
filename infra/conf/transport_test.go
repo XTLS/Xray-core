@@ -697,3 +697,36 @@ func TestXDriveXmux(t *testing.T) {
 		t.Error("Build accepted maxConnections with maxConcurrency")
 	}
 }
+
+func TestXDriveEndpointAlias(t *testing.T) {
+	for _, service := range []string{"local", "google-drive", "template", "s3", "db"} {
+		c := XDriveConfig{Service: service, Template: json.RawMessage("{}"), Secrets: []string{"a", "b"}}
+		endpoint := "folder"
+		switch service {
+		case "db":
+			endpoint = "mysql://host/db/objects"
+		case "s3":
+			endpoint = "https://host/bucket"
+		case "google-drive":
+			c.Secrets = append(c.Secrets, "c")
+		}
+		c.RemoteFolder = endpoint
+		old, err := c.Build()
+		if err != nil || old.(*xdrive.Config).Endpoint != endpoint {
+			t.Fatalf("%s: legacy endpoint: %v", service, err)
+		}
+		c.RemoteFolder, c.Endpoint = "", endpoint
+		current, err := c.Build()
+		if err != nil || !proto.Equal(old, current) {
+			t.Fatalf("%s: aliases differ: %v", service, err)
+		}
+		c.RemoteFolder = endpoint
+		if _, err := c.Build(); err != nil {
+			t.Fatal(err)
+		}
+		c.RemoteFolder = "other"
+		if _, err := c.Build(); err == nil {
+			t.Fatalf("%s accepted conflicting endpoints", service)
+		}
+	}
+}
