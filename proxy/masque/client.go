@@ -153,6 +153,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		uc := &wireguard.UDPConnClient{
 			PacketConn: conn.(*net.PacketConnWrapper).PacketConn,
 			Dest:       conn.RemoteAddr().(*net.UDPAddr),
+			DialAddr:   ob.Target.Address,
 		}
 		reader = uc
 		writer = uc

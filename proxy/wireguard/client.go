@@ -219,6 +219,7 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 		c := &UDPConnClient{
 			PacketConn: conn.(*net.PacketConnWrapper).PacketConn,
 			Dest:       conn.RemoteAddr().(*net.UDPAddr),
+			DialAddr:   ob.Target.Address,
 		}
 		reader = c
 		writer = c
@@ -327,7 +328,8 @@ func MakeResolveLocal(d dns.Client, streamSettings *internet.MemoryStreamConfig)
 
 type UDPConnClient struct {
 	net.PacketConn
-	Dest *net.UDPAddr
+	Dest     *net.UDPAddr
+	DialAddr net.Address
 }
 
 func (c *UDPConnClient) ReadMultiBuffer() (buf.MultiBuffer, error) {
@@ -340,9 +342,14 @@ func (c *UDPConnClient) ReadMultiBuffer() (buf.MultiBuffer, error) {
 	}
 	b.Resize(0, int32(n))
 
+	udpAddr := addr.(*net.UDPAddr)
+	sourceAddr := c.DialAddr
+	if sourceAddr == nil || !udpAddr.IP.Equal(c.Dest.IP) {
+		sourceAddr = net.IPAddress(udpAddr.IP)
+	}
 	b.UDP = &net.Destination{
-		Address: net.IPAddress(addr.(*net.UDPAddr).IP),
-		Port:    net.Port(addr.(*net.UDPAddr).Port),
+		Address: sourceAddr,
+		Port:    net.Port(udpAddr.Port),
 		Network: net.Network_UDP,
 	}
 
