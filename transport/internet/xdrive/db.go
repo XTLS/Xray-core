@@ -188,20 +188,22 @@ func parseDB(c *Config) (*databaseEndpoint, *DBConfig, error) {
 	}
 
 	if u.Scheme == "redis" {
-		u.namespace = cmp.Or(c.Prefix, "xdrive")
+		u.namespace = cmp.Or(c.Db.GetPrefix(), "xdrive")
 		if !validDBPart(u.namespace) {
 			return nil, nil, errors.New("invalid Redis prefix")
 		}
 		if (len(c.Secrets) != 1 && len(c.Secrets) != 2) || c.Secrets[0] == "" || c.Secrets[len(c.Secrets)-1] == "" {
 			return nil, nil, errors.New("redis needs a password or username and password in secrets")
 		}
-		if c.Db != nil {
-			return nil, nil, errors.New("db tuning options are only supported for SQL")
+		if d := c.Db; d != nil && (d.AutoCreateTable != nil || d.DeleteBatchSize != 0 ||
+			d.PrefetchCount != 0 || d.PrefetchBytes != 0 || d.DisablePrefetch ||
+			d.MaxOpenConns != 0 || d.MaxIdleConns != 0) {
+			return nil, nil, errors.New("Redis only supports db.prefix")
 		}
 		return u, nil, nil
 	}
-	if c.Prefix != "" {
-		return nil, nil, errors.New("SQL uses the table in endpoint, not prefix")
+	if c.Db.GetPrefix() != "" {
+		return nil, nil, errors.New("SQL uses the table in endpoint, not db.prefix")
 	}
 	if len(c.Secrets) != 2 || c.Secrets[0] == "" || c.Secrets[1] == "" || strings.ContainsRune(c.Secrets[0], 0) || strings.ContainsRune(c.Secrets[1], 0) {
 		return nil, nil, errors.New("db needs a username and password in secrets")

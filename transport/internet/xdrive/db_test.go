@@ -70,19 +70,19 @@ func TestDBConfig(t *testing.T) {
 	if shareKey(nil, c) != key {
 		t.Fatal("explicit Redis port changed pool key")
 	}
-	c.Prefix = "xdrive"
+	c.Db = &DBConfig{Prefix: "xdrive"}
 	if key == "" || shareKey(nil, c) != key {
 		t.Fatal("explicit default Redis prefix changed pool key")
 	}
-	c.Prefix = "other"
+	c.Db.Prefix = "other"
 	if other := shareKey(nil, c); other == "" || other == key {
 		t.Fatal("Redis prefix not isolated")
 	}
-	c.Prefix = "{}"
+	c.Db.Prefix = "{}"
 	if ValidateDBConfig(c) == nil {
 		t.Fatal("accepted invalid Redis prefix")
 	}
-	c.Prefix = ""
+	c.Db = nil
 	c.Endpoint = "redis://localhost/1"
 	if shareKey(nil, c) == key {
 		t.Fatal("shared pool across Redis databases")
@@ -332,7 +332,7 @@ func TestRedisTransport(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	config := &Config{
-		Service: "db", Endpoint: endpoint, Prefix: newSessionID(), Secrets: secrets,
+		Service: "db", Endpoint: endpoint, Db: &DBConfig{Prefix: newSessionID()}, Secrets: secrets,
 		SegmentBytes: 32768, PollIntervalMs: 10, MaxPollIntervalMs: 50,
 	}
 	settings := &internet.MemoryStreamConfig{ProtocolSettings: config}

@@ -21,7 +21,6 @@ message Config {
   xray.transport.internet.splithttp.XmuxConfig xmux = 13;
   S3Config s3 = 14;
   DBConfig db = 15;
-  string prefix = 17;
 }
 
 message DBConfig {
@@ -32,6 +31,7 @@ message DBConfig {
   bool disable_prefetch = 7;
   uint32 delete_batch_size = 8;
   optional bool auto_create_table = 9;
+  string prefix = 10;
 }
 
 message S3Config {

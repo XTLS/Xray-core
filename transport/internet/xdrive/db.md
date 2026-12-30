@@ -54,15 +54,15 @@ Set `disablePrefetch` to true to fetch each payload separately.
 
 ## Redis
 
-Use `redis://host/0` for database 0. The optional top-level `prefix` in
-`xdriveSettings` defaults to `xdrive`. To keep the same keys when upgrading
-from `redis://host/0/link-a`, use this on both peers:
+Use `redis://host/0` for database 0. The optional `db.prefix` in
+`xdriveSettings` defaults to `xdrive`. Move any previous top-level `prefix`
+or endpoint suffix (e.g. `redis://host/0/link-a`) to `db.prefix` on both peers:
 
 ```json
 {
   "service": "db",
   "endpoint": "redis://host/0",
-  "prefix": "link-a",
+  "db": {"prefix": "link-a"},
   "secrets": ["password"]
 }
 ```

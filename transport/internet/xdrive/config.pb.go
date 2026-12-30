@@ -39,7 +39,6 @@ type Config struct {
 	Xmux              *splithttp.XmuxConfig  `protobuf:"bytes,13,opt,name=xmux,proto3" json:"xmux,omitempty"`
 	S3                *S3Config              `protobuf:"bytes,14,opt,name=s3,proto3" json:"s3,omitempty"`
 	Db                *DBConfig              `protobuf:"bytes,15,opt,name=db,proto3" json:"db,omitempty"`
-	Prefix            string                 `protobuf:"bytes,17,opt,name=prefix,proto3" json:"prefix,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -179,13 +178,6 @@ func (x *Config) GetDb() *DBConfig {
 	return nil
 }
 
-func (x *Config) GetPrefix() string {
-	if x != nil {
-		return x.Prefix
-	}
-	return ""
-}
-
 type DBConfig struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	MaxOpenConns    uint32                 `protobuf:"varint,3,opt,name=max_open_conns,json=maxOpenConns,proto3" json:"max_open_conns,omitempty"`
@@ -195,6 +187,7 @@ type DBConfig struct {
 	DisablePrefetch bool                   `protobuf:"varint,7,opt,name=disable_prefetch,json=disablePrefetch,proto3" json:"disable_prefetch,omitempty"`
 	DeleteBatchSize uint32                 `protobuf:"varint,8,opt,name=delete_batch_size,json=deleteBatchSize,proto3" json:"delete_batch_size,omitempty"`
 	AutoCreateTable *bool                  `protobuf:"varint,9,opt,name=auto_create_table,json=autoCreateTable,proto3,oneof" json:"auto_create_table,omitempty"`
+	Prefix          string                 `protobuf:"bytes,10,opt,name=prefix,proto3" json:"prefix,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -278,6 +271,13 @@ func (x *DBConfig) GetAutoCreateTable() bool {
 	return false
 }
 
+func (x *DBConfig) GetPrefix() string {
+	if x != nil {
+		return x.Prefix
+	}
+	return ""
+}
+
 type S3Config struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Region        string                 `protobuf:"bytes,2,opt,name=region,proto3" json:"region,omitempty"`
@@ -334,7 +334,7 @@ var File_transport_internet_xdrive_config_proto protoreflect.FileDescriptor
 
 const file_transport_internet_xdrive_config_proto_rawDesc = "" +
 	"\n" +
-	"&transport/internet/xdrive/config.proto\x12\x1exray.transport.internet.xdrive\x1a)transport/internet/splithttp/config.proto\"\x91\x05\n" +
+	"&transport/internet/xdrive/config.proto\x12\x1exray.transport.internet.xdrive\x1a)transport/internet/splithttp/config.proto\"\xf9\x04\n" +
 	"\x06Config\x12\x1a\n" +
 	"\bendpoint\x18\x01 \x01(\tR\bendpoint\x12\x18\n" +
 	"\aservice\x18\x02 \x01(\tR\aservice\x12\x18\n" +
@@ -351,8 +351,7 @@ const file_transport_internet_xdrive_config_proto_rawDesc = "" +
 	"\btemplate\x18\f \x01(\tR\btemplate\x12A\n" +
 	"\x04xmux\x18\r \x01(\v2-.xray.transport.internet.splithttp.XmuxConfigR\x04xmux\x128\n" +
 	"\x02s3\x18\x0e \x01(\v2(.xray.transport.internet.xdrive.S3ConfigR\x02s3\x128\n" +
-	"\x02db\x18\x0f \x01(\v2(.xray.transport.internet.xdrive.DBConfigR\x02db\x12\x16\n" +
-	"\x06prefix\x18\x11 \x01(\tR\x06prefix\"\xc2\x02\n" +
+	"\x02db\x18\x0f \x01(\v2(.xray.transport.internet.xdrive.DBConfigR\x02db\"\xda\x02\n" +
 	"\bDBConfig\x12$\n" +
 	"\x0emax_open_conns\x18\x03 \x01(\rR\fmaxOpenConns\x12$\n" +
 	"\x0emax_idle_conns\x18\x04 \x01(\rR\fmaxIdleConns\x12%\n" +
@@ -360,7 +359,9 @@ const file_transport_internet_xdrive_config_proto_rawDesc = "" +
 	"\x0eprefetch_bytes\x18\x06 \x01(\rR\rprefetchBytes\x12)\n" +
 	"\x10disable_prefetch\x18\a \x01(\bR\x0fdisablePrefetch\x12*\n" +
 	"\x11delete_batch_size\x18\b \x01(\rR\x0fdeleteBatchSize\x12/\n" +
-	"\x11auto_create_table\x18\t \x01(\bH\x00R\x0fautoCreateTable\x88\x01\x01B\x14\n" +
+	"\x11auto_create_table\x18\t \x01(\bH\x00R\x0fautoCreateTable\x88\x01\x01\x12\x16\n" +
+	"\x06prefix\x18\n" +
+	" \x01(\tR\x06prefixB\x14\n" +
 	"\x12_auto_create_table\":\n" +
 	"\bS3Config\x12\x16\n" +
 	"\x06region\x18\x02 \x01(\tR\x06region\x12\x16\n" +

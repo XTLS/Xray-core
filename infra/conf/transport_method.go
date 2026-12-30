@@ -992,7 +992,6 @@ func readFileOrString(f string, s []string) ([]byte, error) {
 type XDriveConfig struct {
 	Endpoint          string          `json:"endpoint"`
 	RemoteFolder      string          `json:"remoteFolder"`
-	Prefix            string          `json:"prefix"`
 	Service           string          `json:"service"`
 	Secrets           []string        `json:"secrets"`
 	SegmentBytes      uint32          `json:"segmentBytes"`
@@ -1013,6 +1012,7 @@ type XDriveConfig struct {
 }
 
 type XDriveDBConfig struct {
+	Prefix          string `json:"prefix"`
 	AutoCreateTable *bool  `json:"autoCreateTable"`
 	DeleteBatchSize uint32 `json:"deleteBatchSize"`
 	PrefetchCount   uint32 `json:"prefetchCount"`
@@ -1058,9 +1058,6 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 		c.Xmux.HMaxReusableSecs.From = 1800
 		c.Xmux.HMaxReusableSecs.To = 3000
 	}
-	if c.Prefix != "" && c.Service != "db" {
-		return nil, errors.New("top-level XDRIVE prefix is only supported for Redis")
-	}
 	endpoint := c.Endpoint
 	if endpoint == "" {
 		endpoint = c.RemoteFolder
@@ -1069,7 +1066,6 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 	}
 	config := &xdrive.Config{
 		Endpoint:          endpoint,
-		Prefix:            c.Prefix,
 		Service:           c.Service,
 		Secrets:           c.Secrets,
 		SegmentBytes:      c.SegmentBytes,
@@ -1101,6 +1097,7 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 	if c.Service == "db" {
 		if d := c.DB; d != nil {
 			config.Db = &xdrive.DBConfig{
+				Prefix:          d.Prefix,
 				AutoCreateTable: d.AutoCreateTable,
 				DeleteBatchSize: d.DeleteBatchSize,
 				PrefetchCount:   d.PrefetchCount,

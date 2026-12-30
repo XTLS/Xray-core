@@ -321,22 +321,22 @@ func TestXDriveStreamConfig(t *testing.T) {
 
 func TestXDriveRedisConfig(t *testing.T) {
 	var c XDriveConfig
-	if err := json.Unmarshal([]byte(`{"service":"db","endpoint":"redis://[::1]:6380/2","prefix":"test","secrets":["user","pass"]}`), &c); err != nil {
+	if err := json.Unmarshal([]byte(`{"service":"db","endpoint":"redis://[::1]:6380/2","db":{"prefix":"test"},"secrets":["user","pass"]}`), &c); err != nil {
 		t.Fatal(err)
 	}
 	built, err := c.Build()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := built.(*xdrive.Config); r.Endpoint != "redis://[::1]:6380/2" || r.Prefix != "test" {
+	if r := built.(*xdrive.Config); r.Endpoint != "redis://[::1]:6380/2" || r.Db.GetPrefix() != "test" {
 		t.Fatal("redis settings lost")
 	}
 	for _, invalid := range []XDriveConfig{
-		{Service: "db", Endpoint: "mysql://host/db/table", Prefix: "test", Secrets: c.Secrets},
-		{Service: "s3", Endpoint: "https://host/bucket", Prefix: "test", Secrets: c.Secrets},
+		{Service: "db", Endpoint: "mysql://host/db/table", DB: c.DB, Secrets: c.Secrets},
+		{Service: "db", Endpoint: c.Endpoint, DB: &XDriveDBConfig{AutoCreateTable: new(false)}, Secrets: c.Secrets},
 	} {
 		if _, err := invalid.Build(); err == nil {
-			t.Fatalf("accepted Redis prefix for %s", invalid.Endpoint)
+			t.Fatalf("accepted incompatible db settings for %s", invalid.Endpoint)
 		}
 	}
 	for _, addr := range []string{"", "redis://host:65536", "redis://user@host", "host", "mysql://host"} {
