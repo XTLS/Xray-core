@@ -2562,6 +2562,7 @@ func (rl *clientConnReadLoop) endStream(cs *clientStream) {
 		// cleanupWriteRequest to send a RST_STREAM.
 		rl.cc.mu.Lock()
 		defer rl.cc.mu.Unlock()
+		cs.inflow.late = false
 		cs.bufPipe.closeWithErrorAndCode(io.EOF, cs.copyTrailers)
 		close(cs.peerClosed)
 	}

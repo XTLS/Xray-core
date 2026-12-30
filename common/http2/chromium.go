@@ -30,10 +30,10 @@ const (
 )
 
 // prefacePing is how Chromium finds dead connections, it has no PING in silence. When nothing has been read for a while,
-// a PING goes with the next HEADERS or DATA. A negative ReadIdleTimeout turns it off. cc.wmu is held.
+// a PING goes with the next HEADERS or DATA. A ReadIdleTimeout replaces it, a negative one turns PING off. cc.wmu is held.
 func (cc *ClientConn) prefacePing() {
 	last := cc.lastRead.Load()
-	if cc.t.Browser != Chromium || cc.readIdleTimeout < 0 || cc.pingInFlight.Load() || time.Now().UnixNano()-last <= int64(chromiumAtRiskOfLoss) {
+	if cc.t.Browser != Chromium || cc.readIdleTimeout != 0 || cc.pingInFlight.Load() || time.Now().UnixNano()-last <= int64(chromiumAtRiskOfLoss) {
 		return
 	}
 	cc.pingInFlight.Store(true)
