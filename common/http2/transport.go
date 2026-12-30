@@ -1427,6 +1427,8 @@ func (cs *clientStream) cleanupWriteRequest(err error) {
 	}
 	if cs.ID != 0 {
 		cc.forgetStreamID(cs.ID)
+	} else if closeOnIdle {
+		cc.closeIfIdle()
 	}
 
 	cc.wmu.Lock()
@@ -1454,7 +1456,8 @@ func (cc *ClientConn) awaitOpenSlotForStreamLocked(cs *clientStream) error {
 			return errClientConnUnusable
 		}
 		cc.lastIdle = time.Time{}
-		if cc.currentRequestCountLocked() < int(cc.maxConcurrentStreams) {
+		// Reservations belong to requests that wait behind this one.
+		if len(cc.streams)+cc.pendingResets < int(cc.maxConcurrentStreams) {
 			return nil
 		}
 		cc.pendingRequests++
