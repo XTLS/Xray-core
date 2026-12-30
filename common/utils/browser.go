@@ -215,7 +215,35 @@ func applyMasqueradedHeaders(header http.Header, browser string, variant string)
 		}
 		header.Set("Sec-Fetch-Dest", "document")
 		header.Set("Priority", "u=0, i")
-	case "ws":
+	case "ws", "wss":
+		if header.Get("Cache-Control") == "" {
+			header.Set("Cache-Control", "no-cache")
+		}
+		if header.Get("Pragma") == "" {
+			header.Set("Pragma", "no-cache")
+		}
+		encoding := "gzip, deflate"
+		if variant == "wss" {
+			encoding += ", br, zstd"
+		}
+		if header.Get("Accept-Encoding") == "" {
+			header.Set("Accept-Encoding", encoding)
+		}
+		if browser == "chrome" || browser == "edge" { // They send much less than for a fetch
+			for _, name := range []string{"Sec-CH-UA", "Sec-CH-UA-Mobile", "Sec-CH-UA-Platform", "DNT"} {
+				delete(header, name)
+			}
+			return
+		}
+		if header.Get("Accept") == "" {
+			header.Set("Accept", "*/*")
+		}
+		if browser == "safari" && header.Get("Priority") == "" {
+			header.Set("Priority", "u=3, i")
+		}
+		if variant == "ws" {
+			return
+		}
 		header.Set("Sec-Fetch-Mode", "websocket")
 		switch browser {
 		case "safari":
@@ -225,15 +253,6 @@ func applyMasqueradedHeaders(header http.Header, browser string, variant string)
 			header.Set("Sec-Fetch-Dest", "empty")
 		}
 		header.Set("Sec-Fetch-Site", "same-origin")
-		if header.Get("Cache-Control") == "" {
-			header.Set("Cache-Control", "no-cache")
-		}
-		if header.Get("Pragma") == "" {
-			header.Set("Pragma", "no-cache")
-		}
-		if header.Get("Accept") == "" {
-			header.Set("Accept", "*/*")
-		}
 	case "fetch":
 		header.Set("Sec-Fetch-Mode", "cors")
 		header.Set("Sec-Fetch-Dest", "empty")
