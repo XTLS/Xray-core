@@ -95,6 +95,10 @@ jobs:
             goarch: riscv64
           - goos: linux
             goarch: loong64
+          # GOAMD64=v3 build; the default linux-64 asset remains v1.
+          - goos: linux
+            goarch: amd64
+            patch-assetname: linux-64-v3
           # END Linux specified
       fail-fast: false
 
@@ -143,6 +147,11 @@ jobs:
             # Special processing for x86-64 and ARM64
             amd64:windows|amd64:darwin)
               GOAMD64="v2"
+              ;;
+            amd64:linux)
+              if [[ "${ASSET_NAME}" == "linux-64-v3" ]]; then
+                export GOAMD64="v3"
+              fi
               ;;
             arm64:windows)
               GOARM64="v8.2"
