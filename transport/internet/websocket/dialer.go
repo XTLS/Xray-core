@@ -1,20 +1,23 @@
 package websocket
 
 import (
+	"cmp"
 	"context"
+	gotls "crypto/tls"
 	_ "embed"
 	"encoding/base64"
 	"io"
 	"sync/atomic"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/websocket"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/browser_dialer"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
+	"golang.org/x/net/http/httpguts"
 )
 
 // Dial dials a WebSocket connection to the given destination.
@@ -41,104 +44,81 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 
 func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig, ed []byte) (net.Conn, error) {
 	wsSettings := streamSettings.ProtocolSettings.(*Config)
-
-	dialer := &websocket.Dialer{
-		NetDial: func(network, addr string) (net.Conn, error) {
-			conn, err := streamSettings.FinalMask.DialTCP(ctx, dest)
-			if err != nil {
-				return nil, errors.New("failed to dial to dest").Base(err)
-			}
-			return conn, err
-		},
-		ReadBufferSize:   4 * 1024,
-		WriteBufferSize:  4 * 1024,
-		HandshakeTimeout: time.Second * 8,
-	}
-
-	protocol := "ws"
-
 	tConfig := tls.ConfigFromStreamSettings(streamSettings)
-	if tConfig != nil {
-		protocol = "wss"
-		tlsConfig := tConfig.GetTLSConfig(tls.WithDestination(dest), tls.WithNextProto("http/1.1"))
-		dialer.TLSClientConfig = tlsConfig
-		if fingerprint := tls.GetFingerprint(tConfig.Fingerprint); fingerprint != nil {
-			dialer.NetDialTLSContext = func(_ context.Context, _, addr string) (net.Conn, error) {
-				// Like the NetDial in the dialer
-				pconn, err := streamSettings.FinalMask.DialTCP(ctx, dest)
-				if err != nil {
-					return nil, errors.New("failed to dial to dest").Base(err)
-				}
-
-				// TLS and apply the handshake
-				cn := tls.UClient(pconn, tlsConfig, fingerprint).(*tls.UConn)
-				if err := cn.WebsocketHandshakeContext(ctx); err != nil {
-					errors.LogErrorInner(ctx, err, "failed to dial to "+addr)
-					return nil, err
-				}
-				if !tlsConfig.InsecureSkipVerify {
-					if err := cn.VerifyHostname(tlsConfig.ServerName); err != nil {
-						errors.LogErrorInner(ctx, err, "failed to dial to "+addr)
-						return nil, err
-					}
-				}
-				return cn, nil
-			}
-		}
+	host := wsSettings.Host
+	if host == "" && tConfig != nil {
+		host = tConfig.ServerName
+	}
+	if host == "" {
+		host = dest.Address.String()
 	}
 
 	if browser_dialer.HasBrowserDialer() {
 		// For Browser Dialer's optimized IP and non-standard port
-		host := wsSettings.Host
-		if host == "" && tConfig.ServerName != "" {
-			host = tConfig.ServerName
+		uri := "ws://"
+		port := net.Port(80)
+		if tConfig != nil {
+			uri = "wss://"
+			port = 443
 		}
-		if host == "" {
-			host = dest.Address.String()
+		uri += host
+		if dest.Port != port {
+			uri += ":" + dest.Port.String()
 		}
-		if !(protocol == "ws" && dest.Port == 80) && !(protocol == "wss" && dest.Port == 443) {
-			host += ":" + dest.Port.String()
-		}
-		uri := protocol + "://" + host + wsSettings.GetNormalizedPath()
-
-		conn, err := browser_dialer.DialWS(uri, ed)
+		conn, err := browser_dialer.DialWS(uri+wsSettings.GetNormalizedPath(), ed)
 		if err != nil {
 			return nil, err
 		}
-
 		return NewConnection(conn, conn.RemoteAddr(), nil, wsSettings.HeartbeatPeriod), nil
 	}
 
-	host := dest.Address.String()
-	if !(protocol == "ws" && dest.Port == 80) && !(protocol == "wss" && dest.Port == 443) {
-		host += ":" + dest.Port.String()
+	host, err := httpguts.PunycodeHostPort(host)
+	if err != nil {
+		return nil, err
 	}
-	uri := protocol + "://" + host + wsSettings.GetNormalizedPath()
-
-	header := wsSettings.GetRequestHeader()
-	// See dialer.DialContext()
-	header.Set("Host", wsSettings.Host)
-	if header.Get("Host") == "" && tConfig != nil {
-		header.Set("Host", tConfig.ServerName)
+	origin, userAgent, variant := "http://"+host, "chrome", "ws"
+	var tlsConfig *gotls.Config
+	if tConfig != nil {
+		origin, variant = "https://"+host, "wss"
+		_, userAgent = tls.GetBrowser(tConfig.Fingerprint)
+		tlsConfig = tConfig.GetTLSConfig(tls.WithDestination(dest), tls.WithNextProto("http/1.1")) // may take a DNS query for ECH
 	}
-	if header.Get("Host") == "" {
-		header.Set("Host", dest.Address.String())
+	header := wsSettings.GetRequestHeader(userAgent, variant)
+	header.Set("Host", host)
+	if len(header.Values("Origin")) == 0 {
+		header.Set("Origin", origin)
+	}
+	if len(header.Values("User-Agent")) == 0 {
+		header.Set("User-Agent", "Go-http-client/1.1")
 	}
 	if ed != nil {
 		// RawURLEncoding is support by both V2Ray/V2Fly and XRay.
 		header.Set("Sec-WebSocket-Protocol", base64.RawURLEncoding.EncodeToString(ed))
 	}
 
-	conn, resp, err := dialer.DialContext(ctx, uri, header)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	conn, err := streamSettings.FinalMask.DialTCP(ctx, dest)
 	if err != nil {
-		var reason string
-		if resp != nil {
-			reason = resp.Status
-		}
-		return nil, errors.New("failed to dial to (", uri, "): ", reason).Base(err)
+		return nil, errors.New("failed to dial to dest").Base(err)
 	}
-
-	return NewConnection(conn, conn.RemoteAddr(), nil, wsSettings.HeartbeatPeriod), nil
+	if tConfig != nil {
+		if fingerprint := tls.GetFingerprint(tConfig.Fingerprint); fingerprint != nil {
+			conn = tls.UClient(conn, tlsConfig, fingerprint)
+			if err := conn.(*tls.UConn).WebsocketHandshakeContext(ctx); err != nil {
+				conn.Close()
+				return nil, err
+			}
+		} else {
+			conn = tls.Client(conn, tlsConfig)
+		}
+	}
+	wsConn, err := websocket.Client(ctx, conn, wsSettings.GetNormalizedPath(), header)
+	if err != nil {
+		conn.Close()
+		return nil, cmp.Or(ctx.Err(), err)
+	}
+	return NewConnection(wsConn, conn.RemoteAddr(), nil, wsSettings.HeartbeatPeriod), nil
 }
 
 type delayDialConn struct {

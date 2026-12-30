@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	http_proto "github.com/xtls/xray-core/common/protocol/http"
+	"github.com/xtls/xray-core/common/websocket"
 	"github.com/xtls/xray-core/transport/internet"
 	v2tls "github.com/xtls/xray-core/transport/internet/tls"
 )
@@ -27,15 +27,6 @@ type requestHandler struct {
 }
 
 var replacer = strings.NewReplacer("+", "-", "/", "_", "=", "")
-
-var upgrader = &websocket.Upgrader{
-	ReadBufferSize:   0,
-	WriteBufferSize:  0,
-	HandshakeTimeout: time.Second * 4,
-	CheckOrigin: func(r *http.Request) bool {
-		return true
-	},
-}
 
 func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if len(h.host) > 0 && !internet.IsValidHTTPHost(request.Host, h.host) {
@@ -50,15 +41,15 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 	}
 
 	var extraReader io.Reader
-	responseHeader := http.Header{}
+	protocol := ""
 	if str := request.Header.Get("Sec-WebSocket-Protocol"); str != "" {
 		if ed, err := base64.RawURLEncoding.DecodeString(replacer.Replace(str)); err == nil && len(ed) > 0 {
 			extraReader = bytes.NewReader(ed)
-			responseHeader.Set("Sec-WebSocket-Protocol", str)
+			protocol = str
 		}
 	}
 
-	conn, err := upgrader.Upgrade(writer, request, responseHeader)
+	conn, err := websocket.Upgrade(writer, request, protocol)
 	if err != nil {
 		errors.LogInfoInner(h.ln.ctx, err, "failed to convert to WebSocket connection")
 		return
@@ -72,7 +63,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 	remoteAddr = http_proto.ApplyTrustedXForwardedFor(request.Header, trustedXFF, remoteAddr)
 
 	// The upgraded connection outlives ServeHTTP and its request context.
-	connCtx := internet.CaptureOriginalDestination(h.ln.ctx, conn.UnderlyingConn(), h.socketSettings)
+	connCtx := internet.CaptureOriginalDestination(h.ln.ctx, conn.Conn, h.socketSettings)
 	h.ln.addConn(connCtx, NewConnection(conn, remoteAddr, extraReader, h.ln.config.HeartbeatPeriod))
 }
 

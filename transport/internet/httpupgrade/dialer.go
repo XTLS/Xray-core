@@ -100,7 +100,11 @@ func dialhttpUpgrade(ctx context.Context, dest net.Destination, streamSettings *
 	for key, value := range transportConfiguration.Header {
 		AddHeader(req.Header, key, value)
 	}
-	utils.TryDefaultHeadersWith(req.Header, "ws")
+	variant := "ws"
+	if tConfig != nil {
+		variant = "wss"
+	}
+	utils.TryDefaultHeadersWith(req.Header, variant)
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", "websocket")
 
