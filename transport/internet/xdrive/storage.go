@@ -97,14 +97,14 @@ func shareKey(streamSettings *internet.MemoryStreamConfig, config *Config) strin
 		profile = append(profile, stream.Destination.String())
 	}
 	if config.Service == "db" {
-		_, options, err := parseDB(config)
+		u, options, err := parseDB(config)
 		if err != nil {
 			return ""
 		} // Invalid profiles cannot share an existing backend.
-		profile = append(profile, options)
+		profile = append(profile, u.String(), options)
 	}
-	if s := config.S3; s != nil {
-		profile = append(profile, s.Endpoint, s3Region(s.Region), s.Bucket, s.PathStyle)
+	if config.Service == "s3" {
+		profile = append(profile, config.Endpoint, s3Region(config.S3.GetRegion()), s3Prefix(config.S3))
 	}
 	sum := sha256.Sum256(common.Must2(json.Marshal(profile)))
 	return hex.EncodeToString(sum[:])

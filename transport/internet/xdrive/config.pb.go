@@ -39,6 +39,7 @@ type Config struct {
 	Xmux              *splithttp.XmuxConfig  `protobuf:"bytes,13,opt,name=xmux,proto3" json:"xmux,omitempty"`
 	S3                *S3Config              `protobuf:"bytes,14,opt,name=s3,proto3" json:"s3,omitempty"`
 	Db                *DBConfig              `protobuf:"bytes,15,opt,name=db,proto3" json:"db,omitempty"`
+	Endpoint          string                 `protobuf:"bytes,16,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -178,10 +179,15 @@ func (x *Config) GetDb() *DBConfig {
 	return nil
 }
 
+func (x *Config) GetEndpoint() string {
+	if x != nil {
+		return x.Endpoint
+	}
+	return ""
+}
+
 type DBConfig struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
-	Endpoint        string                 `protobuf:"bytes,1,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
-	Name            string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	MaxOpenConns    uint32                 `protobuf:"varint,3,opt,name=max_open_conns,json=maxOpenConns,proto3" json:"max_open_conns,omitempty"`
 	MaxIdleConns    uint32                 `protobuf:"varint,4,opt,name=max_idle_conns,json=maxIdleConns,proto3" json:"max_idle_conns,omitempty"`
 	PrefetchCount   uint32                 `protobuf:"varint,5,opt,name=prefetch_count,json=prefetchCount,proto3" json:"prefetch_count,omitempty"`
@@ -189,7 +195,6 @@ type DBConfig struct {
 	DisablePrefetch bool                   `protobuf:"varint,7,opt,name=disable_prefetch,json=disablePrefetch,proto3" json:"disable_prefetch,omitempty"`
 	DeleteBatchSize uint32                 `protobuf:"varint,8,opt,name=delete_batch_size,json=deleteBatchSize,proto3" json:"delete_batch_size,omitempty"`
 	AutoCreateTable *bool                  `protobuf:"varint,9,opt,name=auto_create_table,json=autoCreateTable,proto3,oneof" json:"auto_create_table,omitempty"`
-	Index           uint32                 `protobuf:"varint,10,opt,name=index,proto3" json:"index,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -222,20 +227,6 @@ func (x *DBConfig) ProtoReflect() protoreflect.Message {
 // Deprecated: Use DBConfig.ProtoReflect.Descriptor instead.
 func (*DBConfig) Descriptor() ([]byte, []int) {
 	return file_transport_internet_xdrive_config_proto_rawDescGZIP(), []int{1}
-}
-
-func (x *DBConfig) GetEndpoint() string {
-	if x != nil {
-		return x.Endpoint
-	}
-	return ""
-}
-
-func (x *DBConfig) GetName() string {
-	if x != nil {
-		return x.Name
-	}
-	return ""
 }
 
 func (x *DBConfig) GetMaxOpenConns() uint32 {
@@ -287,19 +278,10 @@ func (x *DBConfig) GetAutoCreateTable() bool {
 	return false
 }
 
-func (x *DBConfig) GetIndex() uint32 {
-	if x != nil {
-		return x.Index
-	}
-	return 0
-}
-
 type S3Config struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Endpoint      string                 `protobuf:"bytes,1,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
 	Region        string                 `protobuf:"bytes,2,opt,name=region,proto3" json:"region,omitempty"`
-	Bucket        string                 `protobuf:"bytes,3,opt,name=bucket,proto3" json:"bucket,omitempty"`
-	PathStyle     bool                   `protobuf:"varint,4,opt,name=path_style,json=pathStyle,proto3" json:"path_style,omitempty"`
+	Prefix        string                 `protobuf:"bytes,5,opt,name=prefix,proto3" json:"prefix,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -334,13 +316,6 @@ func (*S3Config) Descriptor() ([]byte, []int) {
 	return file_transport_internet_xdrive_config_proto_rawDescGZIP(), []int{2}
 }
 
-func (x *S3Config) GetEndpoint() string {
-	if x != nil {
-		return x.Endpoint
-	}
-	return ""
-}
-
 func (x *S3Config) GetRegion() string {
 	if x != nil {
 		return x.Region
@@ -348,25 +323,18 @@ func (x *S3Config) GetRegion() string {
 	return ""
 }
 
-func (x *S3Config) GetBucket() string {
+func (x *S3Config) GetPrefix() string {
 	if x != nil {
-		return x.Bucket
+		return x.Prefix
 	}
 	return ""
-}
-
-func (x *S3Config) GetPathStyle() bool {
-	if x != nil {
-		return x.PathStyle
-	}
-	return false
 }
 
 var File_transport_internet_xdrive_config_proto protoreflect.FileDescriptor
 
 const file_transport_internet_xdrive_config_proto_rawDesc = "" +
 	"\n" +
-	"&transport/internet/xdrive/config.proto\x12\x1exray.transport.internet.xdrive\x1a)transport/internet/splithttp/config.proto\"\x82\x05\n" +
+	"&transport/internet/xdrive/config.proto\x12\x1exray.transport.internet.xdrive\x1a)transport/internet/splithttp/config.proto\"\x9e\x05\n" +
 	"\x06Config\x12#\n" +
 	"\rremote_folder\x18\x01 \x01(\tR\fremoteFolder\x12\x18\n" +
 	"\aservice\x18\x02 \x01(\tR\aservice\x12\x18\n" +
@@ -383,26 +351,20 @@ const file_transport_internet_xdrive_config_proto_rawDesc = "" +
 	"\btemplate\x18\f \x01(\tR\btemplate\x12A\n" +
 	"\x04xmux\x18\r \x01(\v2-.xray.transport.internet.splithttp.XmuxConfigR\x04xmux\x128\n" +
 	"\x02s3\x18\x0e \x01(\v2(.xray.transport.internet.xdrive.S3ConfigR\x02s3\x128\n" +
-	"\x02db\x18\x0f \x01(\v2(.xray.transport.internet.xdrive.DBConfigR\x02db\"\x88\x03\n" +
-	"\bDBConfig\x12\x1a\n" +
-	"\bendpoint\x18\x01 \x01(\tR\bendpoint\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\x12$\n" +
+	"\x02db\x18\x0f \x01(\v2(.xray.transport.internet.xdrive.DBConfigR\x02db\x12\x1a\n" +
+	"\bendpoint\x18\x10 \x01(\tR\bendpoint\"\xc2\x02\n" +
+	"\bDBConfig\x12$\n" +
 	"\x0emax_open_conns\x18\x03 \x01(\rR\fmaxOpenConns\x12$\n" +
 	"\x0emax_idle_conns\x18\x04 \x01(\rR\fmaxIdleConns\x12%\n" +
 	"\x0eprefetch_count\x18\x05 \x01(\rR\rprefetchCount\x12%\n" +
 	"\x0eprefetch_bytes\x18\x06 \x01(\rR\rprefetchBytes\x12)\n" +
 	"\x10disable_prefetch\x18\a \x01(\bR\x0fdisablePrefetch\x12*\n" +
 	"\x11delete_batch_size\x18\b \x01(\rR\x0fdeleteBatchSize\x12/\n" +
-	"\x11auto_create_table\x18\t \x01(\bH\x00R\x0fautoCreateTable\x88\x01\x01\x12\x14\n" +
-	"\x05index\x18\n" +
-	" \x01(\rR\x05indexB\x14\n" +
-	"\x12_auto_create_table\"u\n" +
-	"\bS3Config\x12\x1a\n" +
-	"\bendpoint\x18\x01 \x01(\tR\bendpoint\x12\x16\n" +
+	"\x11auto_create_table\x18\t \x01(\bH\x00R\x0fautoCreateTable\x88\x01\x01B\x14\n" +
+	"\x12_auto_create_table\":\n" +
+	"\bS3Config\x12\x16\n" +
 	"\x06region\x18\x02 \x01(\tR\x06region\x12\x16\n" +
-	"\x06bucket\x18\x03 \x01(\tR\x06bucket\x12\x1d\n" +
-	"\n" +
-	"path_style\x18\x04 \x01(\bR\tpathStyleB5Z3github.com/xtls/xray-core/transport/internet/xdriveb\x06proto3"
+	"\x06prefix\x18\x05 \x01(\tR\x06prefixB5Z3github.com/xtls/xray-core/transport/internet/xdriveb\x06proto3"
 
 var (
 	file_transport_internet_xdrive_config_proto_rawDescOnce sync.Once

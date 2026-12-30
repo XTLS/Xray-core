@@ -990,6 +990,7 @@ func readFileOrString(f string, s []string) ([]byte, error) {
 }
 
 type XDriveConfig struct {
+	Endpoint          string          `json:"endpoint"`
 	RemoteFolder      string          `json:"remoteFolder"`
 	Service           string          `json:"service"`
 	Secrets           []string        `json:"secrets"`
@@ -1011,9 +1012,6 @@ type XDriveConfig struct {
 }
 
 type XDriveDBConfig struct {
-	Index           uint32 `json:"index"`
-	Endpoint        string `json:"endpoint"`
-	Name            string `json:"name"`
 	AutoCreateTable *bool  `json:"autoCreateTable"`
 	DeleteBatchSize uint32 `json:"deleteBatchSize"`
 	PrefetchCount   uint32 `json:"prefetchCount"`
@@ -1024,10 +1022,8 @@ type XDriveDBConfig struct {
 }
 
 type XDriveS3Config struct {
-	Endpoint  string `json:"endpoint"`
-	Region    string `json:"region"`
-	Bucket    string `json:"bucket"`
-	PathStyle *bool  `json:"pathStyle"`
+	Prefix string `json:"prefix"`
+	Region string `json:"region"`
 }
 
 // Build implements Buildable.
@@ -1042,14 +1038,7 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 		if len(c.Template) == 0 {
 			return nil, errors.New(`service "template" needs a "template" object`)
 		}
-	case "s3":
-		if c.S3 == nil {
-			return nil, errors.New(`service "s3" needs an "s3" object`)
-		}
-	case "db":
-		if c.DB == nil {
-			return nil, errors.New(`service "db" needs a "db" object`)
-		}
+	case "s3", "db":
 	default:
 		return nil, errors.New(`unknown "service": "`, c.Service, `", use "google-drive", "template", "s3", "db" or "local"`)
 	}
@@ -1069,6 +1058,7 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 		c.Xmux.HMaxReusableSecs.To = 3000
 	}
 	config := &xdrive.Config{
+		Endpoint:          c.Endpoint,
 		RemoteFolder:      c.RemoteFolder,
 		Service:           c.Service,
 		Secrets:           c.Secrets,
@@ -1091,29 +1081,24 @@ func (c *XDriveConfig) Build() (proto.Message, error) {
 		},
 	}
 	if c.Service == "s3" {
-		config.S3 = &xdrive.S3Config{
-			Endpoint:  c.S3.Endpoint,
-			Region:    c.S3.Region,
-			Bucket:    c.S3.Bucket,
-			PathStyle: c.S3.PathStyle == nil || *c.S3.PathStyle,
+		if c.S3 != nil {
+			config.S3 = &xdrive.S3Config{Prefix: c.S3.Prefix, Region: c.S3.Region}
 		}
 		if err := xdrive.ValidateS3Config(config); err != nil {
 			return nil, err
 		}
 	}
 	if c.Service == "db" {
-		d := c.DB
-		config.Db = &xdrive.DBConfig{
-			Index:           d.Index,
-			Endpoint:        d.Endpoint,
-			Name:            d.Name,
-			AutoCreateTable: d.AutoCreateTable,
-			DeleteBatchSize: d.DeleteBatchSize,
-			PrefetchCount:   d.PrefetchCount,
-			PrefetchBytes:   d.PrefetchBytes,
-			DisablePrefetch: d.DisablePrefetch,
-			MaxOpenConns:    d.MaxOpenConns,
-			MaxIdleConns:    d.MaxIdleConns,
+		if d := c.DB; d != nil {
+			config.Db = &xdrive.DBConfig{
+				AutoCreateTable: d.AutoCreateTable,
+				DeleteBatchSize: d.DeleteBatchSize,
+				PrefetchCount:   d.PrefetchCount,
+				PrefetchBytes:   d.PrefetchBytes,
+				DisablePrefetch: d.DisablePrefetch,
+				MaxOpenConns:    d.MaxOpenConns,
+				MaxIdleConns:    d.MaxIdleConns,
+			}
 		}
 		if err := xdrive.ValidateDBConfig(config); err != nil {
 			return nil, err

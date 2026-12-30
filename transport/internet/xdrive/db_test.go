@@ -17,7 +17,7 @@ import (
 )
 
 func TestDBConfig(t *testing.T) {
-	c := &Config{Service: "db", RemoteFolder: "test", Secrets: []string{"user", "p?@:/#"}, Db: &DBConfig{Endpoint: "mysql://localhost", Name: "test"}}
+	c := &Config{Service: "db", Endpoint: "mysql://localhost/test/objects", Secrets: []string{"user", "p?@:/#"}}
 	store, err := newDBStorage(nil, c)
 	if err != nil {
 		t.Fatal(err)
@@ -31,52 +31,58 @@ func TestDBConfig(t *testing.T) {
 		t.Fatal("unexpected plaintext fallback")
 	}
 	key := shareKey(nil, c)
-	c.Db.Endpoint = "mysql://localhost:3306"
+	c.Endpoint = "mysql://localhost:3306/test/objects"
 	if shareKey(nil, c) != key {
 		t.Fatal("explicit default port changed the pool key")
 	}
-	c.Db.AutoCreateTable = new(false)
+	c.Db = &DBConfig{AutoCreateTable: new(false)}
 	if n := dbOptions(c.Db); n.GetAutoCreateTable() || shareKey(nil, c) == key {
 		t.Fatal("explicit overrides ignored")
 	}
 	for raw, want := range map[string]string{"mysql://localhost": "localhost:3306", "postgres://[::1]": "[::1]:5432", "postgres://localhost:5433": "localhost:5433", "mysql://127.0.0.1:3307": "127.0.0.1:3307"} {
-		if got, err := dbEndpoint(raw); err != nil || got.Host != want {
+		if got, err := dbEndpoint(raw + "/test/objects"); err != nil || got.Host != want {
 			t.Errorf("%q: %v, %v", raw, got, err)
 		}
 	}
-	for _, raw := range []string{"", "mysql://:3306", "postgres://host:0", "mysql://host:65536", "postgres://host?tls=false", "tcp://host", "mysql://user:pass@host", "postgres://host/db", "mysql://host#x"} {
+	for _, raw := range []string{
+		"", "mysql://:3306/db/t", "postgres://host:0/db/t",
+		"mysql://host:65536/db/t", "postgres://host/db/t?tls=false", "tcp://host/db/t",
+		"mysql://user:pass@host/db/t", "postgres://host/db", "mysql://host/db/t#x",
+		"mysql://host/db/t;drop", "postgres://host/db/a.b", "redis://host/-1/x",
+		"redis://host/0/a/b", "redis://host/0/{}",
+	} {
 		if _, err := dbEndpoint(raw); err == nil {
 			t.Errorf("accepted %q", raw)
 		}
 	}
-	c.Db.Index = 1
-	if ValidateDBConfig(c) == nil {
-		t.Fatal("accepted Redis index for SQL")
+	c.Db = nil
+	c.Endpoint = "mysql://localhost/test/other"
+	if shareKey(nil, c) == key {
+		t.Fatal("shared pool across SQL tables")
 	}
-	c.Db.Index = 0
 	c.Secrets = c.Secrets[:1]
 	if ValidateDBConfig(c) == nil {
 		t.Fatal("accepted missing password")
 	}
-	c.Db = &DBConfig{Endpoint: "redis://localhost"}
+	c.Endpoint = "redis://localhost/0/example"
 	key = shareKey(nil, c)
-	c.Db.Endpoint += ":6379"
+	c.Endpoint = "redis://localhost:6379/0/example"
 	if shareKey(nil, c) != key {
 		t.Fatal("explicit Redis port changed pool key")
 	}
-	c.Db.Index = 1
+	c.Endpoint = "redis://localhost/1/example"
 	if shareKey(nil, c) == key {
 		t.Fatal("shared pool across Redis databases")
 	}
 }
 
-func testDB(t testing.TB) *dbStorage {
+func testDB(t testing.TB) (*dbStorage, *internet.MemoryStreamConfig) {
 	t.Helper()
 	endpoint := os.Getenv("XRAY_XDRIVE_DB_ENDPOINT")
 	if endpoint == "" {
 		t.Skip("set XRAY_XDRIVE_DB_ENDPOINT to use an isolated test schema")
 	}
-	m := &DBConfig{Endpoint: endpoint, Name: os.Getenv("XRAY_XDRIVE_DB_DATABASE")}
+	endpoint += "/test_" + newSessionID()
 	secure := &tls.Config{UseSystemCa: true, ServerName: os.Getenv("XRAY_XDRIVE_DB_SERVER_NAME")}
 	if pin := os.Getenv("XRAY_XDRIVE_DB_CERT_SHA256"); pin != "" {
 		hash, err := hex.DecodeString(pin)
@@ -96,7 +102,9 @@ func testDB(t testing.TB) *dbStorage {
 		}
 		stream.Destination = &dest
 	}
-	store, err := newDBStorage(stream, &Config{Service: "db", RemoteFolder: newSessionID(), Secrets: []string{os.Getenv("XRAY_XDRIVE_DB_USER"), os.Getenv("XRAY_XDRIVE_DB_PASSWORD")}, Db: m})
+	config := &Config{Service: "db", Endpoint: endpoint, Secrets: []string{os.Getenv("XRAY_XDRIVE_DB_USER"), os.Getenv("XRAY_XDRIVE_DB_PASSWORD")}}
+	stream.ProtocolSettings = config
+	store, err := newDBStorage(stream, config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,16 +114,24 @@ func testDB(t testing.TB) *dbStorage {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := s.exec(context.Background(), "DELETE FROM xdrive_objects WHERE folder=?", s.folder); err != nil {
+		if _, err := s.db.ExecContext(context.Background(), "DROP TABLE "+s.table); err != nil {
 			t.Error(err)
 		}
 		s.Close()
 	})
-	return s
+	return s, stream
+}
+
+func TestSQLTransport(t *testing.T) {
+	_, settings := testDB(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	checkTransport(t, ctx, settings)
 }
 
 func TestDBPrefetch(t *testing.T) {
-	s := testDB(t).session().(*dbStorage)
+	db, _ := testDB(t)
+	s := db.session().(*dbStorage)
 	defer s.Close()
 	ctx := t.Context()
 	p := downlinkPrefix(newSessionID())
@@ -147,7 +163,8 @@ func TestDBPrefetch(t *testing.T) {
 }
 
 func TestDBConcurrentDelete(t *testing.T) {
-	s := testDB(t).session().(*dbStorage)
+	db, _ := testDB(t)
+	s := db.session().(*dbStorage)
 	defer s.Close()
 	ctx := t.Context()
 	p := uplinkPrefix(newSessionID())
@@ -173,7 +190,7 @@ func TestDBConcurrentDelete(t *testing.T) {
 }
 
 func TestDBSession(t *testing.T) {
-	s := testDB(t)
+	s, _ := testDB(t)
 	ctx := t.Context()
 	id := newSessionID()
 	first := objectName(downlinkPrefix(id), 0, segSuffix)
@@ -207,7 +224,7 @@ func TestDBSession(t *testing.T) {
 }
 
 func TestDBReplaceEmpty(t *testing.T) {
-	s := testDB(t)
+	s, _ := testDB(t)
 	key := sessionPrefix(newSessionID())
 	for _, value := range [][]byte{{42}, {}, {0, 255}} {
 		if err := s.Put(t.Context(), key, value); err != nil {
@@ -221,7 +238,7 @@ func TestDBReplaceEmpty(t *testing.T) {
 
 // A full segment crosses the MySQL 24-bit packet boundary in both directions.
 func TestDBMaxSegment(t *testing.T) {
-	s := testDB(t)
+	s, _ := testDB(t)
 	key := sessionPrefix(newSessionID())
 	data := bytes.Repeat([]byte{0, 0xff, 39, 92}, maxSegmentBytes/4)
 	if err := s.Put(t.Context(), key, data); err != nil {
@@ -243,7 +260,8 @@ func TestWALCursor(t *testing.T) {
 		checkWALCursor(t, s)
 	})
 	t.Run("db", func(t *testing.T) {
-		s := testDB(t).session().(*dbStorage)
+		db, _ := testDB(t)
+		s := db.session().(*dbStorage)
 		defer s.Close()
 		checkWALCursor(t, s)
 	})
@@ -301,8 +319,7 @@ func TestRedisTransport(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	config := &Config{
-		Service: "db", RemoteFolder: newSessionID(), Secrets: secrets,
-		Db:           &DBConfig{Endpoint: endpoint, Index: 1},
+		Service: "db", Endpoint: endpoint + "/" + newSessionID(), Secrets: secrets,
 		SegmentBytes: 32768, PollIntervalMs: 10, MaxPollIntervalMs: 50,
 	}
 	settings := &internet.MemoryStreamConfig{ProtocolSettings: config}
@@ -338,6 +355,11 @@ func TestRedisTransport(t *testing.T) {
 		}
 	}()
 	checkWALCursor(t, s)
+	checkTransport(t, ctx, settings)
+}
+
+func checkTransport(t *testing.T, ctx context.Context, settings *internet.MemoryStreamConfig) {
+	t.Helper()
 	settings.OwnerCtx = ctx
 	accepted := make(chan stat.Connection, 1)
 	listener, err := Serve(ctx, net.LocalHostIP, 0, settings, func(_ context.Context, c stat.Connection) { accepted <- c })

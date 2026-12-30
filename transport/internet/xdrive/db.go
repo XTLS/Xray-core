@@ -3,10 +3,10 @@ package xdrive
 import (
 	"context"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"net"
 	"net/url"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -22,16 +22,25 @@ import (
 
 type databaseEndpoint struct {
 	*url.URL
-	destination xnet.Destination
+	destination         xnet.Destination
+	database, namespace string
+	index               uint32
 }
 
-// Accept only an authority. Credentials, database and transport policy are
-// configured separately and never parsed as driver options.
+// SQL identifiers cannot be bound as parameters. Keep them portable and
+// reject names that PostgreSQL would silently truncate.
+var tableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}$`)
+
 func dbEndpoint(raw string) (*databaseEndpoint, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || strings.ContainsAny(raw, "?#%") || strings.HasSuffix(u.Host, ":") {
-		return nil, errors.New("database endpoint must be postgres://host[:port], mysql://host[:port] or redis://host[:port]")
+	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#%") || strings.HasSuffix(u.Host, ":") {
+		return nil, errors.New("invalid database endpoint")
 	}
+	database, namespace, ok := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
+	if !ok || !validDBPart(database) || !validDBPart(namespace) {
+		return nil, errors.New("expected /database/table or /index/prefix in database endpoint")
+	}
+	endpoint := &databaseEndpoint{URL: u, database: database, namespace: namespace}
 	port := u.Port()
 	switch u.Scheme {
 	case "postgres":
@@ -39,6 +48,11 @@ func dbEndpoint(raw string) (*databaseEndpoint, error) {
 			port = "5432"
 		}
 	case "redis":
+		index, err := strconv.ParseUint(database, 10, 31)
+		if err != nil {
+			return nil, errors.New("invalid redis database index")
+		}
+		endpoint.index = uint32(index)
 		if port == "" {
 			port = "6379"
 		}
@@ -49,12 +63,20 @@ func dbEndpoint(raw string) (*databaseEndpoint, error) {
 	default:
 		return nil, errors.New("unsupported database endpoint scheme")
 	}
+	if u.Scheme != "redis" && !tableName.MatchString(namespace) {
+		return nil, errors.New("invalid SQL table name")
+	}
 	p, err := strconv.ParseUint(port, 10, 16)
 	if err != nil || p == 0 || (strings.ContainsAny(u.Host, "[]") && net.ParseIP(u.Hostname()) == nil) || (strings.Contains(u.Hostname(), ":") && !strings.HasPrefix(u.Host, "[")) {
 		return nil, errors.New("invalid database endpoint")
 	}
 	u.Host = net.JoinHostPort(u.Hostname(), strconv.FormatUint(p, 10))
-	return &databaseEndpoint{URL: u, destination: xnet.TCPDestination(xnet.ParseAddress(u.Hostname()), xnet.Port(p))}, nil
+	endpoint.destination = xnet.TCPDestination(xnet.ParseAddress(u.Hostname()), xnet.Port(p))
+	return endpoint, nil
+}
+
+func validDBPart(part string) bool {
+	return part != "" && part != "." && part != ".." && len(part) <= 128 && utf8.ValidString(part) && !strings.ContainsAny(part, "/\\{}\x00\r\n ")
 }
 
 func newDBStorage(stream *internet.MemoryStreamConfig, config *Config) (backend, error) {
@@ -77,7 +99,6 @@ func newDBStorage(stream *internet.MemoryStreamConfig, config *Config) (backend,
 	postgres := u.Scheme == "postgres"
 	var handshake func(context.Context, net.Conn) (net.Conn, error)
 	if cfg := xtls.ConfigFromStreamSettings(stream); cfg != nil {
-
 		secure := cfg.GetTLSConfig(xtls.WithDestination(u.destination))
 		secure.NextProtos = nil
 		if postgres {
@@ -108,21 +129,25 @@ func newDBStorage(stream *internet.MemoryStreamConfig, config *Config) (backend,
 				raw.Close()
 			}
 			return conn, err
-		}, config.Secrets, n.Index)
-		return &redisStorage{client: client, prefix: "xdrive:{" + hex.EncodeToString([]byte(config.RemoteFolder)) + "}:", owner: true}, nil
+		}, config.Secrets, u.index)
+		return &redisStorage{client: client, prefix: "{" + u.namespace + "}:", owner: true}, nil
 	}
-	db := sql.OpenDB(&dbwire.Connector{Dial: dial, TLS: handshake, Postgres: postgres, Database: n.Name, User: config.Secrets[0], Password: config.Secrets[1]})
-	pool := &dbPool{db: db, postgres: postgres, statements: make(map[string]*sql.Stmt)}
+	db := sql.OpenDB(&dbwire.Connector{Dial: dial, TLS: handshake, Postgres: postgres, Database: u.database, User: config.Secrets[0], Password: config.Secrets[1]})
+	table := "`" + u.namespace + "`"
+	if postgres {
+		table = `"` + u.namespace + `"`
+	}
+	pool := &dbPool{db: db, table: table, postgres: postgres, statements: make(map[string]*sql.Stmt)}
 	db.SetMaxOpenConns(int(n.MaxOpenConns))
 	db.SetMaxIdleConns(int(n.MaxIdleConns))
 	db.SetConnMaxIdleTime(time.Minute)
 	db.SetConnMaxLifetime(10 * time.Minute)
-	return &dbStorage{dbPool: pool, folder: config.RemoteFolder, owner: true, options: n}, nil
+	return &dbStorage{dbPool: pool, owner: true, options: n}, nil
 }
 
 func dbOptions(m *DBConfig) *DBConfig {
 	n := &DBConfig{MaxOpenConns: m.GetMaxOpenConns(), MaxIdleConns: m.GetMaxIdleConns()}
-	n.AutoCreateTable = new(m.AutoCreateTable == nil || m.GetAutoCreateTable())
+	n.AutoCreateTable = new(m == nil || m.AutoCreateTable == nil || m.GetAutoCreateTable())
 	n.DeleteBatchSize = m.GetDeleteBatchSize()
 	if n.DeleteBatchSize == 0 {
 		n.DeleteBatchSize = 8
@@ -144,7 +169,6 @@ func dbOptions(m *DBConfig) *DBConfig {
 		n.MaxIdleConns = min(4, n.MaxOpenConns)
 	}
 
-	n.Name = m.Name
 	return n
 }
 
@@ -154,14 +178,10 @@ func ValidateDBConfig(c *Config) error {
 }
 
 func parseDB(c *Config) (*databaseEndpoint, *DBConfig, error) {
-	if c == nil || c.Db == nil {
-		return nil, nil, errors.New("missing db configuration")
+	if c == nil || c.RemoteFolder != "" {
+		return nil, nil, errors.New("db requires an endpoint instead of remoteFolder")
 	}
-	if len(c.RemoteFolder) == 0 || len(c.RemoteFolder) > 128 || !utf8.ValidString(c.RemoteFolder) || strings.ContainsRune(c.RemoteFolder, 0) {
-		return nil, nil, errors.New("db needs a 1-128 byte UTF-8 remoteFolder without NUL")
-	}
-	m := c.Db
-	u, err := dbEndpoint(m.Endpoint)
+	u, err := dbEndpoint(c.Endpoint)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -170,25 +190,15 @@ func parseDB(c *Config) (*databaseEndpoint, *DBConfig, error) {
 		if (len(c.Secrets) != 1 && len(c.Secrets) != 2) || c.Secrets[0] == "" || c.Secrets[len(c.Secrets)-1] == "" {
 			return nil, nil, errors.New("redis needs a password or username and password in secrets")
 		}
-		if m.Index > 1<<31-1 {
-			return nil, nil, errors.New("redis index out of range")
+		if c.Db != nil {
+			return nil, nil, errors.New("db tuning options are only supported for SQL")
 		}
-		if m.Name != "" || m.AutoCreateTable != nil || m.MaxOpenConns != 0 || m.MaxIdleConns != 0 || m.PrefetchCount != 0 || m.PrefetchBytes != 0 || m.DisablePrefetch || m.DeleteBatchSize != 0 {
-			return nil, nil, errors.New("redis only accepts endpoint and index")
-		}
-		return u, &DBConfig{Endpoint: u.String(), Index: m.Index}, nil
-	}
-	if m.Index != 0 {
-		return nil, nil, errors.New("index is only supported by redis")
+		return u, nil, nil
 	}
 	if len(c.Secrets) != 2 || c.Secrets[0] == "" || c.Secrets[1] == "" || strings.ContainsRune(c.Secrets[0], 0) || strings.ContainsRune(c.Secrets[1], 0) {
 		return nil, nil, errors.New("db needs a username and password in secrets")
 	}
-	if strings.TrimSpace(m.Name) == "" || strings.ContainsRune(m.Name, 0) {
-		return nil, nil, errors.New("db needs a database")
-	}
-	n := dbOptions(m)
-	n.Endpoint = u.String()
+	n := dbOptions(c.Db)
 	if n.DeleteBatchSize > 64 {
 		return nil, nil, errors.New("db deleteBatchSize must not exceed 64")
 	}
@@ -219,6 +229,7 @@ func postgresParams(q string) string {
 
 type dbPool struct {
 	db         *sql.DB
+	table      string
 	postgres   bool
 	mu         sync.RWMutex
 	statements map[string]*sql.Stmt
@@ -292,7 +303,7 @@ func (p *dbPool) rows(ctx context.Context, q string, args ...any) (*sql.Rows, er
 
 type dbStorage struct {
 	*dbPool
-	folder   string
+
 	owner    bool
 	options  *DBConfig
 	mu       sync.Mutex
@@ -303,7 +314,7 @@ type dbStorage struct {
 
 // storageOwner retains the root until all sessions have been released.
 func (s *dbStorage) session() backend {
-	return &dbStorage{dbPool: s.dbPool, folder: s.folder, options: s.options}
+	return &dbStorage{dbPool: s.dbPool, options: s.options}
 }
 
 func (s *dbStorage) Close() error {
@@ -335,24 +346,22 @@ func (s *dbStorage) createMissingTable(ctx context.Context, cause error) error {
 	if !s.options.GetAutoCreateTable() {
 		return cause
 	}
-	ddl := `CREATE TABLE IF NOT EXISTS xdrive_objects (
-    folder VARCHAR(128) COLLATE "C" NOT NULL,
-    dir VARCHAR(128) COLLATE "C" NOT NULL,
+	ddl := `CREATE TABLE IF NOT EXISTS ` + s.table + ` (
+    parent VARCHAR(128) COLLATE "C" NOT NULL,
     name VARCHAR(128) COLLATE "C" NOT NULL,
     payload BYTEA NOT NULL,
-    PRIMARY KEY (folder, dir, name)
+    PRIMARY KEY (parent, name)
 )`
 	var e *dbwire.ServerError
 	if !errors.As(cause, &e) || (s.postgres && e.Code != "42P01") || (!s.postgres && e.Code != "1146") {
 		return cause
 	}
 	if !s.postgres {
-		ddl = `CREATE TABLE IF NOT EXISTS xdrive_objects (
-    folder VARBINARY(128) NOT NULL,
-    dir VARBINARY(128) NOT NULL,
+		ddl = `CREATE TABLE IF NOT EXISTS ` + s.table + ` (
+    parent VARBINARY(128) NOT NULL,
     name VARBINARY(128) NOT NULL,
     payload LONGBLOB NOT NULL,
-    PRIMARY KEY (folder, dir, name)
+    PRIMARY KEY (parent, name)
 )`
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -373,15 +382,15 @@ func (s *dbStorage) Put(ctx context.Context, path string, data []byte) error {
 	if data == nil {
 		data = []byte{}
 	}
-	const insert = "INSERT INTO xdrive_objects (folder,dir,name,payload) VALUES (?,?,?,?)"
-	q := insert + " ON CONFLICT (folder,dir,name) DO UPDATE SET payload=EXCLUDED.payload"
+	insert := "INSERT INTO " + s.table + " (parent,name,payload) VALUES (?,?,?)"
+	q := insert + " ON CONFLICT (parent,name) DO UPDATE SET payload=EXCLUDED.payload"
 	if !s.postgres {
 		q = insert + " ON DUPLICATE KEY UPDATE payload=VALUES(payload)"
 	}
-	err := s.exec(ctx, q, s.folder, dir, name, data)
+	err := s.exec(ctx, q, dir, name, data)
 	if err != nil && dir == sessionsDir {
 		if err = s.createMissingTable(ctx, err); err == nil {
-			err = s.exec(ctx, q, s.folder, dir, name, data)
+			err = s.exec(ctx, q, dir, name, data)
 		}
 	}
 	return err
@@ -404,11 +413,11 @@ func (s *dbStorage) Get(ctx context.Context, path string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var data []byte
-	stmt, err := s.prepare(ctx, `SELECT CASE WHEN OCTET_LENGTH(payload) <= ? THEN payload END FROM xdrive_objects WHERE folder=? AND dir=? AND name=?`)
+	stmt, err := s.prepare(ctx, `SELECT CASE WHEN OCTET_LENGTH(payload) <= ? THEN payload END FROM `+s.table+` WHERE parent=? AND name=?`)
 	if err != nil {
 		return nil, err
 	}
-	err = stmt.QueryRowContext(ctx, maxSegmentBytes, s.folder, dir, name).Scan(&data)
+	err = stmt.QueryRowContext(ctx, maxSegmentBytes, dir, name).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errNotFound
 	}
@@ -423,12 +432,12 @@ func (s *dbStorage) Delete(ctx context.Context, path string) error {
 	dir, name := dbObjectParts(path)
 	if dir == streamsDir {
 		// Delete both directions of this session, never a similarly named session.
-		return s.exec(ctx, `DELETE FROM xdrive_objects WHERE folder=? AND dir IN (?,?)`, s.folder, uplinkPrefix(name), downlinkPrefix(name))
+		return s.exec(ctx, `DELETE FROM `+s.table+` WHERE parent IN (?,?)`, uplinkPrefix(name), downlinkPrefix(name))
 	}
 	if !s.owner && s.options.DeleteBatchSize > 1 && ctx.Done() != nil && strings.HasSuffix(dir, "/"+uplinkDir) {
 		return s.deleteSegment(ctx, dir, name)
 	}
-	return s.exec(ctx, `DELETE FROM xdrive_objects WHERE folder=? AND dir=? AND name=?`, s.folder, dir, name)
+	return s.exec(ctx, `DELETE FROM `+s.table+` WHERE parent=? AND name=?`, dir, name)
 }
 
 type dbDelete struct {
@@ -449,14 +458,14 @@ func (s *dbStorage) deleteSegment(ctx context.Context, dir, name string) error {
 	b := s.pending
 	if b != nil && b.dir == dir && b.cancel == ctx.Done() {
 		b.args = append(b.args, name)
-		if len(b.args)-2 >= int(s.options.DeleteBatchSize) {
+		if len(b.args)-1 >= int(s.options.DeleteBatchSize) {
 			s.pending = nil
 		}
 		s.mu.Unlock()
 		<-b.done
 		return b.err
 	}
-	b = &dbDelete{dir: dir, cancel: ctx.Done(), done: make(chan struct{}), args: []any{s.folder, dir, name}}
+	b = &dbDelete{dir: dir, cancel: ctx.Done(), done: make(chan struct{}), args: []any{dir, name}}
 	s.pending = b
 	s.mu.Unlock()
 	runtime.Gosched()
@@ -467,10 +476,10 @@ func (s *dbStorage) deleteSegment(ctx context.Context, dir, name string) error {
 	s.mu.Unlock()
 	// Repeating a key in IN is harmless and bounds the pool to seven
 	// prepared delete shapes (1, 2, 4, ..., 64), regardless of scheduling.
-	for n := len(b.args) - 2; n&(n-1) != 0; n++ {
+	for n := len(b.args) - 1; n&(n-1) != 0; n++ {
 		b.args = append(b.args, name)
 	}
-	q := "DELETE FROM xdrive_objects WHERE folder=? AND dir=? AND name IN (?" + strings.Repeat(",?", len(b.args)-3) + ")"
+	q := "DELETE FROM " + s.table + " WHERE parent=? AND name IN (?" + strings.Repeat(",?", len(b.args)-2) + ")"
 	b.err = s.exec(ctx, q, b.args...)
 	close(b.done)
 	return b.err
@@ -478,7 +487,7 @@ func (s *dbStorage) deleteSegment(ctx context.Context, dir, name string) error {
 
 func (s *dbStorage) List(ctx context.Context, prefix string) ([]Entry, error) {
 	if prefix == streamsDir {
-		dirs, err := s.query(ctx, `SELECT DISTINCT dir FROM xdrive_objects WHERE folder=? AND dir >= 'streams/' AND dir < 'streams0'`, s.folder)
+		dirs, err := s.query(ctx, `SELECT DISTINCT parent FROM `+s.table+` WHERE parent >= 'streams/' AND parent < 'streams0'`)
 		if err != nil {
 			return nil, err
 		}
@@ -496,7 +505,7 @@ func (s *dbStorage) List(ctx context.Context, prefix string) ([]Entry, error) {
 	if !s.owner && strings.HasPrefix(prefix, streamsDir+"/") {
 		return s.listSegments(ctx, prefix, "", 0)
 	}
-	return s.query(ctx, `SELECT name FROM xdrive_objects WHERE folder=? AND dir=?`, s.folder, prefix)
+	return s.query(ctx, `SELECT name FROM `+s.table+` WHERE parent=?`, prefix)
 }
 
 func (s *dbStorage) listWAL(ctx context.Context, prefix string, next int64) ([]Entry, error) {
@@ -507,10 +516,10 @@ func (s *dbStorage) listWAL(ctx context.Context, prefix string, next int64) ([]E
 }
 
 func (s *dbStorage) listSegments(ctx context.Context, prefix, lower string, next int64) ([]Entry, error) {
-	const from = " FROM xdrive_objects WHERE folder=? AND dir=? AND name>=?"
+	from := " FROM " + s.table + " WHERE parent=? AND name>=?"
 	count := s.options.PrefetchCount
 	if count == 0 {
-		return s.query(ctx, "SELECT name"+from, s.folder, prefix, lower)
+		return s.query(ctx, "SELECT name"+from, prefix, lower)
 	}
 	s.mu.Lock()
 	// Reserve keys before querying. A concurrent write, delete or newer
@@ -518,7 +527,7 @@ func (s *dbStorage) listSegments(ctx context.Context, prefix, lower string, next
 	s.revision++
 	revision := s.revision
 	s.cache = make(map[string][]byte, count)
-	args := make([]any, 0, count+4)
+	args := make([]any, 0, count+3)
 	for i := range count {
 		path := objectName(prefix, next+int64(i), segSuffix)
 		s.cache[path] = nil
@@ -526,7 +535,7 @@ func (s *dbStorage) listSegments(ctx context.Context, prefix, lower string, next
 		args = append(args, name)
 	}
 	s.mu.Unlock()
-	args = append(args, int64(s.options.PrefetchBytes/count), s.folder, prefix, lower)
+	args = append(args, int64(s.options.PrefetchBytes/count), prefix, lower)
 	q := "SELECT name, CASE WHEN name IN (?" + strings.Repeat(",?", int(count)-1) + ") AND OCTET_LENGTH(payload) <= ? THEN payload END" + from
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

@@ -21,11 +21,10 @@ message Config {
   xray.transport.internet.splithttp.XmuxConfig xmux = 13;
   S3Config s3 = 14;
   DBConfig db = 15;
+  string endpoint = 16;
 }
 
 message DBConfig {
-  string endpoint = 1;
-  string name = 2;
   uint32 max_open_conns = 3;
   uint32 max_idle_conns = 4;
   uint32 prefetch_count = 5;
@@ -33,12 +32,9 @@ message DBConfig {
   bool disable_prefetch = 7;
   uint32 delete_batch_size = 8;
   optional bool auto_create_table = 9;
-  uint32 index = 10;
 }
 
 message S3Config {
-  string endpoint = 1;
   string region = 2;
-  string bucket = 3;
-  bool path_style = 4;
+  string prefix = 5;
 }
