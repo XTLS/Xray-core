@@ -63,7 +63,9 @@ func TestParseStringRoute(t *testing.T) {
 		{"example:abcd:1234", "6f5f733b-d27e-1234-8723-b2d57df1e30c"},
 		{"example:abc", "f17f21d8-971d-5a49-8bb6-f186d82f9b04"},
 		{"example:abcde", "15a85a1b-e34a-537e-9597-409a267119bf"},
-		{"example:abcz", "28bf1f5d-0a7c-513b-b39c-a900ae462c0e"},
+		{"example:", "cdab6edc-295b-5ce6-8b60-f2993562ceee"},
+		{"example:你好", "6e1f84ff-9053-5fad-b43d-55b547a67b89"},
+		{"example:ab:c", "2fb6c216-5422-502b-8e1c-ebdfcbcfae78"},
 	} {
 		uuid, err := ParseString(tc.id)
 		if err != nil {
@@ -74,8 +76,17 @@ func TestParseStringRoute(t *testing.T) {
 		}
 	}
 
-	if _, err := ParseString("2418d087-648k-4990-86e8-19dca1d006d3:abcd"); err == nil {
-		t.Error("accepted invalid UUID with route suffix")
+	for _, id := range []string{
+		"example:qwer",
+		"example:abcz",
+		"example:0x12",
+		"example:abcd:qwer",
+		":abcd",
+		"2418d087-648k-4990-86e8-19dca1d006d3:abcd",
+	} {
+		if _, err := ParseString(id); err == nil {
+			t.Errorf("ParseString(%q) succeeded, want error", id)
+		}
 	}
 }
 

@@ -2,9 +2,12 @@ package uuid // import "github.com/xtls/xray-core/common/uuid"
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha1"
 	"encoding/hex"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
@@ -66,18 +69,27 @@ func ParseBytes(b []byte) (UUID, error) {
 // ParseString parses a UUID or maps a custom ID, optionally overriding
 // the third UUID group with a trailing :xxxx (four hex digits).
 func ParseString(str string) (UUID, error) {
-	if i := len(str) - 5; i > 0 && str[i] == ':' {
-		var route [2]byte
-		if _, err := hex.Decode(route[:], []byte(str[i+1:])); err == nil {
-			uuid, err := parseString(str[:i])
-			if err != nil {
-				return uuid, err
-			}
-			copy(uuid[6:8], route[:])
-			return uuid, nil
-		}
+	i := strings.LastIndexByte(str, ':')
+	if i < 0 {
+		return parseString(str)
 	}
-	return parseString(str)
+
+	suffix := str[i+1:]
+	if utf8.RuneCountInString(suffix) != 4 {
+		errors.LogWarning(context.Background(), "UUID route suffix must be four hex digits; parsing the entire ID as provided")
+		return parseString(str)
+	}
+	route, err := hex.DecodeString(suffix)
+	if err != nil {
+		return UUID{}, errors.New("invalid UUID route suffix: expected four hex digits")
+	}
+
+	uuid, err := parseString(str[:i])
+	if err != nil {
+		return uuid, err
+	}
+	copy(uuid[6:8], route)
+	return uuid, nil
 }
 
 func parseString(str string) (UUID, error) {
