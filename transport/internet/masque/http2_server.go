@@ -24,12 +24,21 @@ import (
 )
 
 const (
+	http2DefaultWindow        = 65535
+	http2DefaultFrameSize     = 16 << 10
+	http2StreamWindow         = 6 << 20
+	http2ConnectionWindow     = 15 << 20
+	http2MaxHeaderListSize    = 256 << 10
+	http2WindowUpdateSize     = 1 << 20
+	http2KeepAlivePeriod      = 10 * time.Second
+	http2IdleTimeout          = 30 * time.Second
 	http2MaxConcurrentStreams = 100
 	http2HandshakeTimeout     = 10 * time.Second
 	http2DefaultHeaderTable   = 4096
 )
 
 var (
+	errHTTP2IdleTimeout       = go_errors.New("http2: no frame received within the idle timeout")
 	errHTTP2BadPreface        = go_errors.New("http2: invalid connection preface")
 	errHTTP2BadRequest        = go_errors.New("http2: malformed request")
 	errHTTP2StreamClosed      = go_errors.New("http2: stream closed")

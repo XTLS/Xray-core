@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	xhttp2 "github.com/xtls/xray-core/common/http2"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
 )
@@ -32,6 +33,23 @@ func serveHTTP2Pipe(t *testing.T, handler http.Handler) net.Conn {
 		<-done
 	})
 	return client
+}
+
+func tcpPipe(t *testing.T) (net.Conn, net.Conn) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, _ := ln.Accept()
+		accepted <- conn
+	}()
+	client, err := net.Dial("tcp", ln.Addr().String())
+	require.NoError(t, err)
+	server := <-accepted
+	require.NotNil(t, server)
+	return client, server
 }
 
 type http2ClientPeer struct {
@@ -122,32 +140,40 @@ func TestHTTP2ServerRoundTrip(t *testing.T) {
 		assert.Equal(t, "proxy.example", r.Host)
 		assert.Equal(t, "/.well-known/masque/ip/*/*/", r.URL.Path)
 		w.Header().Set("Capsule-Protocol", "?1")
+		w.Header().Set("Content-Length", "0") // the client has to ignore it
 		w.WriteHeader(http.StatusOK)
 		assert.NoError(t, http.NewResponseController(w).Flush())
 		_, err := io.Copy(w, r.Body)
 		assert.NoError(t, err)
 	})
-	cc, err := newHTTP2ClientConn(serveHTTP2Pipe(t, handler), http2KeepAlivePeriod)
-	require.NoError(t, err)
-	defer cc.Close()
-
-	pr, pw := io.Pipe()
-	rsp, err := cc.RoundTrip(connectRequest(t, context.Background(), pr))
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, rsp.StatusCode)
-	require.Equal(t, "?1", rsp.Header.Get("Capsule-Protocol"))
-
 	payload := make([]byte, 3*http2ConnectionWindow/2)
 	rand.Read(payload)
-	go func() {
-		pw.Write(payload)
-		pw.Close()
-	}()
-	echoed := sha256.New()
-	n, err := io.Copy(echoed, rsp.Body)
-	require.NoError(t, err)
-	require.Equal(t, int64(len(payload)), n)
-	require.Equal(t, sha256.Sum256(payload), [32]byte(echoed.Sum(nil)))
+	for _, browser := range []xhttp2.Browser{xhttp2.Chromium, xhttp2.Firefox, xhttp2.Safari} {
+		cc, err := (&xhttp2.Transport{Browser: browser}).NewClientConn(serveHTTP2Pipe(t, handler))
+		require.NoError(t, err)
+		defer cc.Close()
+
+		pr, pw := io.Pipe()
+		req, err := http.NewRequest(http.MethodConnect, "https://proxy.example/.well-known/masque/ip/*/*/", pr)
+		require.NoError(t, err)
+		req.Header[":protocol"] = []string{"connect-ip"}
+		req.Header.Set("Capsule-Protocol", "?1")
+		req.Header.Set("Authorization", "Basic dTpw")
+		rsp, err := cc.RoundTrip(req)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, rsp.StatusCode)
+		require.Equal(t, "?1", rsp.Header.Get("Capsule-Protocol"))
+
+		go func() {
+			pw.Write(payload)
+			pw.Close()
+		}()
+		echoed := sha256.New()
+		n, err := io.Copy(echoed, rsp.Body)
+		require.NoError(t, err)
+		require.Equal(t, int64(len(payload)), n)
+		require.Equal(t, sha256.Sum256(payload), [32]byte(echoed.Sum(nil)))
+	}
 }
 
 func TestHTTP2ServerStatus(t *testing.T) {

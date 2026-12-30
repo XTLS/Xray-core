@@ -201,6 +201,7 @@ type ClientConn struct {
 	// readLoop goroutine fields:
 	readerDone chan struct{} // closed on error
 	readerErr  error         // set before readerDone is closed
+	closeErr   error         // guarded by mu
 
 	idleTimeout time.Duration // or 0 for never
 	idleTimer   *time.Timer
@@ -300,6 +301,7 @@ type clientStream struct {
 	bufPipe       pipe // buffered pipe with the flow-controlled response payload
 	requestedGzip bool
 	isHead        bool
+	isConnect     bool
 
 	abortOnce sync.Once
 	abort     chan struct{} // closed to signal stream should end immediately
@@ -925,6 +927,9 @@ func (cc *ClientConn) goAwayAndClose(code ErrCode) {
 func (cc *ClientConn) closeForError(err error) {
 	cc.mu.Lock()
 	cc.closed = true
+	if cc.closeErr == nil {
+		cc.closeErr = err
+	}
 	for _, cs := range cc.streams {
 		cs.abortStreamLocked(err)
 	}
@@ -998,6 +1003,7 @@ func (cc *ClientConn) internalRoundTrip(req *http.Request, streamf func(*clientS
 		ctx:                  ctx,
 		reqCancel:            req.Cancel,
 		isHead:               req.Method == "HEAD",
+		isConnect:            req.Method == "CONNECT",
 		reqBody:              req.Body,
 		reqBodyContentLength: actualContentLength(req),
 		trace:                httptrace.ContextClientTrace(ctx),
@@ -1450,6 +1456,9 @@ func (cc *ClientConn) awaitOpenSlotForStreamLocked(cs *clientStream) error {
 		if cc.closed && cc.nextStreamID == cc.t.firstStreamID() && cc.streamsReserved == 0 {
 			// This is the very first request sent to this connection.
 			// Return a fatal error which aborts the retry loop.
+			if cc.closeErr != nil {
+				return fmt.Errorf("%w: %w", errClientConnNotEstablished, cc.closeErr)
+			}
 			return errClientConnNotEstablished
 		}
 		cc.lastActive = time.Now()
@@ -1902,6 +1911,9 @@ func (rl *clientConnReadLoop) cleanup() {
 		err = io.ErrUnexpectedEOF
 	}
 	cc.closed = true
+	if cc.closeErr == nil {
+		cc.closeErr = err
+	}
 
 	// If the connection has never been used, and has been open for only a short time,
 	// leave it in the connection pool for a little while.
@@ -2222,6 +2234,9 @@ func (rl *clientConnReadLoop) handleResponse(cs *clientStream, f *MetaHeadersFra
 		delete(res.Header, k)
 	}
 	res.ContentLength = -1
+	if cs.isConnect && statusCode/100 == 2 {
+		delete(res.Header, "Content-Length") // means nothing for a tunnel, RFC 9110 9.3.6
+	}
 	if clens, ok := res.Header["Content-Length"]; ok {
 		// Repeated Content-Length values may be collapsed into one only if
 		// they are identical per RFC 9110 Section 8.6.
