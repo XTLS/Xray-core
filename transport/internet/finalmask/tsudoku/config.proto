@@ -1,0 +1,15 @@
+syntax = "proto3";
+
+package xray.transport.internet.finalmask.tsudoku;
+option csharp_namespace = "Xray.Transport.Internet.Finalmask.Tsudoku";
+option go_package = "github.com/xtls/xray-core/transport/internet/finalmask/tsudoku";
+option java_package = "com.xray.transport.internet.finalmask.tsudoku";
+option java_multiple_files = true;
+
+message Config {
+  bytes key = 1;
+  // Pads per data symbol, 0 to 1.
+  double padding_rate = 2;
+  // The low-entropy layout instead of printable ASCII and dense symbols.
+  bool low_entropy = 3;
+}
