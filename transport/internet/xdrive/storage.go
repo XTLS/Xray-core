@@ -16,8 +16,8 @@ import (
 )
 
 var (
-	errNotFound     = errors.New("object not found")
-	errSessionInUse = errors.New("session is live or already being collected")
+	errNotFound          = errors.New("object not found")
+	errSessionReclaiming = errors.New("session is being collected")
 )
 
 type Entry struct {
@@ -30,8 +30,6 @@ type Entry struct {
 // only server credentials need delete permission.
 type backend interface {
 	session() backend
-	Delete(ctx context.Context, name string) error
-	List(ctx context.Context, prefix string) ([]Entry, error)
 	Close() error
 }
 
@@ -103,7 +101,7 @@ func shareKey(streamSettings *internet.MemoryStreamConfig, config *Config) strin
 
 // Under sharedMu, the empty ID counts roots; session IDs count connections or mark exclusive cleanup (-1).
 type storageOwner struct {
-	backend
+	backend  backend
 	key      string
 	sessions map[string]int
 }
@@ -135,11 +133,11 @@ func (o *storageOwner) release(id string) error {
 // Dial and the listener retain a root until session admission finishes.
 func (o *storageOwner) session(id string) (backend, func(), error) {
 	if !o.hold(id, 1) {
-		return nil, nil, errSessionInUse
+		return nil, nil, errSessionReclaiming
 	}
 	child := o.backend.session()
-	return child, sync.OnceFunc(func() {
+	return child, func() {
 		child.Close()
 		o.release(id)
-	}), nil
+	}, nil
 }

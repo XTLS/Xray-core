@@ -23,11 +23,12 @@ import (
 )
 
 const (
-	protocolName = "xdrive"
-	sessionsDir  = "sessions"
-	streamsDir   = "streams"
-	uplinkDir    = "c2s"
-	downlinkDir  = "s2c"
+	sessionsDir         = "sessions"
+	streamsDir          = "streams"
+	uplinkDir           = "c2s"
+	downlinkDir         = "s2c"
+	cleanupRetryDelay   = 2 * time.Second
+	cleanupSessionPause = time.Second
 )
 
 func newSessionID() string {
@@ -48,12 +49,8 @@ func announceParts(entry string) (string, bool) {
 
 // Session IDs become object names. Reject traversal, flattened separators,
 // and reserved file names.
-func safeSessionID(session string) bool {
-	return safeNameChars(session) && !reservedName(session)
-}
-
-func safeNameChars(name string) bool {
-	if name == "" || len(name) > 255 {
+func safeSessionID(name string) bool {
+	if name == "" || len(name) > 255 || name[0] == '.' || name[len(name)-1] == '.' {
 		return false
 	}
 	for _, r := range name {
@@ -64,19 +61,18 @@ func safeNameChars(name string) bool {
 			return false
 		}
 	}
-	return name[0] != '.' && name[len(name)-1] != '.'
-}
-
-func reservedName(name string) bool {
 	base, _, _ := strings.Cut(name, ".")
 	switch strings.ToUpper(base) {
 	case "CON", "PRN", "AUX", "NUL":
-		return true
+		return false
 	}
-	if len(base) == 4 && base[3] >= '1' && base[3] <= '9' {
-		return strings.EqualFold(base[:3], "COM") || strings.EqualFold(base[:3], "LPT")
-	}
-	return false
+	return !(len(base) == 4 && base[3] >= '1' && base[3] <= '9' &&
+		(strings.EqualFold(base[:3], "COM") || strings.EqualFold(base[:3], "LPT")))
+}
+
+func isSessionRoot(name string) bool {
+	id, ok := strings.CutPrefix(name, streamsDir+"/")
+	return ok && !strings.Contains(id, "/")
 }
 
 func sessionPrefix(session string) string {
@@ -126,7 +122,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	}
 	p := paramsForStorage(config, storage)
 	if slots, ok := storage.(*driveStorage); ok {
-		depth := max(2, p.concurrency)
+		depth := slotDepth
 		ids, err := slots.takeIDs(ctx, depth)
 		if err != nil {
 			release()
@@ -140,7 +136,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 			cancelConn()
 			release()
 		})
-		conn.publishWG.Go(func() {
+		conn.wg.Go(func() {
 			announce, _ := json.Marshal(r)
 			file := driveFile{}
 			if len(announce) <= driveInlineLimit {
@@ -157,7 +153,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 			}
 			publish, cancel := context.WithTimeout(conn.ctx, driveAnnouncementTimeout)
 			defer cancel()
-			if err := slots.writeFile(publish, ids[len(ids)-1], announceName(session, time.Now()), file, announce, nil, nil); err != nil {
+			if err := slots.createSessionFile(publish, ids[len(ids)-1], announceName(session, time.Now()), file, announce); err != nil {
 				conn.fail(errors.New("failed to announce session ", session).Base(err))
 			}
 		})
@@ -171,7 +167,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	}
 	errors.LogInfo(ctx, "opened session ", session)
 	connCtx, cancelConn := xctx.ContextWithParents(context.WithoutCancel(ctx), streamSettings.FinalMask.OwnerCtx)
-	return newConn(connCtx, wal, uplinkPrefix(session), downlinkPrefix(session), p, false, func() {
+	return newWALConn(connCtx, wal, uplinkPrefix(session), downlinkPrefix(session), p, false, func() {
 		cancelConn()
 		release()
 	}), nil
@@ -185,30 +181,26 @@ type Listener struct {
 	params
 
 	handled       map[string]time.Time
-	announcements map[string]seenAnnouncement
+	announcements map[string]*seenAnnouncement
 	claimant      string // Stable for retries of an ambiguous Drive claim in this listener.
 	nextPrune     time.Time
 	cleaning      sync.Mutex // One announcement list can be draining at a time.
 	idle          sync.Map   // Session ID to last stream sweep; a claim invalidates the mark.
+	finished      sync.Map   // Exact Drive cleanup plans from this listener's closed connections.
 	loopWG        sync.WaitGroup
 	closeOnce     sync.Once
 	closeErr      error
 }
 
+// The accept loop owns observation fields. Cleanup receives only admitted
+// records and reads their immutable name and Drive ID.
 type seenAnnouncement struct {
-	first, last time.Time
-	warned      bool
-	accepted    *acceptedAnnouncement
-}
-
-type acceptedAnnouncement struct {
-	id      string // Only the exact Drive file admitted from the scoped listing.
-	deleted atomic.Bool
-}
-
-type announcementCleanup struct {
-	name     string
-	accepted *acceptedAnnouncement
+	name                string
+	first, last         time.Time
+	warned              bool
+	acceptedID          string
+	deleted             atomic.Bool
+	incompatibleMediaID string
 }
 
 func Serve(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (internet.Listener, error) {
@@ -230,7 +222,7 @@ func Serve(ctx context.Context, address net.Address, port net.Port, streamSettin
 		addConn:       addConn,
 		params:        paramsForStorage(config, storage.backend),
 		handled:       make(map[string]time.Time),
-		announcements: make(map[string]seenAnnouncement),
+		announcements: make(map[string]*seenAnnouncement),
 		claimant:      newSessionID(),
 	}
 
@@ -251,11 +243,7 @@ func (l *Listener) acceptLoop(logCtx context.Context) {
 		if accepted {
 			active = time.Now()
 		}
-		if time.Since(active) < l.eagerWindow {
-			delay = l.minPollInterval
-		} else {
-			delay = min(2*delay, l.maxPollInterval)
-		}
+		delay = l.nextPollDelay(delay, time.Since(active) < l.eagerWindow)
 
 		if sleepContext(l.ctx, delay) != nil {
 			return
@@ -264,77 +252,95 @@ func (l *Listener) acceptLoop(logCtx context.Context) {
 }
 
 func (l *Listener) acceptPending(logCtx context.Context) (bool, error) {
-	sessions, err := l.storage.List(l.ctx, sessionsDir)
+	drive, _ := l.storage.backend.(*driveStorage)
+	var sessions []Entry
+	var err error
+	var omitted string
+	if drive != nil {
+		omitted = l.heldAnnouncement(time.Now())
+		sessions, err = drive.listAnnouncements(l.ctx, omitted)
+	} else {
+		sessions, err = l.storage.backend.(Storage).List(l.ctx, sessionsDir)
+	}
 	if err != nil {
 		return false, err
 	}
 	now := time.Now()
 	accepted := false
-	drive, _ := l.storage.backend.(*driveStorage)
-	var discard []announcementCleanup
+	var discard []*seenAnnouncement
 	for _, listed := range sessions {
 		id, ok := announceParts(listed.Name)
 		if !ok || !safeSessionID(id) {
-			if !ok && safeSessionID(listed.Name) {
-				discard = append(discard, announcementCleanup{name: listed.Name})
-			}
 			continue
 		}
 		a := l.announcements[listed.Name]
+		if a == nil {
+			a = &seenAnnouncement{name: listed.Name}
+			l.announcements[listed.Name] = a
+		}
 		a.first, a.last = cmp.Or(a.first, listed.created, now), now
 		expires := a.first.Add(l.sessionTTL)
 		_, handled := l.handled[id]
-		if !handled && time.Now().Before(expires) {
+		mediaAnnouncement := listed.driveID != "" && listed.driveDescription == ""
+		if !handled && time.Now().Before(expires) && (!mediaAnnouncement || listed.driveID != a.incompatibleMediaID) {
 			conn, err := l.accept(logCtx, id, listed, expires)
 			if conn == nil && err != errAnnouncementClaimed {
+				if mediaAnnouncement && err == errIncompatibleDriveAnnouncement {
+					a.incompatibleMediaID = listed.driveID
+				}
 				if err != nil && !a.warned {
 					errors.LogWarningInner(logCtx, err, "failed to accept the announcement of session ", id)
 					a.warned = true
 				}
 				if _, refused := err.(refusedPayload); !refused {
-					l.announcements[listed.Name] = a
 					continue // Retry this announcement on the next successful poll.
 				}
 			}
 			handled = true
-			if drive != nil && drive.space == "appDataFolder" && listed.driveID != "" {
-				a.accepted = &acceptedAnnouncement{id: listed.driveID}
-			}
 			if conn != nil {
+				a.acceptedID = listed.driveID
 				accepted = true
 				l.addConn(l.ctx, conn)
 			}
 		}
-		l.announcements[listed.Name] = a
 		if handled {
 			l.handled[id] = now
 		}
 		// Keep Drive announcements readable while the publisher may be verifying a lost reply.
 		// This also applies to expired announcements when the admission TTL is shorter.
-		if drive != nil && time.Now().Before(a.first.Add(driveAnnouncementTimeout)) {
-			continue
+		if drive == nil || a.canDelete(listed.driveID, time.Now()) {
+			discard = append(discard, a)
 		}
-		entry := announcementCleanup{name: listed.Name}
-		if file := a.accepted; file != nil && file.id == listed.driveID {
-			if file.deleted.Load() {
-				continue // A stale listing can outlive successful deletion of this exact file.
-			}
-			entry.accepted = file
-		}
-		discard = append(discard, entry)
 	}
 	l.drop(logCtx, discard)
 	if !now.Before(l.nextPrune) {
 		l.nextPrune = now.Add(l.sessionTTL)
 		cutoff := now.Add(-2 * l.sessionTTL)
-		maps.DeleteFunc(l.announcements, func(_ string, a seenAnnouncement) bool { return a.last.Before(cutoff) })
+		// This poll could not observe the omitted file, even if it took longer than the TTL.
+		omittedID, _ := announceParts(omitted)
+		maps.DeleteFunc(l.announcements, func(name string, a *seenAnnouncement) bool { return name != omitted && a.last.Before(cutoff) })
 		sharedMu.Lock()
 		maps.DeleteFunc(l.handled, func(id string, last time.Time) bool {
-			return last.Before(cutoff) && l.storage.sessions[id] == 0
+			return id != omittedID && last.Before(cutoff) && l.storage.sessions[id] == 0
 		})
 		sharedMu.Unlock()
 	}
 	return accepted, nil
+}
+
+// Omit at most one already admitted name to bound the query length. Poll it
+// again before its observation expires or it becomes eligible for deletion.
+func (l *Listener) heldAnnouncement(now time.Time) string {
+	for name, a := range l.announcements {
+		if a.acceptedID != "" && now.Before(a.first.Add(driveAnnouncementTimeout)) && now.Before(a.last.Add(l.sessionTTL)) {
+			return name
+		}
+	}
+	return ""
+}
+
+func (a *seenAnnouncement) canDelete(id string, now time.Time) bool {
+	return id != "" && a.acceptedID == id && !a.deleted.Load() && !now.Before(a.first.Add(driveAnnouncementTimeout))
 }
 
 func (l *Listener) accept(logCtx context.Context, id string, listed Entry, expires time.Time) (*Conn, error) {
@@ -353,17 +359,31 @@ func (l *Listener) accept(logCtx context.Context, id string, listed Entry, expir
 		}
 		if r != nil && err == nil && admit.Err() == nil && time.Now().Before(expires) {
 			errors.LogInfo(logCtx, "accepted session ", id, " in ", len(r.Down.Slots), " slots")
-			return newSlotConn(l.ctx, slots, r.Down, r.Up, l.params, r.First, nil, release), nil
+			var conn *Conn
+			conn = newSlotConn(l.ctx, slots, r.Down, r.Up, l.params, r.First, nil, func() {
+				// Conn.closeOrdered joins the slot writer before calling onClose.
+				writer := conn.writer.(*slotWriter)
+				if conn.graceful.Load() {
+					l.finished.Store(id, &closedDriveSlots{
+						folder: slots.boundFolder, up: r.Up, down: r.Down,
+						upTerminal: conn.reader.(*slotReader).terminal.Load(), downTerminal: writer.nextWriteGeneration - 1,
+						downPayload: writer.issuedBytes,
+						expires:     time.Now().Add(2*l.sessionTTL + slotStallTimeout),
+					})
+				}
+				release()
+			})
+			return conn, nil
 		}
 	} else if admit.Err() == nil && time.Now().Before(expires) {
 		errors.LogInfo(logCtx, "accepted session ", id)
-		return newConn(l.ctx, storage.(Storage), downlinkPrefix(id), uplinkPrefix(id), l.params, true, release), nil
+		return newWALConn(l.ctx, storage.(Storage), downlinkPrefix(id), uplinkPrefix(id), l.params, true, release), nil
 	}
 	release()
 	return nil, err
 }
 
-func (l *Listener) drop(logCtx context.Context, entries []announcementCleanup) {
+func (l *Listener) drop(logCtx context.Context, entries []*seenAnnouncement) {
 	if len(entries) == 0 || !l.cleaning.TryLock() {
 		return // A later complete list will rediscover anything still present.
 	}
@@ -377,20 +397,23 @@ func (l *Listener) drop(logCtx context.Context, entries []announcementCleanup) {
 			}
 			name := sessionsDir + "/" + entry.name
 			var err error
-			if file := entry.accepted; file != nil {
-				if file.deleted.Load() {
+			if drive != nil {
+				if entry.deleted.Load() {
 					continue
 				}
-				err = drive.deleteFile(l.ctx, file.id)
+				err = drive.deleteFile(l.ctx, entry.acceptedID)
 				if err == nil {
-					file.deleted.Store(true)
+					entry.deleted.Store(true)
 				}
 			} else {
-				err = l.storage.Delete(l.ctx, name)
+				err = l.storage.backend.(Storage).Delete(l.ctx, name)
 			}
 			if err != nil {
 				errors.LogDebug(logCtx, "failed to drop ", name, ": ", err)
 				backoff = cleanupRetryDelay + jitter(cleanupRetryDelay)
+				if drive != nil && drive.cooling() {
+					break
+				}
 			}
 		}
 		sleepContext(l.ctx, backoff) // Retry remaining names from a fresh listing.
@@ -398,11 +421,13 @@ func (l *Listener) drop(logCtx context.Context, entries []announcementCleanup) {
 }
 
 func (l *Listener) collectLoop(logCtx context.Context) {
+	if drive, ok := l.storage.backend.(*driveStorage); ok {
+		l.collectClosedDrive(logCtx, drive)
+		return
+	}
+	wal := l.storage.backend.(Storage)
 	for sleepContext(l.ctx, l.sessionTTL) == nil {
-		if drive, ok := l.storage.backend.(*driveStorage); ok && drive.cooling() {
-			continue
-		}
-		sessions, err := l.storage.List(l.ctx, streamsDir)
+		sessions, err := wal.List(l.ctx, streamsDir)
 		if err != nil {
 			errors.LogWarningInner(logCtx, err, "failed to collect abandoned sessions")
 			continue
@@ -420,7 +445,7 @@ func (l *Listener) collectLoop(logCtx context.Context) {
 			last, seen := l.idle.Swap(id, sweep)
 			expired := seen && last != sweep // Idle on two consecutive, TTL-spaced sweeps.
 			if expired {
-				if err := l.storage.backend.Delete(l.ctx, sessionPrefix(id)); err != nil {
+				if err := wal.Delete(l.ctx, sessionPrefix(id)); err != nil {
 					errors.LogWarningInner(logCtx, err, "failed to collect ", id)
 				} else {
 					l.idle.Delete(id)
@@ -440,6 +465,33 @@ func (l *Listener) collectLoop(logCtx context.Context) {
 	}
 }
 
+func (l *Listener) collectClosedDrive(logCtx context.Context, drive *driveStorage) {
+	// LIST age and an in-process lease cannot fence a peer running elsewhere.
+	// Only consider sessions with a local close and the peer's exact END proof.
+	for sleepContext(l.ctx, l.sessionTTL) == nil {
+		l.finished.Range(func(key, value any) bool {
+			id := key.(string)
+			group := value.(*closedDriveSlots)
+			if !time.Now().Before(group.expires) {
+				l.finished.Delete(id)
+				return true
+			}
+			if drive.cooling() || !l.storage.hold(id, -1) {
+				return true
+			}
+			done, err := drive.collectClosedSlots(l.ctx, group)
+			l.storage.release(id)
+			if err != nil && l.ctx.Err() == nil {
+				errors.LogWarningInner(logCtx, err, "failed to reclaim closed Drive session ", id)
+			}
+			if done {
+				l.finished.Delete(id)
+			}
+			return l.ctx.Err() == nil
+		})
+	}
+}
+
 func (l *Listener) Addr() net.Addr {
 	return placeholderAddr
 }
@@ -451,4 +503,61 @@ func (l *Listener) Close() error {
 		l.closeErr = l.storage.release("")
 	})
 	return l.closeErr
+}
+
+// The admitting listener knows its own generations. Disconnection without
+// both terminal observations leaves the namespace untouched by this collector.
+type closedDriveSlots struct {
+	folder                   string
+	up, down                 slotTable
+	upTerminal, downTerminal int64
+	downPayload              uint64
+	expires                  time.Time
+	nextStep                 int // Zero checks peer END; subsequent steps delete exact files.
+}
+
+func (s *driveStorage) collectClosedSlots(ctx context.Context, group *closedDriveSlots) (bool, error) {
+	if group.nextStep == 0 {
+		id, name := group.down.watermark(0)
+		file, err := s.readScopedFile(ctx, id, name, group.folder, ",description")
+		if err == errNotFound {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		report, ok := decodeWatermarkReceipt(file.Description)
+		// An ordered END can only be confirmed after the earlier frames have
+		// entered custody. A selective END with a preceding hole is not closure.
+		if !ok || report.firstMissingGeneration != group.downTerminal+1 || report.acceptedBytes != group.downPayload {
+			return false, nil
+		}
+		group.nextStep++
+	}
+	upUsed := int(min(int64(len(group.up.Slots)), group.upTerminal+1))
+	// Keep the admission fence even when it carried a published frame.
+	downUsed := int(min(int64(len(group.down.Slots))-1, group.downTerminal+1))
+	for group.nextStep <= upUsed+downUsed+4 {
+		index := group.nextStep - 1
+		table, used := group.up, upUsed
+		if index >= upUsed+2 {
+			index -= upUsed + 2
+			table, used = group.down, downUsed
+		}
+		var id, name string
+		if index < used {
+			id, name = table.Slots[index], table.slotName(index)
+		} else {
+			id, name = table.watermark(index - used)
+		}
+		_, err := s.readScopedFile(ctx, id, name, group.folder, "")
+		if err == nil {
+			err = s.deleteFile(ctx, id)
+		}
+		if err != nil && err != errNotFound {
+			return false, err
+		}
+		group.nextStep++
+	}
+	return true, nil
 }

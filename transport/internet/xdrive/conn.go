@@ -1,6 +1,7 @@
 package xdrive
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"os"
@@ -22,16 +23,17 @@ type Conn struct {
 	onClose func()
 
 	readMu  sync.Mutex
-	readBuf []byte
+	readBuf readChunk
 
-	readDeadline  *pipeDeadline
-	writeDeadline *pipeDeadline
+	readDeadline  pipeDeadline
+	writeDeadline pipeDeadline
 	closing       chan struct{}
 	progress      atomic.Pointer[time.Time] // Last outbound or graceful drain progress.
 
-	publishWG sync.WaitGroup // registered before Dial exposes the connection
+	wg        sync.WaitGroup // Drive announcement and incoming workers.
 	closeOnce sync.Once
 	closeErr  error
+	graceful  atomic.Bool // Slot custody joined before lifecycle release.
 }
 
 type connWriter interface {
@@ -42,13 +44,19 @@ type connWriter interface {
 
 type chunkReader interface {
 	// chunks is closed when there are no more, then Err says why
-	chunks() <-chan []byte
+	chunks() <-chan readChunk
 	Err() error
 	Wake()
 	wait()
 }
 
-func newConn(ctx context.Context, storage Storage, writePrefix, readPrefix string, p params, discard bool, onClose func()) *Conn {
+type readChunk struct {
+	data []byte
+	// Only the last chunk of a Drive frame returns its memory reservation.
+	frameBytes, headBytes int64
+}
+
+func newWALConn(ctx context.Context, storage Storage, writePrefix, readPrefix string, p params, discard bool, onClose func()) *Conn {
 	c := baseConn(ctx, onClose)
 	c.writer = newWALWriter(c.ctx, storage, writePrefix, p)
 	c.reader = newWALReader(c.ctx, storage, readPrefix, p, discard)
@@ -58,7 +66,11 @@ func newConn(ctx context.Context, storage Storage, writePrefix, readPrefix strin
 func newSlotConn(ctx context.Context, store *driveStorage, write, read slotTable, p params, first []byte, announce chan<- []byte, onClose func()) *Conn {
 	c := baseConn(ctx, onClose)
 	w := newSlotWriter(slotDirection{Conn: c, store: store, table: write, params: p}, announce)
-	c.writer, c.reader = w, newSlotReader(slotDirection{Conn: c, store: store, table: read, params: p}, first, w)
+	r := newSlotReader(slotDirection{Conn: c, store: store, table: read, params: p}, first, w)
+	c.writer, c.reader, w.reader = w, r, r
+	go w.run()
+	r.wg.Go(r.run)
+	r.wg.Go(r.readPeerWatermarks)
 	return c
 }
 
@@ -66,7 +78,7 @@ func baseConn(ctx context.Context, onClose func()) *Conn {
 	ctx, fail := context.WithCancelCause(ctx)
 	return &Conn{
 		ctx: ctx, fail: fail, onClose: onClose, closing: make(chan struct{}),
-		readDeadline: newPipeDeadline(), writeDeadline: newPipeDeadline(),
+		readDeadline: pipeDeadline{cancel: make(chan struct{})}, writeDeadline: pipeDeadline{cancel: make(chan struct{})},
 	}
 }
 
@@ -84,7 +96,7 @@ func (c *Conn) Read(b []byte) (int, error) {
 	if len(b) == 0 {
 		return 0, nil
 	}
-	if len(c.readBuf) == 0 {
+	if len(c.readBuf.data) == 0 {
 		select {
 		case data, ok := <-c.reader.chunks():
 			if !ok {
@@ -97,10 +109,14 @@ func (c *Conn) Read(b []byte) (int, error) {
 			return 0, os.ErrDeadlineExceeded
 		}
 	}
-	n := copy(b, c.readBuf)
-	c.readBuf = c.readBuf[n:]
-	if len(c.readBuf) == 0 {
-		c.readBuf = nil
+	n := copy(b, c.readBuf.data)
+	c.readBuf.data = c.readBuf.data[n:]
+	if len(c.readBuf.data) == 0 {
+		size, head := c.readBuf.frameBytes, c.readBuf.headBytes
+		c.readBuf = readChunk{}
+		if size != 0 {
+			c.reader.(*slotReader).releaseReadBuffer(size, head)
+		}
 	}
 	return n, nil
 }
@@ -134,6 +150,11 @@ func (c *Conn) Close() error {
 		close(c.closing)
 		c.readDeadline.stop()
 		c.writeDeadline.stop()
+		if r, ok := c.reader.(*slotReader); ok {
+			c.readMu.Lock()
+			c.rejectUnreadSlotsLocked(r)
+			c.readMu.Unlock()
+		}
 		result := make(chan error, 2) // The ordered close and its watchdog can each report once.
 		c.markProgress()
 		go func() { result <- c.closeOrdered() }()
@@ -154,15 +175,35 @@ func (c *Conn) Close() error {
 func (c *Conn) closeOrdered() error {
 	defer c.onClose()
 	err := c.writer.Close()
-	if _, slots := c.writer.(*slotWriter); slots {
-		c.publishWG.Wait()
-		c.reader.wait() // Drain through the peer END.
+	if r, slots := c.reader.(*slotReader); slots {
+		r.wait() // Join the announcement, incoming data and Watermark GETs.
+		c.readMu.Lock()
+		c.rejectUnreadSlotsLocked(r)
+		c.readBuf = readChunk{}
+		for range r.ch {
+		}
+		c.readMu.Unlock()
+		r.readJobs = nil
+		// All workers have stopped; return only the charge of abandoned frames.
+		if size := r.reservedHeadBytes + r.borrowedSharedBytes; size > 0 {
+			r.releaseReadBuffer(size, r.reservedHeadBytes)
+		}
 		err = context.Cause(c.ctx)
-	} else {
-		defer c.reader.wait() // WAL polling stops on cancellation.
+		c.fail(nil)
+		<-r.writer.stopped
+		terminal := r.terminal.Load()
+		c.graceful.Store(err == nil && terminal >= 0 && r.writer.receipts.files[0].committed.firstMissingGeneration > terminal)
+		return err
 	}
+	defer c.reader.wait() // WAL polling stops on cancellation.
 	c.fail(nil)
 	return err
+}
+
+func (c *Conn) rejectUnreadSlotsLocked(r *slotReader) {
+	if len(c.readBuf.data) != 0 || len(r.ch) != 0 {
+		c.fail(errSlotReadAbandoned)
+	}
 }
 
 func (c *Conn) Interrupt() {
@@ -200,12 +241,7 @@ type pipeDeadline struct {
 	mu      sync.Mutex
 	timer   *time.Timer
 	cancel  chan struct{}
-	gen     uint64
 	stopped bool
-}
-
-func newPipeDeadline() *pipeDeadline {
-	return &pipeDeadline{cancel: make(chan struct{})}
 }
 
 func (d *pipeDeadline) set(t time.Time) {
@@ -215,38 +251,22 @@ func (d *pipeDeadline) set(t time.Time) {
 		return
 	}
 
-	if d.timer != nil {
-		// Stop does not join a callback that has already started; gen makes
-		// that callback skip its close, so a channel is closed at most once.
-		d.timer.Stop()
-		d.timer = nil
-		d.gen++
+	if d.timer != nil && !d.timer.Stop() {
+		<-d.cancel // A fired timer must finish closing the old channel before rearm.
 	}
-
-	closed := isClosedChan(d.cancel)
-	if t.IsZero() {
-		if closed {
-			d.cancel = make(chan struct{})
+	d.timer = nil
+	if !t.IsZero() && !t.After(time.Now()) {
+		if !isClosedChan(d.cancel) {
+			close(d.cancel)
 		}
 		return
 	}
-	if dur := time.Until(t); dur > 0 {
-		if closed {
-			d.cancel = make(chan struct{})
-		}
-		cancel, gen := d.cancel, d.gen
-		d.timer = time.AfterFunc(dur, func() {
-			d.mu.Lock()
-			if d.gen == gen {
-				close(cancel)
-			}
-			d.mu.Unlock()
-		})
-		return
+	if isClosedChan(d.cancel) {
+		d.cancel = make(chan struct{})
 	}
-	if !closed {
-		close(d.cancel)
-		d.gen++
+	if !t.IsZero() {
+		cancel := d.cancel
+		d.timer = time.AfterFunc(time.Until(t), func() { close(cancel) })
 	}
 }
 
@@ -257,7 +277,6 @@ func (d *pipeDeadline) stop() {
 		d.timer.Stop()
 		d.timer = nil
 	}
-	d.gen++ // an in-flight callback must not close a channel reused later
 	d.stopped = true
 }
 
@@ -273,5 +292,24 @@ func isClosedChan(c <-chan struct{}) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func sendUntil[T any](ctx context.Context, dst chan<- T, value T, deadline, closing <-chan struct{}) error {
+	if ctx.Err() == nil && !isClosedChan(deadline) && !isClosedChan(closing) {
+		select {
+		case dst <- value:
+			return nil
+		case <-ctx.Done():
+		case <-deadline:
+		case <-closing:
+		}
+	}
+	return cmp.Or[error](context.Cause(ctx), errWriteStopped)
+}
+
+func (c *Conn) markProgress() {
+	if isClosedChan(c.closing) {
+		c.progress.Store(new(time.Now()))
 	}
 }

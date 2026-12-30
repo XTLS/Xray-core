@@ -17,6 +17,7 @@ import (
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/dice"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/net"
@@ -28,11 +29,58 @@ import (
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
-var (
-	errStalled       = errors.New("the request made no progress")
-	errSessionClosed = errors.New("the session is closed")
-	errHTTP1         = errors.New("the server does not speak h2")
+const (
+	requestMaxAttempts    = 8
+	requestInitialBackoff = 200 * time.Millisecond
+	requestMaxBackoff     = 8 * time.Second
 )
+
+var (
+	errStalled          = errors.New("the request made no progress")
+	errSessionClosed    = errors.New("the session is closed")
+	errHTTP1            = errors.New("the server does not speak h2")
+	errResponseTooLarge = errors.New("response exceeds size limit")
+)
+
+// attempt is the number of requests already attempted.
+func requestRetryDelay(attempt int) time.Duration {
+	return jitter(min(requestMaxBackoff, requestInitialBackoff<<(attempt-1)))
+}
+
+func jitter(backoff time.Duration) time.Duration {
+	half := backoff / 2 // All callers use positive millisecond-scale delays.
+	return half + time.Duration(dice.RollInt63n(int64(half)))
+}
+
+func retryableHTTPStatus(status int) bool {
+	switch status {
+	case 429, 500, 502, 503, 504:
+		return true
+	default:
+		return false
+	}
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	return waitFor(ctx, time.After(d), nil)
+}
+
+func waitFor[T any](ctx context.Context, event <-chan T, wake <-chan struct{}) error {
+	select {
+	case <-ctx.Done():
+	case <-event:
+	case <-wake:
+	}
+	return ctx.Err()
+}
+
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if int64(len(b)) > limit {
+		return nil, errResponseTooLarge
+	}
+	return b, err
+}
 
 // browserH2 speaks h2 like a browser, and goes to net/http when the server picks HTTP/1 in ALPN.
 type browserH2 struct {
@@ -42,6 +90,9 @@ type browserH2 struct {
 }
 
 func (t *browserH2) RoundTrip(r *http.Request) (*http.Response, error) {
+	if _, known := t.h1Hosts.Load(r.URL.Host); known {
+		return t.h1.RoundTrip(r)
+	}
 	resp, err := t.h2.RoundTrip(r)
 	if err != errHTTP1 {
 		return resp, err
@@ -64,11 +115,10 @@ func (t *browserH2) CloseIdleConnections() {
 }
 
 type serviceTransport struct {
-	ctx             context.Context // Owns the sockets opened by this transport.
-	cancel          context.CancelFunc
-	plain, parallel *http.Transport
-	h1Hosts         *sync.Map // Hosts observed negotiating HTTP/1 on the single-connection transport.
-	secure          interface {
+	ctx    context.Context // Owns the sockets opened by this transport.
+	cancel context.CancelFunc
+	plain  *http.Transport
+	secure interface {
 		http.RoundTripper
 		CloseIdleConnections()
 	}
@@ -91,8 +141,6 @@ func (t *serviceTransport) roundTrip(r *http.Request, release func()) (*http.Res
 	next := t.secure
 	if r.URL.Scheme != "https" {
 		next = t.plain
-	} else if _, known := t.h1Hosts.Load(r.URL.Host); t.parallel != nil && known {
-		next = t.parallel
 	}
 	ctx, cancel := context.WithCancelCause(r.Context())
 	alive := t.watch(ctx, cancel)
@@ -126,14 +174,13 @@ func (t *serviceTransport) roundTrip(r *http.Request, release func()) (*http.Res
 		}
 		return nil, err
 	}
-	wholeGET := r.Method == http.MethodGet && r.Header.Get("Range") == "" && resp.StatusCode == http.StatusOK
-	alive(resp.StatusCode != http.StatusPartialContent && !wholeGET) // Only a tagged span has a shorter watchdog to retain.
+	alive() // Headers are progress, even when the response body reports an error.
 	body = resp.Body
 	resp.Body = &progressBody{Reader: body, alive: alive, ctx: ctx, close: finish}
 	return resp, nil
 }
 
-func (t *serviceTransport) watch(ctx context.Context, cancel context.CancelCauseFunc) func(bool) {
+func (t *serviceTransport) watch(ctx context.Context, cancel context.CancelCauseFunc) func() {
 	rescue, _ := ctx.Value(spanRescueKey{}).(spanRescue)
 	gap := t.stall
 	if rescue.eligible != nil {
@@ -142,7 +189,10 @@ func (t *serviceTransport) watch(ctx context.Context, cancel context.CancelCause
 	last := time.Now()
 	var mu sync.Mutex
 	go func(next time.Time) {
-		promoted := rescue.promoted
+		var promoted <-chan struct{}
+		if rescue.promotion != nil {
+			promoted = rescue.promotion.Done()
+		}
 		for waitFor(ctx, time.After(time.Until(next)), promoted) == nil {
 			if isClosedChan(promoted) {
 				promoted = nil
@@ -163,11 +213,8 @@ func (t *serviceTransport) watch(ctx context.Context, cancel context.CancelCause
 			mu.Unlock()
 		}
 	}(last.Add(gap))
-	return func(ordinary bool) {
+	return func() {
 		mu.Lock()
-		if ordinary {
-			gap = t.stall
-		}
 		last = time.Now()
 		mu.Unlock()
 	}
@@ -176,14 +223,11 @@ func (t *serviceTransport) watch(ctx context.Context, cancel context.CancelCause
 func (t *serviceTransport) CloseIdleConnections() {
 	t.plain.CloseIdleConnections()
 	t.secure.CloseIdleConnections()
-	if t.parallel != nil {
-		t.parallel.CloseIdleConnections()
-	}
 }
 
 type progressBody struct {
 	io.Reader
-	alive func(bool)
+	alive func()
 	close func() error
 	ctx   context.Context // response request context; nil for uploads
 }
@@ -195,7 +239,7 @@ func (b *progressBody) Read(p []byte) (int, error) {
 	}
 	n, err := b.Reader.Read(p)
 	if n > 0 {
-		b.alive(false)
+		b.alive()
 	}
 	if err != nil && err != io.EOF && b.ctx != nil && context.Cause(b.ctx) == errStalled {
 		err = errStalled // HTTP/2 can surface a stall as ordinary cancellation.
@@ -235,7 +279,7 @@ func serviceDial[T any](owner context.Context, settings *internet.MemoryStreamCo
 	}
 }
 
-func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings *internet.MemoryStreamConfig, stall time.Duration, maxConns int) *http.Client {
+func newServiceTransport(connCtx context.Context, h1Hosts *sync.Map, streamSettings *internet.MemoryStreamConfig, stall time.Duration, maxConns int) *serviceTransport {
 	connCtx, cancel := context.WithCancel(connCtx)
 	streamSettings = cmp.Or(streamSettings, &internet.MemoryStreamConfig{})
 	tlsConfig := cmp.Or(tls.ConfigFromStreamSettings(streamSettings), &tls.Config{})
@@ -269,7 +313,7 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 		MaxIdleConnsPerHost: maxConns, MaxIdleConns: maxConns, MaxConnsPerHost: maxConns,
 	}
 	browser, userAgent := tls.GetBrowser(tlsConfig.Fingerprint)
-	t := &serviceTransport{ctx: connCtx, cancel: cancel, plain: plain, h1Hosts: h1Hosts, stall: stall, userAgent: userAgent}
+	t := &serviceTransport{ctx: connCtx, cancel: cancel, plain: plain, stall: stall, userAgent: userAgent}
 	defer context.AfterFunc(connCtx, t.CloseIdleConnections)
 	// No server offers h3 by ALPN over TCP, so use it only when asked for alone.
 	if !slices.Equal(tlsConfig.NextProtocol, []string{http3.NextProtoH3}) {
@@ -284,10 +328,10 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 		if period != 0 {
 			h2.SendPingTimeout = h3KeepAlive
 		}
-		t.parallel = plain.Clone()
-		t.parallel.DialTLSContext, t.parallel.ForceAttemptHTTP2, t.parallel.HTTP2 = dialTCP(true), true, h2
+		parallel := plain.Clone()
 		dialTLS := dialTCP(true)
-		t.secure = &browserH2{h1: t.parallel, h1Hosts: h1Hosts, h2: &http2.Transport{
+		parallel.DialTLSContext, parallel.ForceAttemptHTTP2, parallel.HTTP2 = dialTLS, true, h2
+		t.secure = &browserH2{h1: parallel, h1Hosts: h1Hosts, h2: &http2.Transport{
 			HTTP2: h2, Browser: browser, IdleConnTimeout: net.ConnIdleTimeout,
 			StrictMaxConcurrentStreams: true, // One connection, like MaxConnsPerHost 1 in net/http.
 			DialTLSContext: func(ctx context.Context, network, addr string, _ *gotls.Config) (net.Conn, error) {
@@ -299,7 +343,7 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 				return conn, err
 			},
 		}}
-		return &http.Client{Transport: t}
+		return t
 	}
 	quicParams := cmp.Or(streamSettings.QuicParams, &internet.QuicParams{}) // Empty BBR profile selects standard.
 	h3 := &http3.Transport{QUICConfig: &quic.Config{
@@ -350,7 +394,7 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 		return dialQUIC(ctx, "udp", addr)
 	}
 	t.secure = h3
-	return &http.Client{Transport: t}
+	return t
 }
 
 type ctxConn struct {
@@ -370,68 +414,46 @@ type connPool struct {
 	lanes  []connLane // One pinned manager, or one per Drive media connection.
 	spread bool
 	next   int
-	cost   float64 // Last verified pool sample, used until a lane has a fresh one of its own.
 	ctx    context.Context
 	Close  context.CancelFunc
 }
 
 type connLane struct {
-	manager   *splithttp.XmuxManager
-	pending   atomic.Int64 // Charged until the body closes, including across lease rotation.
-	delivered int64        // Tagged wire bytes consumed across overlapping GETs.
-	cost      float64      // Nanoseconds per charged byte; guarded by pool.mu.
-	sampled   time.Time
+	manager *splithttp.XmuxManager
+	pending atomic.Int64 // Requests whose response bodies still own the lane.
 }
 
 // Charge the lane until this request's response body closes, even across lease rotation.
-func (p *connPool) charge(r *http.Request) (*connLane, int64) {
+func (p *connPool) charge(r *http.Request) *connLane {
 	if !p.spread {
-		return &p.lanes[0], 0
+		return &p.lanes[0]
 	}
 	read, _ := r.Context().Value(mediaReadKey{}).(*mediaRead)
-	work := max(0, r.ContentLength) + slotTagBlock
-	if read != nil {
-		work = int64(read.size) + slotTagBlock
-	}
-	now := time.Now()
-	best, bestScore := p.next, math.Inf(1)
+	best, bestScore := p.next, int64(math.MaxInt64)
 	for off := range p.lanes {
 		i := (p.next + off) % len(p.lanes)
 		lane := &p.lanes[i]
-		if read != nil && lane == read.stalled {
-			continue // A retry uses a different connection when there is one.
+		if read != nil && read.skipLane && lane == read.lane {
+			continue
 		}
-		cost := cmp.Or(p.cost, 1)
-		if read != nil && now.Sub(lane.sampled) < driveTimeout {
-			cost = lane.cost
-		}
-		if score := cost * float64(lane.pending.Load()+work); score < bestScore {
+		if score := lane.pending.Load(); score < bestScore {
 			best, bestScore = i, score
 		}
 	}
 	p.next = (best + 1) % len(p.lanes)
 	lane := &p.lanes[best]
 	if read != nil {
-		read.lane, read.stalled = lane, nil
-		before := lane.delivered - slotTagBlock // Include this GET's start cost once in every estimate.
-		read.progress = func(bytes int) {
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			lane.sampled = time.Now()
-			lane.delivered += int64(bytes)
-			p.cost = float64(lane.sampled.Sub(now)) / float64(lane.delivered-before)
-			lane.cost = (p.cost + cmp.Or(lane.cost, p.cost)) / 2
-		}
+		read.lane, read.skipLane = lane, false
 	}
-	lane.pending.Add(work)
-	return lane, work
+	lane.pending.Add(1)
+	return lane
 }
 
 // Positive conns spreads Drive media requests; other backends keep one manager.
-func newConnPool(config *splithttp.XmuxConfig, conns int32, newClient func(context.Context) *http.Client) *connPool {
+func newConnPool(config *splithttp.XmuxConfig, conns int32, newTransport func(context.Context) *serviceTransport) *connPool {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &connPool{ctx: ctx, Close: cancel, spread: conns > 0, lanes: make([]connLane, max(1, conns))}
-	newConn := func() splithttp.XmuxConn { return newClient(ctx).Transport.(*serviceTransport) }
+	newConn := func() splithttp.XmuxConn { return newTransport(ctx) }
 	maxConnections := config.GetMaxConnections()
 	if p.spread {
 		maxConnections = &splithttp.RangeConfig{From: 1, To: 1}
@@ -460,7 +482,7 @@ func (t *sessionTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		common.Close(r.Body)
 		return nil, cmp.Or[error](r.Context().Err(), errSessionClosed)
 	}
-	lane, work := p.charge(r)
+	lane := p.charge(r)
 	c := t.client // Media never pins a session lease.
 	if c == nil || c.XmuxConn.IsClosed() || c.LeftRequests.Load() <= 0 || (!c.UnreusableAt.IsZero() && time.Now().After(c.UnreusableAt)) {
 		if c != nil {
@@ -476,7 +498,9 @@ func (t *sessionTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	c.AddRunning()
 	p.mu.Unlock()
 	return c.XmuxConn.(*serviceTransport).roundTrip(r, func() {
-		lane.pending.Add(-work)
+		if p.spread {
+			lane.pending.Add(-1)
+		}
 		c.DoneRunning()
 	})
 }
