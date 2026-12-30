@@ -63,8 +63,24 @@ func ParseBytes(b []byte) (UUID, error) {
 	return uuid, nil
 }
 
-// ParseString converts a UUID in string form to object.
+// ParseString parses a UUID or maps a custom ID, optionally overriding
+// the third UUID group with a trailing :xxxx (four hex digits).
 func ParseString(str string) (UUID, error) {
+	if i := len(str) - 5; i > 0 && str[i] == ':' {
+		var route [2]byte
+		if _, err := hex.Decode(route[:], []byte(str[i+1:])); err == nil {
+			uuid, err := parseString(str[:i])
+			if err != nil {
+				return uuid, err
+			}
+			copy(uuid[6:8], route[:])
+			return uuid, nil
+		}
+	}
+	return parseString(str)
+}
+
+func parseString(str string) (UUID, error) {
 	var uuid UUID
 
 	text := []byte(str)
