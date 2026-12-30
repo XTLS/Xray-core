@@ -257,7 +257,7 @@ func (c *Conn) writeFrame(op byte, mb buf.MultiBuffer, size int) (buf.MultiBuffe
 	}
 	c.closed = true // until all of it is written, nothing can follow a part of a frame
 
-	if c.firefox && size > 1000 { // It has the header in a TLS record of its own then
+	if c.firefox && size > 1000 { // more than its kCopyBreak, the header has a TLS record of its own then
 		if _, err := c.Conn.Write(b[:n]); err != nil {
 			return mb, err
 		}

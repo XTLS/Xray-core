@@ -238,6 +238,9 @@ func applyMasqueradedHeaders(header http.Header, browser string, variant string)
 		if header.Get("Accept") == "" {
 			header.Set("Accept", "*/*")
 		}
+		if browser == "safari" && header.Get("Priority") == "" {
+			header.Set("Priority", "u=3, i")
+		}
 		if variant == "ws" {
 			return
 		}

@@ -17,7 +17,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
-// The headers of a handshake in the order of Chrome 159 and Firefox 162, others go to the place of "".
+// The headers of a handshake in the order of Chrome 159, Firefox 162 and Safari 27.3, others go to the place of "".
 var (
 	chromiumOrder = []string{
 		"Host", "Connection", "Pragma", "Cache-Control", "User-Agent", "Upgrade", "Origin", "Sec-WebSocket-Version", "Accept-Encoding",
@@ -27,6 +27,11 @@ var (
 		"Host", "User-Agent", "Accept", "Accept-Language", "Accept-Encoding", "Sec-WebSocket-Version", "Origin", "Sec-WebSocket-Protocol",
 		"Sec-WebSocket-Extensions", "", "Sec-WebSocket-Key", "Connection", "Cookie", "Sec-Fetch-Dest", "Sec-Fetch-Mode", "Sec-Fetch-Site",
 		"Pragma", "Cache-Control", "Upgrade",
+	}
+	safariOrder = []string{
+		"Host", "Origin", "Pragma", "Sec-Fetch-Site", "Sec-WebSocket-Protocol", "Sec-WebSocket-Version", "Sec-Fetch-Mode", "User-Agent",
+		"Sec-WebSocket-Extensions", "Cache-Control", "Sec-Fetch-Dest", "Accept", "Accept-Language", "Priority", "Accept-Encoding", "", "Cookie",
+		"Sec-WebSocket-Key", "Connection", "Upgrade",
 	}
 )
 
@@ -44,13 +49,15 @@ func Client(ctx context.Context, conn net.Conn, path string, header http.Header)
 	header.Set("Upgrade", "websocket")
 	header.Set("Sec-WebSocket-Version", "13")
 	header.Set("Sec-WebSocket-Key", key)
-	header.Set("Sec-WebSocket-Extensions", "permessage-deflate; client_max_window_bits")
-	order := chromiumOrder
-	firefox := strings.Contains(header.Get("User-Agent"), "Firefox/")
+	order, extensions := chromiumOrder, "permessage-deflate; client_max_window_bits"
+	userAgent := header.Get("User-Agent")
+	firefox := strings.Contains(userAgent, "Firefox/")
 	if firefox {
-		header.Set("Sec-WebSocket-Extensions", "permessage-deflate")
-		order = firefoxOrder
+		order, extensions = firefoxOrder, "permessage-deflate"
+	} else if strings.Contains(userAgent, "Safari/") && !strings.Contains(userAgent, "Chrome/") {
+		order, extensions = safariOrder, "permessage-deflate"
 	}
+	header.Set("Sec-WebSocket-Extensions", extensions)
 	if _, err := conn.Write(request(u.RequestURI(), header, order)); err != nil {
 		return nil, err
 	}
