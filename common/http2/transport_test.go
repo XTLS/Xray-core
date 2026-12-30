@@ -3,10 +3,14 @@ package http2
 import (
 	"context"
 	"crypto/tls"
+	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -66,5 +70,66 @@ func TestCloseIdleConnectionsInUse(t *testing.T) {
 		if !cc.State().Closed {
 			t.Errorf("request started before %v: the connection is still open", started)
 		}
+	}
+}
+
+func TestServerWithoutSettings(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		go io.Copy(io.Discard, server)
+		tr := &Transport{Browser: Chromium, DialTLSContext: func(context.Context, string, string, *tls.Config) (net.Conn, error) { return client, nil }}
+		req, _ := http.NewRequest("GET", "https://example.com/", nil)
+		if _, err := tr.RoundTrip(req); !errors.Is(err, errNoSettings) {
+			t.Error(err)
+		}
+	})
+}
+
+func TestTimedOutDialIsNotRepeated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dials := 0
+		tr := &Transport{DialTLSContext: func(ctx context.Context, _, _ string, _ *tls.Config) (net.Conn, error) {
+			dials++
+			ctx, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}
+		var wg sync.WaitGroup
+		for range 100 {
+			wg.Go(func() {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				req, _ := http.NewRequestWithContext(ctx, "GET", "https://example.com/", nil)
+				tr.RoundTrip(req)
+			})
+		}
+		wg.Wait()
+		if dials != 1 {
+			t.Error(dials, " dials")
+		}
+	})
+}
+
+func TestCancelWithBlockedUpload(t *testing.T) {
+	s := serve(t, nil, func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	tr := &Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	defer tr.CloseIdleConnections()
+	ctx, cancel := context.WithCancel(t.Context())
+	upload, w := io.Pipe()
+	defer w.Close()
+	req, _ := http.NewRequestWithContext(ctx, "POST", s.URL, upload)
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(5*time.Second, func() { w.Close() })
+	cancel()
+	start := time.Now()
+	if _, err := resp.Body.Read(make([]byte, 1)); err == nil || time.Since(start) > 4*time.Second {
+		t.Error("the response ended after ", time.Since(start), " with ", err)
 	}
 }
