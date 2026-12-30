@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
@@ -297,6 +297,18 @@ func wrapUDPMasks(
 	return conn, nil
 }
 
+var (
+	errMaskPacketTooShort = errors.New("mask packet too short")
+	errMaskPacketTooLarge = errors.New("mask packet too large")
+
+	udpMaskBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, UDPSize)
+			return &b
+		},
+	}
+)
+
 type headerManagerConn struct {
 	net.PacketConn
 	ctx        context.Context
@@ -305,7 +317,7 @@ type headerManagerConn struct {
 	conns      []net.PacketConn
 }
 
-func newHeaderManagerConn(ctx context.Context, conn net.PacketConn, sizes []int, conns []net.PacketConn) *headerManagerConn {
+func newBaseHeaderManagerConn(ctx context.Context, conn net.PacketConn, sizes []int, conns []net.PacketConn) *headerManagerConn {
 	sum := 0
 	for _, s := range sizes {
 		sum += s
@@ -319,13 +331,53 @@ func newHeaderManagerConn(ctx context.Context, conn net.PacketConn, sizes []int,
 	}
 }
 
+func (c *headerManagerConn) decodeInPlace(raw []byte) ([]byte, error) {
+	if len(raw) < c.headerSize {
+		return nil, errMaskPacketTooShort
+	}
+	payload := raw
+	for i, hc := range c.conns {
+		n, _, err := hc.ReadFrom(payload)
+		if err != nil {
+			return nil, err
+		}
+		if n < 0 || c.sizes[i]+n > len(payload) {
+			return nil, errMaskPacketTooShort
+		}
+		payload = payload[c.sizes[i] : c.sizes[i]+n]
+	}
+	return payload, nil
+}
+
+// encodeInto masks plain into dst[0:n]. Caller must ensure len(dst) >= UDPSize
+// (or sufficient capacity for trailer-appending masks such as aes128gcm).
+func (c *headerManagerConn) encodeInto(dst, plain []byte) (int, error) {
+	sum := c.headerSize
+	if sum+len(plain) > UDPSize || sum+len(plain) > len(dst) {
+		return 0, errMaskPacketTooLarge
+	}
+	n := copy(dst[sum:], plain)
+	for i := len(c.conns) - 1; i >= 0; i-- {
+		var err error
+		n, err = c.conns[i].WriteTo(dst[sum-c.sizes[i]:sum+n], nil)
+		if err != nil {
+			return 0, err
+		}
+		sum -= c.sizes[i]
+	}
+	if n > UDPSize || n > len(dst) {
+		return 0, errMaskPacketTooLarge
+	}
+	return n, nil
+}
+
 func (c *headerManagerConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 	b := p
+	var bp *[]byte
 	if len(b) < UDPSize {
-		buf := buf.New()
-		buf.Resize(0, UDPSize)
-		b = buf.Bytes()
-		defer buf.Release()
+		bp = udpMaskBufPool.Get().(*[]byte)
+		b = *bp
+		defer udpMaskBufPool.Put(bp)
 	}
 
 	for {
@@ -333,21 +385,9 @@ func (c *headerManagerConn) ReadFrom(p []byte) (n int, addr net.Addr, err error)
 		if err != nil {
 			return n, addr, err
 		}
-		if n < c.headerSize {
-			errors.LogError(c.ctx, "[mask] drop packet from ", addr, " with size ", n)
-			continue
-		}
-
-		payload := b[:n]
-		for i, hc := range c.conns {
-			n, _, err = hc.ReadFrom(payload)
-			if err != nil {
-				errors.LogErrorInner(c.ctx, err, "[mask] drop packet from ", addr, " with size ", n)
-				break
-			}
-			payload = payload[c.sizes[i] : n+c.sizes[i]]
-		}
-		if err != nil {
+		payload, decErr := c.decodeInPlace(b[:n])
+		if decErr != nil {
+			errors.LogErrorInner(c.ctx, decErr, "[mask] drop packet from ", addr, " with size ", n)
 			continue
 		}
 		return copy(p, payload), addr, nil
@@ -355,29 +395,13 @@ func (c *headerManagerConn) ReadFrom(p []byte) (n int, addr net.Addr, err error)
 }
 
 func (c *headerManagerConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
-	sum := c.headerSize
-	if sum+len(p) > UDPSize {
-		errors.LogError(c.ctx, "[mask] drop packet to ", addr, " with size ", len(p))
-		return 0, nil
-	}
+	bp := udpMaskBufPool.Get().(*[]byte)
+	b := *bp
+	defer udpMaskBufPool.Put(bp)
 
-	buf := buf.New()
-	buf.Resize(0, UDPSize)
-	b := buf.Bytes()
-	defer buf.Release()
-
-	n = copy(b[sum:], p)
-	for i := len(c.conns) - 1; i >= 0; i-- {
-		n, err = c.conns[i].WriteTo(b[sum-c.sizes[i]:n+sum], nil)
-		if err != nil {
-			errors.LogErrorInner(c.ctx, err, "[mask] drop packet to ", addr, " with size ", len(p))
-			return 0, nil
-		}
-		sum -= c.sizes[i]
-	}
-
-	if n > UDPSize {
-		errors.LogError(c.ctx, "[mask] drop packet to ", addr, " with size ", len(p))
+	n, err = c.encodeInto(b, p)
+	if err != nil {
+		errors.LogErrorInner(c.ctx, err, "[mask] drop packet to ", addr, " with size ", len(p))
 		return 0, nil
 	}
 	if _, err = c.PacketConn.WriteTo(b[:n], addr); err != nil {
