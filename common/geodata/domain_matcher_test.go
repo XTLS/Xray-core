@@ -6,13 +6,10 @@ import (
 	"slices"
 	"sync"
 	"testing"
-
-	"github.com/xtls/xray-core/common/geodata/strmatcher"
-	"github.com/xtls/xray-core/common/utils"
 )
 
-func TestCompactDomainMatcher_PreservesCustomRuleIndices(t *testing.T) {
-	factory := &CompactMphDomainMatcherFactory{shared: utils.NewWeakCacheMap[string, strmatcher.MphValueMatcher]()}
+func TestDomainMatcher_PreservesCustomRuleIndices(t *testing.T) {
+	factory := newDomainMatcherFactory()
 	matcher, err := factory.BuildMatcher([]*DomainRule{
 		{Value: &DomainRule_Custom{Custom: &Domain{Type: Domain_Full, Value: "example.com"}}},
 		{Value: &DomainRule_Custom{Custom: &Domain{Type: Domain_Domain, Value: "example.com"}}},
@@ -30,10 +27,10 @@ func TestCompactDomainMatcher_PreservesCustomRuleIndices(t *testing.T) {
 	}
 }
 
-func TestCompactDomainMatcher_PreservesMixedRuleIndices(t *testing.T) {
+func TestDomainMatcher_PreservesMixedRuleIndices(t *testing.T) {
 	t.Setenv("xray.location.asset", filepath.Join("..", "..", "resources"))
 
-	factory := &CompactMphDomainMatcherFactory{shared: utils.NewWeakCacheMap[string, strmatcher.MphValueMatcher]()}
+	factory := newDomainMatcherFactory()
 	matcher, err := factory.BuildMatcher([]*DomainRule{
 		{Value: &DomainRule_Geosite{Geosite: &GeoSiteRule{File: DefaultGeoSiteDat, Code: "CN"}}},
 		{Value: &DomainRule_Custom{Custom: &Domain{Type: Domain_Full, Value: "163.com"}}},
@@ -52,7 +49,7 @@ func TestCompactDomainMatcher_PreservesMixedRuleIndices(t *testing.T) {
 }
 
 func TestMphDomainMatcher_MatchReturnsDetachedSlice(t *testing.T) {
-	matcher, err := (&MphDomainMatcherFactory{shared: utils.NewWeakCacheMap[string, strmatcher.MphValueMatcher]()}).
+	matcher, err := newDomainMatcherFactory().
 		BuildMatcher([]*DomainRule{
 			{Value: &DomainRule_Custom{Custom: &Domain{Type: Domain_Full, Value: "example.com"}}},
 			{Value: &DomainRule_Custom{Custom: &Domain{Type: Domain_Domain, Value: "example.com"}}},
@@ -101,48 +98,40 @@ func TestDomainMatcher_MatchResultsCanBeSortedConcurrently(t *testing.T) {
 		{"only.full.test", []uint32{6}}, // full part only
 		{"nomatch.test", nil},
 	}
-	factories := map[string]DomainMatcherFactory{
-		"mph":     &MphDomainMatcherFactory{shared: utils.NewWeakCacheMap[string, strmatcher.MphValueMatcher]()},
-		"compact": &CompactMphDomainMatcherFactory{shared: utils.NewWeakCacheMap[string, strmatcher.MphValueMatcher]()},
+	matcher, err := newDomainMatcherFactory().BuildMatcher(rules)
+	if err != nil {
+		t.Fatalf("BuildMatcher() failed: %v", err)
 	}
-	for name, factory := range factories {
-		t.Run(name, func(t *testing.T) {
-			matcher, err := factory.BuildMatcher(rules)
-			if err != nil {
-				t.Fatalf("BuildMatcher() failed: %v", err)
-			}
-			for _, c := range cases {
-				got := matcher.Match(c.input)
-				if sorted := slices.Sorted(slices.Values(got)); !slices.Equal(sorted, c.want) {
-					t.Fatalf("Match(%q) = %v, want %v", c.input, sorted, c.want)
-				}
-				got = got[:cap(got)]
-				for j := range got {
-					got[j] = ^uint32(0)
-				}
-				if again := slices.Sorted(slices.Values(matcher.Match(c.input))); !slices.Equal(again, c.want) {
-					t.Fatalf("Match(%q) after caller mutation = %v, want %v", c.input, again, c.want)
-				}
-			}
+	for _, c := range cases {
+		got := matcher.Match(c.input)
+		if sorted := slices.Sorted(slices.Values(got)); !slices.Equal(sorted, c.want) {
+			t.Fatalf("Match(%q) = %v, want %v", c.input, sorted, c.want)
+		}
+		got = got[:cap(got)]
+		for j := range got {
+			got[j] = ^uint32(0)
+		}
+		if again := slices.Sorted(slices.Values(matcher.Match(c.input))); !slices.Equal(again, c.want) {
+			t.Fatalf("Match(%q) after caller mutation = %v, want %v", c.input, again, c.want)
+		}
+	}
 
-			var wg sync.WaitGroup
-			for range 8 {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					for range 500 {
-						for _, c := range cases {
-							got := matcher.Match(c.input)
-							slices.Sort(got)
-							if !slices.Equal(got, c.want) {
-								t.Errorf("Match(%q) = %v, want %v", c.input, got, c.want)
-								return
-							}
-						}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 500 {
+				for _, c := range cases {
+					got := matcher.Match(c.input)
+					slices.Sort(got)
+					if !slices.Equal(got, c.want) {
+						t.Errorf("Match(%q) = %v, want %v", c.input, got, c.want)
+						return
 					}
-				}()
+				}
 			}
-			wg.Wait()
-		})
+		}()
 	}
+	wg.Wait()
 }

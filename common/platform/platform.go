@@ -24,6 +24,8 @@ const (
 	XUDPBaseKey          = "xray.xudp.basekey"
 
 	TunFdKey = "xray.tun.fd"
+
+	MmapPath = "xray.mmap.path"
 )
 
 type EnvFlag struct {

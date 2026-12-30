@@ -59,6 +59,10 @@ func loadIP(file, code string) ([]*CIDR, error) {
 // that has all the "@"-separated attrs. It decodes the entry while reading the file instead of
 // unmarshalling it into a []*Domain, so value is only valid during fn.
 func loadSite(file, code, attrs string, fn func(Domain_Type, []byte)) error {
+	return readSite(file, code, attrs, fn, nil)
+}
+
+func readSite(file, code, attrs string, fn func(Domain_Type, []byte), reserve func(int, int)) error {
 	runtime.GC() // peak mem
 	r, size, err := filesystem.OpenAsset(file)
 	if err != nil {
@@ -90,18 +94,30 @@ func loadSite(file, code, attrs string, fn func(Domain_Type, []byte)) error {
 			return unmarshalErr(err)
 		}
 		if used == 0 {
-			break // a field longer than the buffer
+			// Resume after an oversized length-delimited field. Only unknown
+			// protobuf groups lack a length and require the remaining section.
+			used = n
+			if _, typ, tag := protowire.ConsumeTag(w); tag > 0 && typ == protowire.BytesType {
+				size, header := protowire.ConsumeVarint(w[tag:])
+				if header < 0 || size > uint64(n-tag-header) {
+					return unmarshalErr(io.ErrUnexpectedEOF)
+				}
+				used = tag + header + int(size)
+			}
+			field := make([]byte, used)
+			if _, err := io.ReadFull(br, field); err != nil {
+				return loadErr(err)
+			}
+			if _, err := d.decode(field, false); err != nil {
+				return unmarshalErr(err)
+			}
+		} else {
+			br.Discard(used)
 		}
-		br.Discard(used)
 		n -= used
-	}
-	if n > 0 {
-		w := make([]byte, n)
-		if _, err := io.ReadFull(br, w); err != nil {
-			return loadErr(err)
-		}
-		if _, err := d.decode(w, false); err != nil {
-			return unmarshalErr(err)
+		if reserve != nil && n > 0 {
+			reserve(used, n)
+			reserve = nil
 		}
 	}
 	return nil

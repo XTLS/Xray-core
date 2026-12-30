@@ -2,7 +2,6 @@ package geodata
 
 import (
 	"context"
-	"runtime"
 	"strings"
 	"sync"
 
@@ -82,7 +81,7 @@ func (f *MphDomainMatcherFactory) BuildMatcher(rules []*DomainRule) (DomainMatch
 			}
 			g.Add(m, uint32(i))
 		case *DomainRule_Geosite:
-			err := loadSiteMatchers(v.Geosite, func(m strmatcher.Matcher) { g.Add(m, uint32(i)) })
+			err := loadSiteMatchers(v.Geosite, g, uint32(i))
 			if err != nil {
 				return nil, err
 			}
@@ -99,98 +98,21 @@ func (f *MphDomainMatcherFactory) BuildMatcher(rules []*DomainRule) (DomainMatch
 	return g, nil
 }
 
-type CompactMphDomainMatcherFactory struct {
-	sync.Mutex
-	shared *utils.WeakCacheMap[string, strmatcher.MphValueMatcher]
-}
-
-func (f *CompactMphDomainMatcherFactory) getOrCreateFrom(rule *GeoSiteRule) (*strmatcher.MphValueMatcher, error) {
-	key := rule.File + ":" + rule.Code + "@" + rule.Attrs
-
-	f.Lock()
-	defer f.Unlock()
-
-	if s, ok := f.shared.Load(key); ok {
-		errors.LogDebug(context.Background(), "geodata geosite matcher cache HIT ", key)
-		return s, nil
-	}
-	errors.LogDebug(context.Background(), "geodata geosite matcher cache MISS ", key)
-
-	s := strmatcher.NewMphValueMatcher()
-	if err := loadSiteMatchers(rule, func(m strmatcher.Matcher) { s.Add(m, 0) }); err != nil {
-		return nil, err
-	}
-	if err := s.Build(); err != nil {
-		return nil, err
-	}
-	f.shared.Store(key, s)
-	return s, nil
-}
-
-// BuildMatcher implements DomainMatcherFactory.
-func (f *CompactMphDomainMatcherFactory) BuildMatcher(rules []*DomainRule) (DomainMatcher, error) {
-	if len(rules) == 0 {
-		return nil, errors.New("empty domain rule list")
-	}
-	compact := new(CompactMphDomainMatcher)
-	for i, r := range rules {
-		switch v := r.Value.(type) {
-		case *DomainRule_Custom:
-			m, err := parseDomain(v.Custom)
-			if err != nil {
-				return nil, err
-			}
-			if compact.custom == nil {
-				compact.custom = strmatcher.NewLinearValueMatcher()
-			}
-			compact.custom.Add(m, uint32(i))
-		case *DomainRule_Geosite:
-			m, err := f.getOrCreateFrom(v.Geosite)
-			if err != nil {
-				return nil, err
-			}
-			compact.combiner.Add(m, uint32(i))
-		default:
-			panic("unknown domain rule type")
+func loadSiteMatchers(rule *GeoSiteRule, g *strmatcher.MphValueMatcher, index uint32) error {
+	i := -1
+	return readSite(rule.File, rule.Code, rule.Attrs, func(t Domain_Type, value []byte) {
+		i++
+		if t == Domain_Full || t == Domain_Domain {
+			g.AddDomainPattern(value, t == Domain_Full, index)
+			return
 		}
-	}
-	return compact, nil
-}
-
-type CompactMphDomainMatcher struct {
-	custom   strmatcher.ValueMatcher
-	combiner strmatcher.MphValueMatcherCombiner
-}
-
-// Match implements DomainMatcher.
-func (c *CompactMphDomainMatcher) Match(input string) []uint32 {
-	result := c.combiner.Match(input)
-	if c.custom != nil {
-		result = append(c.custom.Match(input), result...)
-	}
-	return result
-}
-
-// MatchAny implements DomainMatcher.
-func (c *CompactMphDomainMatcher) MatchAny(input string) bool {
-	if c.custom != nil && c.custom.MatchAny(input) {
-		return true
-	}
-	return c.combiner.MatchAny(input)
-}
-
-// loadSiteMatchers calls add with a matcher for every domain of the geosite rule and logs the invalid ones.
-func loadSiteMatchers(rule *GeoSiteRule, add func(strmatcher.Matcher)) error {
-	i := 0
-	return loadSite(rule.File, rule.Code, rule.Attrs, func(t Domain_Type, value []byte) {
 		m, err := parseDomain(&Domain{Type: t, Value: string(value)})
 		if err != nil {
 			errors.LogError(context.Background(), "ignore invalid geosite entry in ", rule.File, ":", rule.Code, " at index ", i, ", ", err)
 		} else {
-			add(m)
+			g.Add(m, index)
 		}
-		i++
-	})
+	}, g.ReservePatterns)
 }
 
 func parseDomain(d *Domain) (strmatcher.Matcher, error) {
@@ -212,10 +134,5 @@ func parseDomain(d *Domain) (strmatcher.Matcher, error) {
 }
 
 func newDomainMatcherFactory() DomainMatcherFactory {
-	switch runtime.GOOS {
-	case "ios", "android":
-		return &CompactMphDomainMatcherFactory{shared: utils.NewWeakCacheMap[string, strmatcher.MphValueMatcher]()}
-	default:
-		return &MphDomainMatcherFactory{shared: utils.NewWeakCacheMap[string, strmatcher.MphValueMatcher]()}
-	}
+	return &MphDomainMatcherFactory{shared: utils.NewWeakCacheMap[string, strmatcher.MphValueMatcher]()}
 }
