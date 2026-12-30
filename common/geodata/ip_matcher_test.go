@@ -2,6 +2,7 @@ package geodata
 
 import (
 	"net"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	xnet "github.com/xtls/xray-core/common/net"
+	"google.golang.org/protobuf/proto"
 )
 
 func buildIPMatcher(rawRules ...string) IPMatcher {
@@ -387,6 +389,107 @@ func TestIPMatcherFilterIPs(t *testing.T) {
 	slices.Sort(wantUnmatched)
 	if v := sortIPStrings(unmatched); !reflect.DeepEqual(v, wantUnmatched) {
 		t.Error("unexpected output: ", v, " want ", wantUnmatched)
+	}
+}
+
+func TestHeuristicMultiIPMatcherFilterIPs(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("xray.location.asset", dir)
+
+	data, err := proto.Marshal(&GeoIPList{
+		Entry: []*GeoIP{
+			{
+				Code: "TEST",
+				Cidr: []*CIDR{
+					{Ip: net.IPv4(223, 5, 5, 0).To4(), Prefix: 24},
+					{Ip: net.IPv4(223, 6, 6, 0).To4(), Prefix: 24},
+					{Ip: net.IPv4(114, 114, 114, 0).To4(), Prefix: 24},
+					{Ip: net.ParseIP("240e::").To16(), Prefix: 64},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "geoip.dat"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ip := func(raw string) net.IP {
+		return xnet.ParseAddress(raw).IP()
+	}
+	ipStrings := func(ips []net.IP) []string {
+		out := make([]string, 0, len(ips))
+		for _, a := range ips {
+			out = append(out, a.String())
+		}
+		return out
+	}
+
+	tests := []struct {
+		name          string
+		rules         []string
+		input         []net.IP
+		wantMatched   []string
+		wantUnmatched []string
+	}{
+		{
+			name:          "overlapping custom IP and geoip does not panic or duplicate",
+			rules:         []string{"223.5.5.5", "geoip:test"},
+			input:         []net.IP{ip("223.5.5.5"), ip("223.6.6.6")},
+			wantMatched:   []string{"223.5.5.5", "223.6.6.6"},
+			wantUnmatched: []string{},
+		},
+		{
+			name:          "disjoint custom IP and geoip keeps matched out of unmatched",
+			rules:         []string{"1.2.3.4", "geoip:test"},
+			input:         []net.IP{ip("1.2.3.4"), ip("114.114.114.114"), ip("8.8.8.8")},
+			wantMatched:   []string{"1.2.3.4", "114.114.114.114"},
+			wantUnmatched: []string{"8.8.8.8"},
+		},
+		{
+			name:          "ipv6 answer with ipv4-only custom rule and geoip",
+			rules:         []string{"1.2.3.4", "geoip:test"},
+			input:         []net.IP{ip("240e::1"), ip("2001:db8::1")},
+			wantMatched:   []string{"240e::1"},
+			wantUnmatched: []string{"2001:db8::1"},
+		},
+		{
+			name:          "drops invalid IPs and preserves order and duplicates",
+			rules:         []string{"1.2.3.4", "geoip:test"},
+			input:         []net.IP{nil, {}, ip("8.8.8.8"), ip("1.2.3.4"), ip("1.2.3.4"), ip("114.114.114.114"), ip("8.8.8.8")},
+			wantMatched:   []string{"1.2.3.4", "1.2.3.4", "114.114.114.114"},
+			wantUnmatched: []string{"8.8.8.8", "8.8.8.8"},
+		},
+		{
+			name:          "mixed positive and negative custom rules",
+			rules:         []string{"10.0.0.1", "!10.0.0.0/8"},
+			input:         []net.IP{ip("10.0.0.1"), ip("10.0.0.2"), ip("8.8.8.8")},
+			wantMatched:   []string{"10.0.0.1", "8.8.8.8"},
+			wantUnmatched: []string{"10.0.0.2"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			matcher := buildIPMatcher(tc.rules...)
+			if _, ok := matcher.(*DynamicIPMatcher).state.Load().matcher.(*HeuristicMultiIPMatcher); !ok {
+				t.Fatalf("expected HeuristicMultiIPMatcher for rules %v", tc.rules)
+			}
+			matched, unmatched := matcher.FilterIPs(tc.input)
+			if got := ipStrings(matched); !reflect.DeepEqual(got, tc.wantMatched) {
+				t.Errorf("matched = %v, want %v", got, tc.wantMatched)
+			}
+			if got := ipStrings(unmatched); !reflect.DeepEqual(got, tc.wantUnmatched) {
+				t.Errorf("unmatched = %v, want %v", got, tc.wantUnmatched)
+			}
+			for _, u := range unmatched {
+				if matcher.Match(u) {
+					t.Errorf("unmatched contains matched IP %v", u)
+				}
+			}
+		})
 	}
 }
 

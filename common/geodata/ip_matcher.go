@@ -610,185 +610,23 @@ func (mm *HeuristicMultiIPMatcher) FilterIPs(ips []net.IP) (matched []net.IP, un
 		return []net.IP{}, ips
 	}
 
-	var views ipBucketViews
-
 	matched = make([]net.IP, 0, n)
-	for _, m := range mm.matchers {
-		views.ensureForMatcher(m, ips)
-
-		if m.ipset.max4 <= 24 {
-			for key, b := range views.buckets4 {
-				if b == nil {
-					continue
-				}
-				if m.matchAddr(b.rep) {
-					views.buckets4[key] = nil
-					matched = append(matched, b.ips...)
-				}
-			}
-		} else {
-			for ipx, ip := range views.precise4 {
-				if ip == nil {
-					continue
-				}
-				if m.matchAddr(ipx) {
-					views.precise4[ipx] = nil
-					matched = append(matched, ip)
-				}
-			}
-		}
-
-		if m.ipset.max6 <= 64 {
-			for key, b := range views.buckets6 {
-				if b == nil {
-					continue
-				}
-				if m.matchAddr(b.rep) {
-					views.buckets6[key] = nil
-					matched = append(matched, b.ips...)
-				}
-			}
-		} else {
-			for ipx, ip := range views.precise6 {
-				if ip == nil {
-					continue
-				}
-				if m.matchAddr(ipx) {
-					views.precise6[ipx] = nil
-					matched = append(matched, ip)
-				}
-			}
-		}
-	}
-
-	unmatched = make([]net.IP, 0, n-len(matched))
-	if views.buckets4 != nil {
-		for _, b := range views.buckets4 {
-			if b == nil {
-				continue
-			}
-			unmatched = append(unmatched, b.ips...)
-		}
-	}
-	if views.precise4 != nil {
-		for _, ip := range views.precise4 {
-			if ip == nil {
-				continue
-			}
-			unmatched = append(unmatched, ip)
-		}
-	}
-	if views.buckets6 != nil {
-		for _, b := range views.buckets6 {
-			if b == nil {
-				continue
-			}
-			unmatched = append(unmatched, b.ips...)
-		}
-	}
-	if views.precise6 != nil {
-		for _, ip := range views.precise6 {
-			if ip == nil {
-				continue
-			}
-			unmatched = append(unmatched, ip)
-		}
-	}
-
-	return
-}
-
-type ipBucketViews struct {
-	buckets4, buckets6 map[[9]byte]*ipBucket
-	precise4, precise6 map[netip.Addr]net.IP
-}
-
-func (v *ipBucketViews) ensureForMatcher(m *HeuristicIPMatcher, ips []net.IP) {
-	needHeur4 := m.ipset.max4 <= 24 && v.buckets4 == nil
-	needHeur6 := m.ipset.max6 <= 64 && v.buckets6 == nil
-	needPrec4 := m.ipset.max4 > 24 && v.precise4 == nil
-	needPrec6 := m.ipset.max6 > 64 && v.precise6 == nil
-
-	if !needHeur4 && !needHeur6 && !needPrec4 && !needPrec6 {
-		return
-	}
-
-	if needHeur4 {
-		v.buckets4 = make(map[[9]byte]*ipBucket, len(ips))
-	}
-	if needHeur6 {
-		v.buckets6 = make(map[[9]byte]*ipBucket, len(ips))
-	}
-	if needPrec4 {
-		v.precise4 = make(map[netip.Addr]net.IP, len(ips))
-	}
-	if needPrec6 {
-		v.precise6 = make(map[netip.Addr]net.IP, len(ips))
-	}
-
+	unmatched = make([]net.IP, 0, n)
+next:
 	for _, ip := range ips {
-		key, ok := prefixKeyFromIP(ip)
+		ipx, ok := netipx.FromStdIP(ip)
 		if !ok {
 			continue // illegal ip, ignore
 		}
-
-		switch key[0] {
-		case 4:
-			var ipx netip.Addr
-			if needHeur4 {
-				b, exists := v.buckets4[key]
-				if !exists {
-					// build bucket
-					ipx, ok = netipx.FromStdIP(ip)
-					if !ok {
-						continue // illegal ip, ignore
-					}
-					b = &ipBucket{
-						rep: ipx,
-						ips: make([]net.IP, 0, 4), // for dns answer
-					}
-					v.buckets4[key] = b
-				}
-				b.ips = append(b.ips, ip)
-			}
-			if needPrec4 {
-				if !ipx.IsValid() {
-					ipx, ok = netipx.FromStdIP(ip)
-					if !ok {
-						continue // illegal ip, ignore
-					}
-				}
-				v.precise4[ipx] = ip
-			}
-		case 6:
-			var ipx netip.Addr
-			if needHeur6 {
-				b, exists := v.buckets6[key]
-				if !exists {
-					// build bucket
-					ipx, ok = netipx.FromStdIP(ip)
-					if !ok {
-						continue // illegal ip, ignore
-					}
-					b = &ipBucket{
-						rep: ipx,
-						ips: make([]net.IP, 0, 4), // for dns answer
-					}
-					v.buckets6[key] = b
-				}
-				b.ips = append(b.ips, ip)
-			}
-			if needPrec6 {
-				if !ipx.IsValid() {
-					ipx, ok = netipx.FromStdIP(ip)
-					if !ok {
-						continue // illegal ip, ignore
-					}
-				}
-				v.precise6[ipx] = ip
+		for _, m := range mm.matchers {
+			if m.matchAddr(ipx) {
+				matched = append(matched, ip)
+				continue next
 			}
 		}
+		unmatched = append(unmatched, ip)
 	}
+	return
 }
 
 // ToggleReverse implements IPMatcher.
