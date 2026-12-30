@@ -103,7 +103,9 @@ func (t *serviceTransport) roundTrip(r *http.Request, release func()) (*http.Res
 		r.Header.Set("User-Agent", t.userAgent)
 	}
 	utils.TryDefaultHeadersWith(r.Header, "fetch")
-	r.Header.Set("X-Padding", utils.H2Base62Pad(crypto.RandBetween(100, 1000)))
+	if r.Header.Get("X-Padding") == "" { // a template may have its own
+		r.Header.Set("X-Padding", utils.H2Base62Pad(crypto.RandBetween(100, 1000)))
+	}
 	upload := func(body io.ReadCloser, err error) (io.ReadCloser, error) {
 		if body != nil && body != http.NoBody {
 			body = &progressBody{Reader: body, close: body.Close, alive: alive}
