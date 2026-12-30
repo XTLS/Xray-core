@@ -233,10 +233,11 @@ func TestIdleRelease(t *testing.T) {
 	a := e.alloc
 	e.mu.Unlock()
 	require.NoError(t, pc.Close())
-	require.Eventually(t, func() bool { return a.closed.Load() }, 8*time.Second, 200*time.Millisecond)
-	e.mu.Lock()
-	require.Nil(t, e.alloc)
-	e.mu.Unlock()
+	require.Eventually(t, func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return a.closed.Load() && e.alloc == nil
+	}, 8*time.Second, 200*time.Millisecond)
 }
 
 func mustAddr(t *testing.T, s string) net.Addr {
