@@ -200,8 +200,10 @@ type custodyReceipt struct {
 	discoveredBytes        uint64 // Unique exact descriptor payload at that same byte sample.
 }
 
-const receiptWireSize = 5 * 8
-const watermarkMagic = "XDRVWM25"
+const (
+	receiptWireSize = 5 * 8
+	watermarkMagic  = "XDRVWM25"
+)
 
 func appendReceipt(dst []byte, f custodyReceipt) []byte {
 	dst = binary.BigEndian.AppendUint64(dst, uint64(f.firstMissingGeneration))
