@@ -162,7 +162,7 @@ func dialHTTP2(ctx context.Context, dest net.Destination, streamSettings *intern
 	transport := &http2.Transport{
 		Browser:            browser,
 		DisableCompression: true,
-		ReadIdleTimeout:    max(keepAlivePeriod, 0),
+		ReadIdleTimeout:    keepAlivePeriod,
 		MaxWindowUpdate:    1 << 20, // the server drops packets while it waits for the window
 	}
 	cc, err := transport.NewClientConn(conn)

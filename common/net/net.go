@@ -16,8 +16,8 @@ const ConnIdleTimeout = 300 * time.Second
 // consistent with quic-go
 const QuicgoH3KeepAlivePeriod = 10 * time.Second
 
-// consistent with chrome
-const ChromeH2KeepAlivePeriod = 45 * time.Second
+// SafariH2KeepAlivePeriod is from a capture.
+const SafariH2KeepAlivePeriod = 45 * time.Second
 
 // FirefoxH2KeepAlivePeriod is network.http.http2.ping-threshold of Firefox.
 const FirefoxH2KeepAlivePeriod = 58 * time.Second

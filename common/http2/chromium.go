@@ -1,6 +1,9 @@
 package http2
 
 import (
+	"encoding/binary"
+	"time"
+
 	"github.com/xtls/xray-core/common/http2/httpcommon"
 	"github.com/xtls/xray-core/common/http2/httpsfv"
 )
@@ -20,7 +23,32 @@ const (
 	chromiumStreamWindow      = 6 << 20
 	chromiumConnWindow        = 15 << 20
 	chromiumMaxHeaderListSize = 256 << 10
+
+	chromiumMaxUpdateDelay = 5 * time.Second  // kDefaultTimeToBufferSmallWindowUpdates
+	chromiumAtRiskOfLoss   = 10 * time.Second // kSpdyDefaultConnectionAtRiskOfLossSeconds
+	chromiumHungInterval   = 10 * time.Second // kHungIntervalSeconds
 )
+
+// prefacePing is how Chromium finds dead connections, it has no PING in silence. When nothing has been read for a while,
+// a PING goes with the next HEADERS or DATA. A ReadIdleTimeout replaces it, a negative one turns PING off. cc.wmu is held.
+func (cc *ClientConn) prefacePing() {
+	last := cc.lastRead.Load()
+	if cc.t.Browser != Chromium || cc.readIdleTimeout != 0 || cc.pingInFlight.Load() || time.Now().UnixNano()-last <= int64(chromiumAtRiskOfLoss) {
+		return
+	}
+	cc.pingInFlight.Store(true)
+	cc.pingID++
+	var data [8]byte
+	binary.BigEndian.PutUint64(data[:], cc.pingID)
+	cc.fr.WritePing(false, data)
+	cc.bw.Flush()
+	time.AfterFunc(chromiumHungInterval, func() {
+		if cc.lastRead.Load() == last {
+			cc.closeForLostPing()
+		}
+		cc.pingInFlight.Store(false)
+	})
+}
 
 // urgency returns u of the priority header, or def if there is none.
 func urgency(header string, def int64) int64 {

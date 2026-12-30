@@ -225,6 +225,9 @@ type ClientConn struct {
 	nextStreamID     uint32
 	pendingRequests  int                       // requests blocked and waiting to be sent because len(streams) == maxConcurrentStreams
 	pings            map[[8]byte]chan struct{} // in flight ping data to notification channel
+	lastRead         atomic.Int64              // UnixNano, only for prefacePing
+	pingInFlight     atomic.Bool
+	pingID           uint64 // guarded by wmu
 	br               *bufio.Reader
 	lastActive       time.Time
 	lastIdle         time.Time // time last idle
@@ -551,6 +554,7 @@ func (t *Transport) newClientConn(c net.Conn, singleUse bool, internalStateHook 
 		initialSettings = safariSettings(&conf)
 	}
 
+	cc.lastRead.Store(time.Now().UnixNano())
 	cc.bw.Write(clientPreface)
 	cc.fr.WriteSettings(initialSettings...)
 	if diff := conf.MaxUploadBufferPerConnection - initialWindowSize; diff > 0 {
@@ -559,6 +563,7 @@ func (t *Transport) newClientConn(c net.Conn, singleUse bool, internalStateHook 
 	cc.inflow.init(conf.MaxUploadBufferPerConnection)
 	if cc.refundOnArrival = conf.refundOnArrival; cc.refundOnArrival {
 		cc.inflow.hold = t.hold(conf.MaxUploadBufferPerConnection, true)
+		cc.inflow.late = t.Browser == Chromium
 	}
 	cc.bw.Flush()
 	if cc.werr != nil {
@@ -1312,6 +1317,7 @@ func (cs *clientStream) encodeAndWriteHeaders(req *http.Request) error {
 		priority = firefoxPriority(req.Header.Get("Priority"))
 	}
 	err = cc.writeHeaders(cs.ID, endStream, int(cc.maxFrameSize), hdrs, priority)
+	cc.prefacePing()
 	traceWroteHeaders(cs.trace)
 	return err
 }
@@ -1406,7 +1412,7 @@ func (cs *clientStream) cleanupWriteRequest(err error) {
 				// because it's short lived and will probably be closed before
 				// we get the ping response.
 				ping := false
-				if !closeOnIdle && !readSinceStream {
+				if !closeOnIdle && !readSinceStream && cc.t.Browser == httpcommon.Golang { // browsers only send RST_STREAM
 					cc.mu.Lock()
 					// rstStreamPingsBlocked works around a gRPC behavior:
 					// see comment on the field for details.
@@ -1654,6 +1660,7 @@ func (cs *clientStream) writeRequestBody(req *http.Request) (err error) {
 			data := remain[:allowed]
 			remain = remain[allowed:]
 			sentEnd = sawEOF && len(remain) == 0 && !hasTrailers
+			cc.prefacePing()
 			if cc.t.Browser == Safari {
 				err = cc.writeSafariData(cs.ID, sentEnd, data)
 			} else {
@@ -1824,6 +1831,7 @@ func (cc *ClientConn) addStreamLocked(cs *clientStream) {
 	cs.flow.conn = &cc.flow
 	cs.inflow.init(cc.initialStreamRecvWindowSize)
 	cs.inflow.hold = cc.t.hold(cc.initialStreamRecvWindowSize, false)
+	cs.inflow.late = cc.t.Browser == Chromium
 	cs.ID = cc.nextStreamID
 	cc.nextStreamID += 2
 	cs.alone = len(cc.streams) == 0
@@ -1993,13 +2001,14 @@ func (rl *clientConnReadLoop) run() error {
 	gotSettings := false
 	readIdleTimeout := cc.readIdleTimeout
 	var t *time.Timer
-	if readIdleTimeout != 0 {
+	if readIdleTimeout > 0 {
 		t = time.AfterFunc(readIdleTimeout, cc.healthCheck)
 	}
 	settingsTimer := time.AfterFunc(settingsTimeout, func() { cc.closeForError(errNoSettings) })
 	defer settingsTimer.Stop()
 	for {
 		f, err := cc.fr.ReadFrame()
+		cc.lastRead.Store(time.Now().UnixNano())
 		if t != nil {
 			t.Reset(readIdleTimeout)
 		}
@@ -2490,6 +2499,9 @@ func (rl *clientConnReadLoop) processData(f *DataFrame) error {
 			refund += pad
 		}
 
+		if f.StreamEnded() {
+			cs.inflow.late = false // Nothing more to come
+		}
 		didReset := false
 		var err error
 		if len(data) > 0 {
@@ -2550,6 +2562,7 @@ func (rl *clientConnReadLoop) endStream(cs *clientStream) {
 		// cleanupWriteRequest to send a RST_STREAM.
 		rl.cc.mu.Lock()
 		defer rl.cc.mu.Unlock()
+		cs.inflow.late = false
 		cs.bufPipe.closeWithErrorAndCode(io.EOF, cs.copyTrailers)
 		close(cs.peerClosed)
 	}
