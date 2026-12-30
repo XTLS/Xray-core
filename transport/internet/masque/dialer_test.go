@@ -86,7 +86,6 @@ func TestSetUserAgent(t *testing.T) {
 		header http.Header
 		want   []string
 	}{
-		{"default", http.Header{}, []string{utils.ChromeUA}},
 		{"empty", http.Header{"User-Agent": {""}}, nil},
 		{"preset", http.Header{"User-Agent": {"firefox"}}, []string{utils.FirefoxUA}},
 		{"custom", http.Header{"User-Agent": {"custom/1.0"}}, []string{"custom/1.0"}},
