@@ -72,6 +72,10 @@ func (h *Handler) Close() error {
 	return nil
 }
 
+func (h *Handler) Name() string {
+	return "vmess"
+}
+
 // Process implements proxy.Outbound.Process().
 func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	if handled, err := h.multiplex.Dispatch(ctx, link); handled {
@@ -84,17 +88,12 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.RequestCommand) (_ context.Context, _ *buf.Link, err error) {
 	native := command == protocol.RequestCommandMux
 	if native {
-		ob := &session.Outbound{Target: h.server.Destination}
-		h.parent.SetOutboundGateway(ctx, ob)
-		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
+		ctx = h.parent.NewDialContext(ctx, h, h.server.Destination)
 	}
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+	ob := session.OutboundFromContext(ctx)
 	if !ob.Target.IsValid() {
 		return nil, nil, errors.New("target not specified")
 	}
-	ob.Name = "vmess"
-	ob.CanSpliceCopy = 3
 
 	rec := h.server
 	var conn stat.Connection

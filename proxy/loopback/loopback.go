@@ -17,13 +17,15 @@ type Loopback struct {
 	dispatcherInstance routing.Dispatcher
 }
 
+func (l *Loopback) Name() string {
+	return "loopback"
+}
+
 func (l *Loopback) Process(ctx context.Context, link *buf.Link) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+	ob := session.OutboundFromContext(ctx)
 	if !ob.Target.IsValid() {
 		return errors.New("target not specified.")
 	}
-	ob.Name = "loopback"
 	destination := ob.Target
 
 	errors.LogInfo(ctx, "opening connection to ", destination)

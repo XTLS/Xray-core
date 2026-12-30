@@ -171,15 +171,16 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 	}, nil
 }
 
+func (h *Handler) Name() string {
+	return "wireguard"
+}
+
 // Process implements proxy.Outbound.Process.
 func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+	ob := session.OutboundFromContext(ctx)
 	if !ob.Target.IsValid() {
 		return errors.New("target not specified")
 	}
-	ob.Name = "wireguard"
-	ob.CanSpliceCopy = 3
 
 	if err := h.up(ctx); err != nil {
 		return err

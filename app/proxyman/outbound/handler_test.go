@@ -3,6 +3,8 @@ package outbound_test
 import (
 	"context"
 	"fmt"
+	"io"
+	gonet "net"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,15 +14,76 @@ import (
 	"github.com/xtls/xray-core/app/policy"
 	. "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/app/stats"
+	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
+	"github.com/xtls/xray-core/common/session"
 	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy/freedom"
+	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 func TestInterfaces(t *testing.T) {
 	_ = outbound.Handler(new(Handler))
 	var _ outbound.Manager = new(Manager)
+}
+
+func TestDialerProxySession(t *testing.T) {
+	v, err := core.New(&core.Config{Outbound: []*core.OutboundHandlerConfig{{
+		Tag:           "direct",
+		ProxySettings: serial.ToTypedMessage(&freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}}}),
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+
+	client, server := gonet.Pipe()
+	defer server.Close()
+	dialed := make(chan context.Context, 1)
+	h := v.Outbound.GetHandler("direct").(*Handler)
+	h.Transport, err = internet.DialerFromFunc(func(ctx context.Context, _ net.Destination, _ *internet.MemoryStreamConfig) (stat.Connection, error) {
+		dialed <- ctx
+		return client, nil
+	})(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw := new(net.TCPConn)
+	in := &session.Inbound{Tag: "in", Conn: raw, CanSpliceCopy: 1}
+	out := &session.Outbound{Name: "http", Target: net.TCPDestination(net.DomainAddress("example.com"), 443)}
+	ctx := session.ContextWithOutbound(session.ContextWithInbound(t.Context(), in), out)
+	proxyAddr := net.TCPDestination(net.LocalHostIP, 8080)
+	conn, err := internet.DialSystem(ctx, proxyAddr, &internet.SocketConfig{DialerProxy: "direct"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	select {
+	case child := <-dialed:
+		if ob := session.OutboundFromContext(child); ob == nil || ob == out || ob.Name != "freedom" || ob.Tag != "direct" || ob.Target != proxyAddr {
+			t.Fatalf("unexpected dialer outbound: %+v", ob)
+		}
+		if ib := session.InboundFromContext(child); ib == nil || ib.Tag != in.Tag || ib.Conn != nil {
+			t.Fatalf("dialer must retain inbound metadata without the raw connection: %+v", ib)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("dialer proxy did not dial")
+	}
+	if in.Conn != raw || in.CanSpliceCopy != 1 || out.Name != "http" || out.Target.Port != 443 {
+		t.Fatal("dialer proxy overwrote the parent session")
+	}
+	if err := server.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(server, "reply"); err != nil {
+		t.Fatal(err)
+	}
+	server.Close()
+	if reply, err := io.ReadAll(conn); err != nil || string(reply) != "reply" {
+		t.Fatalf("dialer proxy reply = %q, err = %v", reply, err)
+	}
 }
 
 func TestOutboundWithoutStatCounter(t *testing.T) {

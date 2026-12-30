@@ -30,13 +30,11 @@ func InboundFromContext(ctx context.Context) *Inbound {
 	return nil
 }
 
-func ContextWithOutbounds(ctx context.Context, outbounds []*Outbound) context.Context {
-	return context.WithValue(ctx, outboundSessionKey, outbounds)
+func ContextWithOutbound(ctx context.Context, outbound *Outbound) context.Context {
+	return context.WithValue(ctx, outboundSessionKey, outbound)
 }
 
 func SubContextFromMuxInbound(ctx context.Context) context.Context {
-	newOutbounds := []*Outbound{{}}
-
 	content := ContentFromContext(ctx)
 	newContent := Content{}
 	if content != nil {
@@ -45,14 +43,12 @@ func SubContextFromMuxInbound(ctx context.Context) context.Context {
 			panic("content.Attributes != nil")
 		}
 	}
-	return ContextWithContent(ContextWithOutbounds(ctx, newOutbounds), &newContent)
+	return ContextWithContent(ContextWithOutbound(ctx, new(Outbound)), &newContent)
 }
 
-func OutboundsFromContext(ctx context.Context) []*Outbound {
-	if outbounds, ok := ctx.Value(outboundSessionKey).([]*Outbound); ok {
-		return outbounds
-	}
-	return nil
+func OutboundFromContext(ctx context.Context) *Outbound {
+	ob, _ := ctx.Value(outboundSessionKey).(*Outbound)
+	return ob
 }
 
 func ContextWithContent(ctx context.Context, content *Content) context.Context {

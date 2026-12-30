@@ -366,7 +366,7 @@ func TestPacketConnReadWrite(t *testing.T) {
 			}
 			t.Cleanup(func() { server.Close() })
 
-			dialCtx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Gateway: net.LocalHostIP}})
+			dialCtx := session.ContextWithOutbound(context.Background(), &session.Outbound{Gateway: net.LocalHostIP})
 			clientConn, err := finalMask.DialUDP(dialCtx, net.UDPDestination(net.IPAddress(server.LocalAddr().(*net.UDPAddr).IP), net.Port(server.LocalAddr().(*net.UDPAddr).Port)))
 			if err != nil {
 				t.Fatal(err)

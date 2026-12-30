@@ -253,12 +253,11 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 	if !destination.IsValid() {
 		panic("Dispatcher: Invalid destination.")
 	}
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 {
-		outbounds = []*session.Outbound{{}}
-		ctx = session.ContextWithOutbounds(ctx, outbounds)
+	ob := session.OutboundFromContext(ctx)
+	if ob == nil {
+		ob = new(session.Outbound)
+		ctx = session.ContextWithOutbound(ctx, ob)
 	}
-	ob := outbounds[len(outbounds)-1]
 	ob.OriginalTarget = destination
 	ob.Target = destination
 	content := session.ContentFromContext(ctx)
@@ -310,12 +309,11 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 	if !destination.IsValid() {
 		return errors.New("Dispatcher: Invalid destination.")
 	}
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 {
-		outbounds = []*session.Outbound{{}}
-		ctx = session.ContextWithOutbounds(ctx, outbounds)
+	ob := session.OutboundFromContext(ctx)
+	if ob == nil {
+		ob = new(session.Outbound)
+		ctx = session.ContextWithOutbound(ctx, ob)
 	}
-	ob := outbounds[len(outbounds)-1]
 	ob.OriginalTarget = destination
 	ob.Target = destination
 	content := session.ContentFromContext(ctx)
@@ -417,8 +415,7 @@ func (d *DefaultDispatcher) sniff(ctx context.Context, cReader *cachedReader, me
 }
 
 func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link, destination net.Destination) {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+	ob := session.OutboundFromContext(ctx)
 
 	var handler outbound.Handler
 

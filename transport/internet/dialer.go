@@ -85,12 +85,14 @@ func LookupForIP(ctx context.Context, domain string, strategy DomainStrategy, lo
 
 func redirect(ctx context.Context, dst net.Destination, obt string, h outbound.Handler) net.Conn {
 	errors.LogInfo(ctx, "redirecting request "+dst.String()+" to "+obt)
-	outbounds := session.OutboundsFromContext(ctx)
-	ctx = session.ContextWithOutbounds(ctx, append(slices.Clone(outbounds), &session.Outbound{
-		Target:  dst,
-		Gateway: nil,
-		Tag:     obt,
-	})) // add another outbound in session ctx
+	ctx = session.ContextWithOutbound(ctx, &session.Outbound{Target: dst, Tag: obt})
+	// The next outbound must write back through the pipe, even if it can splice.
+	if inbound := session.InboundFromContext(ctx); inbound != nil {
+		child := *inbound
+		child.Conn, child.Timer = nil, nil
+		child.CanSpliceCopy = 3
+		ctx = session.ContextWithInbound(ctx, &child)
+	}
 
 	ur, uw := pipe.New(pipe.OptionsFromContext(ctx)...)
 	dr, dw := pipe.New(pipe.OptionsFromContext(ctx)...)
@@ -201,11 +203,9 @@ func checkAddressPortStrategy(ctx context.Context, dest net.Destination, sockopt
 // DialSystem calls system dialer to create a network connection.
 func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig) (net.Conn, error) {
 	var src net.Address
-	outbounds := session.OutboundsFromContext(ctx)
 	var outboundName string
 	var origTargetAddr net.Address
-	if len(outbounds) > 0 {
-		ob := outbounds[len(outbounds)-1]
+	if ob := session.OutboundFromContext(ctx); ob != nil {
 		if sockopt == nil || len(sockopt.DialerProxy) == 0 {
 			src = ob.Gateway
 		}

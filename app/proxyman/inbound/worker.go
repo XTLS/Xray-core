@@ -108,7 +108,7 @@ func (w *inboundWorker) handle(connCtx context.Context, conn stat.Connection) {
 		inbound.Conn = conn
 	}
 	ctx = session.ContextWithInbound(ctx, inbound)
-	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: target}})
+	ctx = session.ContextWithOutbound(ctx, &session.Outbound{Target: target})
 	ctx = session.ContextWithContent(ctx, &session.Content{SniffingRequest: w.handler.SniffingRequest})
 	if err := w.handler.Proxy.Process(ctx, w.gateway.Network, conn, w.handler.dispatcher); err != nil {
 		errors.LogInfoInner(ctx, err, "connection ends")

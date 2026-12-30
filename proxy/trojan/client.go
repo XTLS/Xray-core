@@ -44,15 +44,17 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	return client, nil
 }
 
+func (c *Client) Name() string {
+	return "trojan"
+}
+
 // Process implements OutboundHandler.Process().
 func (c *Client) Process(ctx context.Context, link *buf.Link) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+	ob := session.OutboundFromContext(ctx)
 	if !ob.Target.IsValid() {
 		return errors.New("target not specified")
 	}
-	ob.Name = "trojan"
-	ob.CanSpliceCopy = 3
+
 	destination := ob.Target
 	network := destination.Network
 

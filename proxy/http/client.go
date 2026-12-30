@@ -80,13 +80,11 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 
 // Process implements proxy.Outbound.Process. We first create a socket tunnel via HTTP CONNECT method, then redirect all inbound traffic to that tunnel.
 func (c *Client) Process(ctx context.Context, link *buf.Link) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+	ob := session.OutboundFromContext(ctx)
 	if !ob.Target.IsValid() {
 		return errors.New("target not specified.")
 	}
-	ob.Name = "http"
-	ob.CanSpliceCopy = 2
+
 	target := ob.Target
 	targetAddr := target.NetAddr()
 
@@ -154,7 +152,6 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		return buf.Copy(link.Reader, buf.NewWriter(conn), buf.UpdateActivity(timer))
 	}
 	responseFunc := func() error {
-		ob.CanSpliceCopy = 1
 		defer timer.SetTimeout(p.Timeouts.UplinkOnly)
 		return buf.Copy(buf.NewReader(conn), link.Writer, buf.UpdateActivity(timer))
 	}
@@ -167,6 +164,10 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	return nil
 }
 
+func (c *Client) Name() string {
+	return "http"
+}
+
 // fillRequestHeader will fill out the template of the headers
 func fillRequestHeader(ctx context.Context, header []*Header) ([]*Header, error) {
 	if len(header) == 0 {
@@ -174,8 +175,7 @@ func fillRequestHeader(ctx context.Context, header []*Header) ([]*Header, error)
 	}
 
 	inbound := session.InboundFromContext(ctx)
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+	ob := session.OutboundFromContext(ctx)
 
 	var src net.Destination
 	if inbound != nil {

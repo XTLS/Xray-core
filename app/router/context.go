@@ -77,8 +77,7 @@ func (c *Context) originalIPs() []net.IP {
 
 // ContextFromSession collects the fields used during route selection.
 func ContextFromSession(ctx context.Context) *Context {
-	outbounds := session.OutboundsFromContext(ctx)
-	c := &Context{ctx: ctx, inbound: session.InboundFromContext(ctx)}
+	c := &Context{ctx: ctx, inbound: session.InboundFromContext(ctx), outbound: session.OutboundFromContext(ctx)}
 	if in := c.inbound; in != nil {
 		c.InboundTag, c.VlessRoute = in.Tag, in.VlessRoute
 		if in.Source.IsValid() {
@@ -90,9 +89,6 @@ func ContextFromSession(ctx context.Context) *Context {
 		if in.User != nil {
 			c.User, c.UserLevel = in.User.Email, uint16(in.User.Level)
 		}
-	}
-	if len(outbounds) > 0 {
-		c.outbound = outbounds[len(outbounds)-1]
 	}
 	if ob := c.outbound; ob != nil {
 		c.Network = ob.Target.Network

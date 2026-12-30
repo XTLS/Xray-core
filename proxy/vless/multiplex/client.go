@@ -46,8 +46,7 @@ func (c *Client) Dispatch(ctx context.Context, link *buf.Link) (bool, error) {
 		return false, nil
 	}
 	pool := c.tcp
-	outbounds := session.OutboundsFromContext(ctx)
-	target := outbounds[len(outbounds)-1].Target
+	target := session.OutboundFromContext(ctx).Target
 	if target.Network == net.Network_UDP && c.udp != nil {
 		pool = c.udp
 	}

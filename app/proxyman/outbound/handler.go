@@ -158,8 +158,8 @@ func (h *Handler) Dispatch(ctx context.Context, link *buf.Link) {
 	stop := context.AfterFunc(h.Ctx, abort)
 	defer stop()
 
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+	ob := session.OutboundFromContext(ctx)
+	ob.Name = h.Proxy.Name()
 	if h.senderSettings != nil && h.senderSettings.TargetStrategy.HasStrategy() && ob.Target.Address.Family().IsDomain() {
 		if session.SkipDNSResolveFromContext(ctx) {
 			errors.LogInfo(ctx, "bypassing targetStrategy ", h.senderSettings.TargetStrategy, " for ", ob.Target, "; preserving target domain")
@@ -225,6 +225,14 @@ func (h *Handler) Dispatch(ctx context.Context, link *buf.Link) {
 		}
 	}
 	common.Interrupt(reader)
+}
+
+// NewDialContext creates a separate session for a proxy's own connections.
+// Reverse connections can start while the proxy is still being constructed.
+func (h *Handler) NewDialContext(ctx context.Context, p proxy.Outbound, target net.Destination) context.Context {
+	ob := &session.Outbound{Target: target, Name: p.Name()}
+	h.SetOutboundGateway(ctx, ob)
+	return session.ContextWithOutbound(ctx, ob)
 }
 
 func (h *Handler) SetOutboundGateway(ctx context.Context, ob *session.Outbound) {

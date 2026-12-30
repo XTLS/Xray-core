@@ -23,8 +23,7 @@ func sniffFakeDNS(ctx context.Context, engine dns.FakeDNSEngine, target net.Dest
 
 func newFakeDNSSniffer(engine dns.FakeDNSEngine) protocolSnifferWithMetadata {
 	return protocolSnifferWithMetadata{protocolSniffer: func(ctx context.Context, _ []byte) (SniffResult, error) {
-		outbounds := session.OutboundsFromContext(ctx)
-		return sniffFakeDNS(ctx, engine, outbounds[len(outbounds)-1].Target)
+		return sniffFakeDNS(ctx, engine, session.OutboundFromContext(ctx).Target)
 	}, metadataSniffer: true}
 }
 
@@ -60,8 +59,7 @@ func (f DNSThenOthersSniffResult) Domain() string {
 func newFakeDNSThenOthers(engine dns.FakeDNSEngine, others []protocolSnifferWithMetadata) protocolSnifferWithMetadata {
 	pool, _ := engine.(dns.FakeDNSEngineRev0)
 	return protocolSnifferWithMetadata{protocolSniffer: func(ctx context.Context, payload []byte) (SniffResult, error) {
-		outbounds := session.OutboundsFromContext(ctx)
-		target := outbounds[len(outbounds)-1].Target
+		target := session.OutboundFromContext(ctx).Target
 		if result, err := sniffFakeDNS(ctx, engine, target); err == nil {
 			return result, nil
 		}
