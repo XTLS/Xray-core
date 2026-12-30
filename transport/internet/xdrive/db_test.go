@@ -48,8 +48,8 @@ func TestDBConfig(t *testing.T) {
 		"", "mysql://:3306/db/t", "postgres://host:0/db/t",
 		"mysql://host:65536/db/t", "postgres://host/db/t?tls=false", "tcp://host/db/t",
 		"mysql://user:pass@host/db/t", "postgres://host/db", "mysql://host/db/t#x",
-		"mysql://host/db/t;drop", "postgres://host/db/a.b", "redis://host/-1/x",
-		"redis://host/0/a/b", "redis://host/0/{}",
+		"mysql://host/db/t;drop", "postgres://host/db/a.b", "redis://host/-1",
+		"redis://host/0/a/b", "redis://host/0/old",
 	} {
 		if _, err := dbEndpoint(raw); err == nil {
 			t.Errorf("accepted %q", raw)
@@ -64,13 +64,26 @@ func TestDBConfig(t *testing.T) {
 	if ValidateDBConfig(c) == nil {
 		t.Fatal("accepted missing password")
 	}
-	c.Endpoint = "redis://localhost/0/example"
+	c.Endpoint = "redis://localhost/0"
 	key = shareKey(nil, c)
-	c.Endpoint = "redis://localhost:6379/0/example"
+	c.Endpoint = "redis://localhost:6379/0"
 	if shareKey(nil, c) != key {
 		t.Fatal("explicit Redis port changed pool key")
 	}
-	c.Endpoint = "redis://localhost/1/example"
+	c.Prefix = "xdrive"
+	if key == "" || shareKey(nil, c) != key {
+		t.Fatal("explicit default Redis prefix changed pool key")
+	}
+	c.Prefix = "other"
+	if other := shareKey(nil, c); other == "" || other == key {
+		t.Fatal("Redis prefix not isolated")
+	}
+	c.Prefix = "{}"
+	if ValidateDBConfig(c) == nil {
+		t.Fatal("accepted invalid Redis prefix")
+	}
+	c.Prefix = ""
+	c.Endpoint = "redis://localhost/1"
 	if shareKey(nil, c) == key {
 		t.Fatal("shared pool across Redis databases")
 	}
@@ -319,7 +332,7 @@ func TestRedisTransport(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	config := &Config{
-		Service: "db", Endpoint: endpoint + "/" + newSessionID(), Secrets: secrets,
+		Service: "db", Endpoint: endpoint, Prefix: newSessionID(), Secrets: secrets,
 		SegmentBytes: 32768, PollIntervalMs: 10, MaxPollIntervalMs: 50,
 	}
 	settings := &internet.MemoryStreamConfig{ProtocolSettings: config}

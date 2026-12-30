@@ -39,6 +39,7 @@ type Config struct {
 	Xmux              *splithttp.XmuxConfig  `protobuf:"bytes,13,opt,name=xmux,proto3" json:"xmux,omitempty"`
 	S3                *S3Config              `protobuf:"bytes,14,opt,name=s3,proto3" json:"s3,omitempty"`
 	Db                *DBConfig              `protobuf:"bytes,15,opt,name=db,proto3" json:"db,omitempty"`
+	Prefix            string                 `protobuf:"bytes,17,opt,name=prefix,proto3" json:"prefix,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -176,6 +177,13 @@ func (x *Config) GetDb() *DBConfig {
 		return x.Db
 	}
 	return nil
+}
+
+func (x *Config) GetPrefix() string {
+	if x != nil {
+		return x.Prefix
+	}
+	return ""
 }
 
 type DBConfig struct {
@@ -326,7 +334,7 @@ var File_transport_internet_xdrive_config_proto protoreflect.FileDescriptor
 
 const file_transport_internet_xdrive_config_proto_rawDesc = "" +
 	"\n" +
-	"&transport/internet/xdrive/config.proto\x12\x1exray.transport.internet.xdrive\x1a)transport/internet/splithttp/config.proto\"\xf9\x04\n" +
+	"&transport/internet/xdrive/config.proto\x12\x1exray.transport.internet.xdrive\x1a)transport/internet/splithttp/config.proto\"\x91\x05\n" +
 	"\x06Config\x12\x1a\n" +
 	"\bendpoint\x18\x01 \x01(\tR\bendpoint\x12\x18\n" +
 	"\aservice\x18\x02 \x01(\tR\aservice\x12\x18\n" +
@@ -343,7 +351,8 @@ const file_transport_internet_xdrive_config_proto_rawDesc = "" +
 	"\btemplate\x18\f \x01(\tR\btemplate\x12A\n" +
 	"\x04xmux\x18\r \x01(\v2-.xray.transport.internet.splithttp.XmuxConfigR\x04xmux\x128\n" +
 	"\x02s3\x18\x0e \x01(\v2(.xray.transport.internet.xdrive.S3ConfigR\x02s3\x128\n" +
-	"\x02db\x18\x0f \x01(\v2(.xray.transport.internet.xdrive.DBConfigR\x02db\"\xc2\x02\n" +
+	"\x02db\x18\x0f \x01(\v2(.xray.transport.internet.xdrive.DBConfigR\x02db\x12\x16\n" +
+	"\x06prefix\x18\x11 \x01(\tR\x06prefix\"\xc2\x02\n" +
 	"\bDBConfig\x12$\n" +
 	"\x0emax_open_conns\x18\x03 \x01(\rR\fmaxOpenConns\x12$\n" +
 	"\x0emax_idle_conns\x18\x04 \x01(\rR\fmaxIdleConns\x12%\n" +

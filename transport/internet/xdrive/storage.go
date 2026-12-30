@@ -101,7 +101,7 @@ func shareKey(streamSettings *internet.MemoryStreamConfig, config *Config) strin
 		if err != nil {
 			return ""
 		} // Invalid profiles cannot share an existing backend.
-		profile = append(profile, u.String(), options)
+		profile = append(profile, u.String(), u.namespace, options)
 	} else {
 		profile = append(profile, config.Endpoint)
 	}

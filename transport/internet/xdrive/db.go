@@ -1,6 +1,7 @@
 package xdrive
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -36,9 +37,9 @@ func dbEndpoint(raw string) (*databaseEndpoint, error) {
 	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#%") || strings.HasSuffix(u.Host, ":") {
 		return nil, errors.New("invalid database endpoint")
 	}
-	database, namespace, ok := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
-	if !ok || !validDBPart(database) || !validDBPart(namespace) {
-		return nil, errors.New("expected /database/table or /index/prefix in database endpoint")
+	database, namespace, hasTable := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
+	if !validDBPart(database) || (u.Scheme == "redis" && hasTable) {
+		return nil, errors.New("expected /database/table for SQL or /index for Redis")
 	}
 	endpoint := &databaseEndpoint{URL: u, database: database, namespace: namespace}
 	port := u.Port()
@@ -187,6 +188,10 @@ func parseDB(c *Config) (*databaseEndpoint, *DBConfig, error) {
 	}
 
 	if u.Scheme == "redis" {
+		u.namespace = cmp.Or(c.Prefix, "xdrive")
+		if !validDBPart(u.namespace) {
+			return nil, nil, errors.New("invalid Redis prefix")
+		}
 		if (len(c.Secrets) != 1 && len(c.Secrets) != 2) || c.Secrets[0] == "" || c.Secrets[len(c.Secrets)-1] == "" {
 			return nil, nil, errors.New("redis needs a password or username and password in secrets")
 		}
@@ -194,6 +199,9 @@ func parseDB(c *Config) (*databaseEndpoint, *DBConfig, error) {
 			return nil, nil, errors.New("db tuning options are only supported for SQL")
 		}
 		return u, nil, nil
+	}
+	if c.Prefix != "" {
+		return nil, nil, errors.New("SQL uses the table in endpoint, not prefix")
 	}
 	if len(c.Secrets) != 2 || c.Secrets[0] == "" || c.Secrets[1] == "" || strings.ContainsRune(c.Secrets[0], 0) || strings.ContainsRune(c.Secrets[1], 0) {
 		return nil, nil, errors.New("db needs a username and password in secrets")

@@ -20,7 +20,7 @@ table or Redis key prefix. The legacy JSON key
 | --- | ---: |
 | `mysql://host[:port]/database/table` | 3306 |
 | `postgres://host[:port]/database/table` | 5432 |
-| `redis://host[:port]/0/prefix` | 6379 |
+| `redis://host[:port]/0` | 6379 |
 
 These are XDRIVE endpoints, not driver DSNs. Bracket IPv6 addresses. Use
 literal path components without spaces, escapes, credentials or query
@@ -54,9 +54,21 @@ Set `disablePrefetch` to true to fetch each payload separately.
 
 ## Redis
 
+Use `redis://host/0` for database 0. The optional top-level `prefix` in
+`xdriveSettings` defaults to `xdrive`. To keep the same keys when upgrading
+from `redis://host/0/link-a`, use this on both peers:
+
+```json
+{
+  "service": "db",
+  "endpoint": "redis://host/0",
+  "prefix": "link-a",
+  "secrets": ["password"]
+}
+```
+
 Use a primary without eviction. Native cluster redirects are unsupported.
 Password-only AUTH accepts `["password"]`. TLS runs before AUTH.
-Use a fresh prefix when upgrading from the earlier Redis layout.
 
 Restrict keys to `{prefix}:` and its descendants.
 Allow AUTH, PING, HSET, HGET, HKEYS, EVAL, SADD, ZADD and ZRANGEBYLEX;
@@ -71,6 +83,6 @@ Use disposable databases with trusted TLS certificates. Set
 or `XRAY_XDRIVE_REDIS_{ENDPOINT,PASSWORD}` and optionally
 `XRAY_XDRIVE_REDIS_USER` for Redis.
 Run `go test -race -count=1 ./transport/internet/xdrive` from the repository root.
-Pass the endpoint **without** its last component (e.g. `mysql://host/mydb`
-or `redis://host/1`). Tests generate a random table or prefix and drop
-the test table on cleanup.
+For SQL, omit the test table (e.g. `mysql://host/mydb`). For Redis, include
+the database number (e.g. `redis://host/1`). Tests generate a random table
+or prefix and drop the test table on cleanup.

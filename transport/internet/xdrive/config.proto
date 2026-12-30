@@ -21,6 +21,7 @@ message Config {
   xray.transport.internet.splithttp.XmuxConfig xmux = 13;
   S3Config s3 = 14;
   DBConfig db = 15;
+  string prefix = 17;
 }
 
 message DBConfig {
