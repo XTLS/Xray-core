@@ -176,9 +176,6 @@ func (t *serviceTransport) watch(ctx context.Context, cancel context.CancelCause
 func (t *serviceTransport) CloseIdleConnections() {
 	t.plain.CloseIdleConnections()
 	t.secure.CloseIdleConnections()
-	if t.parallel != nil {
-		t.parallel.CloseIdleConnections()
-	}
 }
 
 type progressBody struct {
@@ -419,7 +416,8 @@ func (p *connPool) charge(r *http.Request) (*connLane, int64) {
 			defer p.mu.Unlock()
 			lane.sampled = time.Now()
 			lane.delivered += int64(bytes)
-			p.cost = float64(lane.sampled.Sub(now)) / float64(lane.delivered-before)
+			elapsed := max(time.Nanosecond, lane.sampled.Sub(now))
+			p.cost = float64(elapsed) / float64(lane.delivered-before)
 			lane.cost = (p.cost + cmp.Or(lane.cost, p.cost)) / 2
 		}
 	}
