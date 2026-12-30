@@ -1,266 +1,336 @@
 package realm
 
 import (
+	"bufio"
+	"bytes"
 	"context"
-	goerrors "errors"
-	"net"
-	"net/netip"
-	"slices"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"strings"
-	"sync"
-	"time"
-
-	"github.com/pion/stun/v3"
-	"github.com/xtls/xray-core/common"
-	xctx "github.com/xtls/xray-core/common/ctx"
-	"github.com/xtls/xray-core/common/errors"
 )
 
-type realmConnClient struct {
-	wg       sync.WaitGroup
-	ownerCtx context.Context
-	cancel   context.CancelFunc
-	net.PacketConn
-	peer *net.UDPAddr
+const maxErrorBodySize = 64 * 1024
 
-	realmClient   *Client
-	realmID       string
-	stunServers   []string
-	family        Family
-	mapper        *PortMapper
-	stunTimeout   time.Duration
-	punchTimeout  time.Duration
-	punchInterval time.Duration
+const (
+	PunchNonceSize   = 16
+	PunchObfsKeySize = 32
+)
+
+var ErrInvalidClientConfig = errors.New("invalid realm client config")
+
+type Client struct {
+	baseURL    *url.URL
+	token      string
+	httpClient *http.Client
 }
 
-func NewConnClient(ctx context.Context, ownerCtx context.Context, config *Config, raw net.PacketConn) (net.PacketConn, error) {
-	family := Family_Dual
-	switch config.IPMode {
-	case "dual":
-	case "v4":
-		family = Family_V4
-	case "v6":
-		family = Family_V6
-	}
+type ClientConfig struct {
+	BaseURL    *url.URL
+	Token      string
+	HTTPClient *http.Client
+}
 
-	var mapper *PortMapper
-	if config.PortMapping != nil && config.PortMapping.Enabled {
-		var err error
-		start := time.Now()
-		mapper, err = NewPortMapper(ctx, raw.LocalAddr().(*net.UDPAddr).Port, PortMapConfig{Timeout: time.Duration(config.PortMapping.Timeout) * time.Second, Lifetime: time.Duration(config.PortMapping.Lifetime) * time.Second})
-		if err != nil {
-			errors.LogErrorInner(context.Background(), err, "[realm] [port mapping] [", raw.LocalAddr().(*net.UDPAddr).Port, "] init failed after ", time.Since(start))
-		} else {
-			errors.LogDebug(context.Background(), "[realm] [port mapping] [", mapper.InternalPort(), "] gateway ", mapper.GatewayType(), ", external ", mapper.ExternalAddr())
-			errors.LogDebug(context.Background(), "[realm] [port mapping] [", mapper.InternalPort(), "] init success with ", time.Since(start))
-		}
-	}
+type RegisterResponse struct {
+	SessionID string `json:"session_id"`
+	TTL       int    `json:"ttl"`
+}
 
-	conn := &realmConnClient{
-		ownerCtx:   ownerCtx,
-		PacketConn: raw,
+type HeartbeatResponse struct {
+	TTL int `json:"ttl"`
+}
 
-		realmClient:   NewClient(config.Scheme, config.Host, config.Port, config.Token, config.TlsConfig),
-		realmID:       config.ID,
-		stunServers:   config.StunServers,
-		family:        family,
-		mapper:        mapper,
-		stunTimeout:   defaultSTUNTimeout,
-		punchTimeout:  defaultPunchTimeout,
-		punchInterval: defaultPunchInterval,
+type HeartbeatRequest struct {
+	Addresses []string `json:"addresses,omitempty"`
+}
+
+type PunchMetadata struct {
+	Nonce string `json:"nonce"`
+	Obfs  string `json:"obfs"`
+}
+
+type ConnectRequest struct {
+	Addresses []string `json:"addresses"`
+	PunchMetadata
+}
+
+type ConnectResponse struct {
+	Addresses []string `json:"addresses"`
+	PunchMetadata
+}
+
+type PunchEvent struct {
+	Addresses []string `json:"addresses"`
+	PunchMetadata
+}
+
+type ErrorResponse struct {
+	Error   string `json:"error"`
+	Message string `json:"message"`
+}
+
+type StatusError struct {
+	StatusCode int
+	Response   ErrorResponse
+}
+
+func (e *StatusError) Error() string {
+	if e.Response.Error != "" || e.Response.Message != "" {
+		return fmt.Sprintf("realm server returned %d: %s: %s", e.StatusCode, e.Response.Error, e.Response.Message)
 	}
-	peer, err := conn.getpeer(ctx)
+	return fmt.Sprintf("realm server returned %d", e.StatusCode)
+}
+
+func NewClientFromAddr(addr *Addr, httpClient *http.Client) (*Client, error) {
+	if addr == nil {
+		return nil, fmt.Errorf("%w: addr is nil", ErrInvalidClientConfig)
+	}
+	return NewClient(ClientConfig{
+		BaseURL:    addr.BaseURL(),
+		Token:      addr.Token,
+		HTTPClient: httpClient,
+	})
+}
+
+func NewClient(config ClientConfig) (*Client, error) {
+	if config.BaseURL == nil {
+		return nil, fmt.Errorf("%w: base URL is nil", ErrInvalidClientConfig)
+	}
+	if config.BaseURL.Scheme != "https" && config.BaseURL.Scheme != "http" {
+		return nil, fmt.Errorf("%w: base URL scheme must be http or https", ErrInvalidClientConfig)
+	}
+	if config.BaseURL.Host == "" {
+		return nil, fmt.Errorf("%w: base URL host is required", ErrInvalidClientConfig)
+	}
+	if config.Token == "" {
+		return nil, fmt.Errorf("%w: token is required", ErrInvalidClientConfig)
+	}
+	httpClient := config.HTTPClient
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	baseURL := *config.BaseURL
+	baseURL.RawQuery = ""
+	baseURL.Fragment = ""
+	return &Client{
+		baseURL:    &baseURL,
+		token:      config.Token,
+		httpClient: httpClient,
+	}, nil
+}
+
+func NewPunchMetadata() (PunchMetadata, error) {
+	nonce, err := randHex(PunchNonceSize)
 	if err != nil {
-		if mapper != nil {
-			_ = mapper.Close()
-		}
+		return PunchMetadata{}, err
+	}
+	obfs, err := randHex(PunchObfsKeySize)
+	if err != nil {
+		return PunchMetadata{}, err
+	}
+	return PunchMetadata{
+		Nonce: nonce,
+		Obfs:  obfs,
+	}, nil
+}
+
+func (c *Client) Register(ctx context.Context, realmID string, addresses []string) (*RegisterResponse, error) {
+	var resp RegisterResponse
+	if err := c.doJSON(ctx, http.MethodPost, realmID, "", c.token, addressRequest{Addresses: addresses}, http.StatusOK, &resp); err != nil {
 		return nil, err
 	}
-	return peer, nil
+	return &resp, nil
 }
 
-func (c *realmConnClient) getpeer(ctx context.Context) (net.PacketConn, error) {
-	start := time.Now()
-	servers := resolveSTUNServers(ctx, c.PacketConn.LocalAddr().(*net.UDPAddr).IP, c.stunServers, c.family)
-	errors.LogDebug(context.Background(), "[realm] update stun servers ", servers, " with ", time.Since(start))
-	if len(servers) == 0 {
-		return nil, errors.New("empty locals")
+func (c *Client) Deregister(ctx context.Context, realmID, sessionID string) error {
+	return c.doJSON(ctx, http.MethodDelete, realmID, "", sessionID, nil, http.StatusNoContent, nil)
+}
+
+func (c *Client) Heartbeat(ctx context.Context, realmID, sessionID string, req HeartbeatRequest) (*HeartbeatResponse, error) {
+	var resp HeartbeatResponse
+	if err := c.doJSON(ctx, http.MethodPost, realmID, "heartbeat", sessionID, req, http.StatusOK, &resp); err != nil {
+		return nil, err
 	}
+	return &resp, nil
+}
 
-	start = time.Now()
-	locals := c.discover(servers)
-	errors.LogDebug(context.Background(), "[realm] update stun locals ", locals, " with ", time.Since(start))
-	if len(locals) == 0 {
-		return nil, errors.New("empty locals")
+func (c *Client) Connect(ctx context.Context, realmID string, req ConnectRequest) (*ConnectResponse, error) {
+	var resp ConnectResponse
+	if err := c.doJSON(ctx, http.MethodPost, realmID, "connect", c.token, req, http.StatusOK, &resp); err != nil {
+		return nil, err
 	}
+	return &resp, nil
+}
 
-	meta := common.Must2(NewPunchMetadata())
+type ConnectResponseRequest struct {
+	Addresses []string `json:"addresses"`
+}
 
-	start = time.Now()
-	resp, err := c.realmClient.Connect(ctx, c.realmID, ConnectRequest{
-		Addresses:     addrPortStrings(locals),
-		PunchMetadata: meta,
-	})
+func (c *Client) ConnectResponse(ctx context.Context, realmID, sessionID, nonce string, addresses []string) error {
+	subPath := "connects/" + url.PathEscape(nonce)
+	return c.doJSON(ctx, http.MethodPost, realmID, subPath, sessionID,
+		ConnectResponseRequest{Addresses: addresses}, http.StatusNoContent, nil)
+}
+
+func (c *Client) Events(ctx context.Context, realmID, sessionID string) (*EventStream, error) {
+	req, err := c.newRequest(ctx, http.MethodGet, realmID, "events", sessionID, nil)
 	if err != nil {
 		return nil, err
 	}
-	errors.LogDebug(context.Background(), "[realm] ", c.realmID, " ", meta.Nonce, " connect ", resp.Addresses, " with ", time.Since(start))
-
-	peers, _ := parseAddrPorts(resp.Addresses)
-	errors.LogDebug(context.Background(), "[realm] update peers ", peers)
-	filteredPeers, seen := candidatePunchAddrs(locals, peers, c.family)
-	errors.LogDebug(context.Background(), "[realm] filtered peers ", filteredPeers)
-	expandedPeers := expandSymmetricNATCandidates(filteredPeers, seen)
-	errors.LogDebug(context.Background(), "[realm] expanded peers ", expandedPeers)
-
-	if len(expandedPeers) == 0 {
-		return nil, errors.New("empty peers")
-	}
-
-	start = time.Now()
-	peer, err := c.punch(meta, expandedPeers)
+	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, errors.New("punch fail").Base(err)
+		return nil, err
 	}
-	errors.LogDebug(context.Background(), "[realm] punch peer ", peer, " with ", time.Since(start))
-
-	if c.mapper != nil {
-		// Renewal belongs to the connection and its owner, not the initial dial.
-		renewCtx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), c.ownerCtx)
-		c.cancel = cancel
-		c.wg.Add(1)
-		go portMapLoop(renewCtx, c.mapper, c.wg.Done)
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		return nil, decodeStatusError(resp)
 	}
-
-	c.peer = peer
-	return c, nil
+	return newEventStream(resp), nil
 }
 
-func (c *realmConnClient) discover(servers []*net.UDPAddr) []netip.AddrPort {
-	transactionIDs := make(map[[stun.TransactionIDSize]byte]struct{}, len(servers))
-	for _, server := range servers {
-		msg := common.Must2(stun.Build(stun.TransactionID, stun.BindingRequest))
-		transactionIDs[msg.TransactionID] = struct{}{}
-		_, _ = c.PacketConn.WriteTo(msg.Raw, server)
-	}
+type addressRequest struct {
+	Addresses []string `json:"addresses"`
+}
 
-	buf := make([]byte, 1500)
-	results := make([]netip.AddrPort, 0, len(servers))
-	c.PacketConn.SetReadDeadline(time.Now().Add(defaultSTUNTimeout))
-	for len(transactionIDs) > 0 {
-		n, _, err := c.PacketConn.ReadFrom(buf)
+func (c *Client) doJSON(ctx context.Context, method, realmID, subPath, token string, in any, expectedStatus int, out any) error {
+	var body io.Reader
+	if in != nil {
+		bs, err := json.Marshal(in)
 		if err != nil {
-			break
+			return err
 		}
-		msg, addrPort, err := parseSTUNBindingResponse(buf[:n])
-		if err != nil {
+		body = bytes.NewReader(bs)
+	}
+	req, err := c.newRequest(ctx, method, realmID, subPath, token, body)
+	if err != nil {
+		return err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != expectedStatus {
+		return decodeStatusError(resp)
+	}
+	if out == nil || resp.Body == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+func (c *Client) newRequest(ctx context.Context, method, realmID, subPath, token string, body io.Reader) (*http.Request, error) {
+	if realmID == "" || strings.Contains(realmID, "/") {
+		return nil, fmt.Errorf("%w: realm id must be a single path segment", ErrInvalidAddr)
+	}
+	u := *c.baseURL
+	u.Path = joinURLPath(c.baseURL.Path, "v1", url.PathEscape(realmID), subPath)
+	u.RawQuery = ""
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
+	if err != nil {
+		return nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return req, nil
+}
+
+func randHex(size int) (string, error) {
+	b := make([]byte, size)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func joinURLPath(parts ...string) string {
+	var joined []string
+	for _, part := range parts {
+		part = strings.Trim(part, "/")
+		if part == "" {
 			continue
 		}
-		if _, ok := transactionIDs[msg.TransactionID]; ok {
-			delete(transactionIDs, msg.TransactionID)
-			results = append(results, addrPort)
-		}
+		joined = append(joined, part)
 	}
-	c.PacketConn.SetReadDeadline(time.Time{})
-	if c.mapper != nil {
-		results = insertAddr(results, c.mapper.ExternalAddr())
-	}
-	slices.SortFunc(results, func(a, b netip.AddrPort) int {
-		return strings.Compare(a.String(), b.String())
-	})
-	return results
+	return "/" + strings.Join(joined, "/")
 }
 
-func (c *realmConnClient) punch(meta PunchMetadata, peers []netip.AddrPort) (*net.UDPAddr, error) {
-	defer c.PacketConn.SetReadDeadline(time.Time{})
-	nextSend := time.Now()
-	deadline := nextSend.Add(c.punchTimeout)
-	buf := make([]byte, punchMaxWireLen)
-	for {
-		now := time.Now()
-		if now.After(deadline) {
-			return nil, errors.New("timeout")
-		}
-		if now.After(nextSend) {
-			for _, peer := range peers {
-				packet := common.Must2(EncodePunchPacket(PunchPacketHello, meta))
-				_, _ = c.PacketConn.WriteTo(packet, net.UDPAddrFromAddrPort(peer))
-			}
-			nextSend = now.Add(c.punchInterval)
-		}
+func decodeStatusError(resp *http.Response) error {
+	var errResp ErrorResponse
+	_ = json.NewDecoder(io.LimitReader(resp.Body, maxErrorBodySize)).Decode(&errResp)
+	return &StatusError{
+		StatusCode: resp.StatusCode,
+		Response:   errResp,
+	}
+}
 
-		if nextSend.After(deadline) {
-			c.PacketConn.SetReadDeadline(deadline)
-		} else {
-			c.PacketConn.SetReadDeadline(nextSend)
-		}
-		n, addr, err := c.PacketConn.ReadFrom(buf)
-		if err != nil {
-			var netErr net.Error
-			if goerrors.As(err, &netErr) && netErr.Timeout() {
+type EventStream struct {
+	resp    *http.Response
+	scanner *bufio.Scanner
+}
+
+func newEventStream(resp *http.Response) *EventStream {
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 1024), 1024*1024)
+	return &EventStream{
+		resp:    resp,
+		scanner: scanner,
+	}
+}
+
+func (s *EventStream) Close() error {
+	return s.resp.Body.Close()
+}
+
+func (s *EventStream) Next() (*PunchEvent, error) {
+	var eventName string
+	var data strings.Builder
+	for s.scanner.Scan() {
+		line := s.scanner.Text()
+		if line == "" {
+			if eventName == "" && data.Len() == 0 {
 				continue
 			}
-			return nil, err
+			if eventName != "punch" {
+				eventName = ""
+				data.Reset()
+				continue
+			}
+			var ev PunchEvent
+			if err := json.Unmarshal([]byte(data.String()), &ev); err != nil {
+				return nil, err
+			}
+			return &ev, nil
 		}
-		packet, err := DecodePunchPacket(buf[:n], meta)
-		if err != nil {
+		if strings.HasPrefix(line, ":") {
 			continue
 		}
-		if packet.Type == PunchPacketHello {
-			packet := common.Must2(EncodePunchPacket(PunchPacketAck, meta))
-			_, _ = c.PacketConn.WriteTo(packet, addr)
+		field, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
 		}
-		return addr.(*net.UDPAddr), nil
-	}
-}
-
-func (c *realmConnClient) WriteTo(p []byte, addr net.Addr) (n int, err error) {
-	return c.PacketConn.WriteTo(p, c.peer)
-}
-
-func (c *realmConnClient) Close() error {
-	if c.cancel != nil {
-		c.cancel()
-	}
-	err := c.PacketConn.Close()
-	c.wg.Wait()
-	return err
-}
-
-func portMapLoop(ctx context.Context, mapper *PortMapper, done func()) {
-	defer func() {
-		err := mapper.Close()
-		done()
-		errors.LogDebug(context.Background(), "[realm] [port mapping] [", mapper.InternalPort(), "] removed with ", err)
-	}()
-	interval := mapper.Lifetime() / 2
-	if interval <= 0 {
-		interval = time.Minute
-	}
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	failing := false
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			changed, err := mapper.Renew(ctx)
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				if !failing {
-					errors.LogError(context.Background(), "[realm] [port mapping] [", mapper.InternalPort(), "] renewal failed")
-					failing = true
-				}
-				continue
+		value = strings.TrimPrefix(value, " ")
+		switch field {
+		case "event":
+			eventName = value
+		case "data":
+			if data.Len() > 0 {
+				data.WriteByte('\n')
 			}
-			errors.LogDebug(context.Background(), "[realm] [port mapping] [", mapper.InternalPort(), "] external ", mapper.ExternalAddr(), ", changed ", changed)
-			if failing {
-				errors.LogError(context.Background(), "[realm] [port mapping] [", mapper.InternalPort(), "] recovered")
-				failing = false
-			}
+			data.WriteString(value)
 		}
 	}
+	if err := s.scanner.Err(); err != nil {
+		return nil, err
+	}
+	return nil, io.EOF
 }

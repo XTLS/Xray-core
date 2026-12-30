@@ -3,6 +3,7 @@ package realm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -14,61 +15,226 @@ import (
 )
 
 const (
-	defaultSTUNTimeout   = 4 * time.Second
-	defaultPunchTimeout  = 10 * time.Second
-	defaultPunchInterval = 100 * time.Millisecond
-
-	symmetricNATPortGap         = 4
-	symmetricNATExtraPorts      = 4
-	symmetricNATMaxPortsPerHost = 32
+	defaultSTUNPort    = "3478"
+	defaultSTUNTimeout = 4 * time.Second
 )
 
-func resolveSTUNServers(ctx context.Context, local net.IP, servers []string, family Family) []*net.UDPAddr {
-	var network string
-	if family == Family_Dual {
-		if local.IsUnspecified() {
-			network = "ip"
-		} else {
-			if local.To4() != nil {
-				network = "ip4"
-			} else {
-				network = "ip6"
-			}
-		}
-	} else {
-		if family == Family_V4 {
-			network = "ip4"
-		}
-		if family == Family_V6 {
-			network = "ip6"
-		}
+var ErrInvalidSTUNConfig = errors.New("invalid STUN config")
+
+type STUNResolver interface {
+	LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
+}
+
+type STUNConfig struct {
+	Servers  []string
+	Timeout  time.Duration
+	Resolver STUNResolver
+	Family   AddrFamily
+}
+
+// Discover queries the configured STUN servers using conn and returns the
+// externally observed addresses for that same socket.
+func Discover(ctx context.Context, conn net.PacketConn, config STUNConfig) ([]netip.AddrPort, error) {
+	if conn == nil {
+		return nil, fmt.Errorf("%w: conn is nil", ErrInvalidSTUNConfig)
+	}
+	if len(config.Servers) == 0 {
+		return nil, fmt.Errorf("%w: at least one STUN server is required", ErrInvalidSTUNConfig)
+	}
+	timeout := config.Timeout
+	if timeout == 0 {
+		timeout = defaultSTUNTimeout
+	}
+	if timeout < 0 {
+		return nil, fmt.Errorf("%w: timeout must not be negative", ErrInvalidSTUNConfig)
+	}
+	resolver := config.Resolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
 	}
 
-	seen := make(map[string]struct{})
-	addrs := make([]*net.UDPAddr, 0, len(servers))
-	for _, server := range servers {
-		h, p, err := net.SplitHostPort(server)
-		if err != nil {
-			continue
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	stunAddrs, err := resolveSTUNServers(ctx, resolver, config.Servers, effectiveFamily(config.Family, conn.LocalAddr()))
+	if err != nil {
+		return nil, err
+	}
+	transactions, err := sendSTUNRequests(conn, stunAddrs)
+	if err != nil {
+		return nil, err
+	}
+
+	defer conn.SetReadDeadline(time.Time{})
+	results := make(map[netip.AddrPort]struct{})
+	buf := make([]byte, 1500)
+	for len(transactions) > 0 {
+		deadline, ok := ctx.Deadline()
+		if ok {
+			_ = conn.SetReadDeadline(deadline)
 		}
-		port, err := strconv.Atoi(p)
+		n, _, err := conn.ReadFrom(buf)
 		if err != nil {
-			continue
-		}
-		ips, err := net.DefaultResolver.LookupIP(ctx, network, h)
-		if err != nil {
-			continue
-		}
-		for _, ip := range ips {
-			if _, ok := seen[net.JoinHostPort(ip.String(), p)]; !ok {
-				seen[net.JoinHostPort(ip.String(), p)] = struct{}{}
-				addrs = append(addrs, &net.UDPAddr{IP: ip, Port: port})
+			if ctx.Err() != nil || isTimeout(err) {
 				break
 			}
+			return nil, err
 		}
+		msg, addr, err := parseSTUNBindingResponse(buf[:n])
+		if err != nil {
+			continue
+		}
+		if _, ok := transactions[msg.TransactionID]; !ok {
+			continue
+		}
+		delete(transactions, msg.TransactionID)
+		results[addr] = struct{}{}
+	}
+	return finishSTUNResults(results, ctx.Err())
+}
+
+func DiscoverWithDemux(ctx context.Context, conn *PunchPacketConn, config STUNConfig) ([]netip.AddrPort, error) {
+	if conn == nil {
+		return nil, fmt.Errorf("%w: conn is nil", ErrInvalidSTUNConfig)
+	}
+	if len(config.Servers) == 0 {
+		return nil, fmt.Errorf("%w: at least one STUN server is required", ErrInvalidSTUNConfig)
+	}
+	timeout := config.Timeout
+	if timeout == 0 {
+		timeout = defaultSTUNTimeout
+	}
+	if timeout < 0 {
+		return nil, fmt.Errorf("%w: timeout must not be negative", ErrInvalidSTUNConfig)
+	}
+	resolver := config.Resolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
 	}
 
-	return addrs
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	stunAddrs, err := resolveSTUNServers(ctx, resolver, config.Servers, effectiveFamily(config.Family, conn.LocalAddr()))
+	if err != nil {
+		return nil, err
+	}
+	transactions, err := sendSTUNRequests(conn, stunAddrs)
+	if err != nil {
+		return nil, err
+	}
+
+	results := make(map[netip.AddrPort]struct{})
+	for len(transactions) > 0 {
+		select {
+		case <-ctx.Done():
+			return finishSTUNResults(results, ctx.Err())
+		case ev := <-conn.STUNEvents():
+			if _, ok := transactions[ev.Message.TransactionID]; !ok {
+				continue
+			}
+			delete(transactions, ev.Message.TransactionID)
+			results[ev.Addr] = struct{}{}
+		}
+	}
+	return finishSTUNResults(results, nil)
+}
+
+func resolveSTUNServers(ctx context.Context, resolver STUNResolver, servers []string, family AddrFamily) ([]*net.UDPAddr, error) {
+	var out []*net.UDPAddr
+	seen := make(map[string]struct{})
+	for _, server := range servers {
+		host, port, err := splitSTUNServer(server)
+		if err != nil {
+			return nil, err
+		}
+		ips, err := resolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		for _, ipAddr := range ips {
+			ip := ipAddr.IP
+			if ip == nil || !family.allows(ip) {
+				continue
+			}
+			key := net.JoinHostPort(ip.String(), port)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			portNum, _ := strconv.Atoi(port)
+			out = append(out, &net.UDPAddr{IP: ip, Port: portNum})
+		}
+	}
+	return out, nil
+}
+
+func sendSTUNRequests(conn net.PacketConn, addrs []*net.UDPAddr) (map[[stun.TransactionIDSize]byte]*net.UDPAddr, error) {
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("%w: no STUN server addresses match the local socket family", ErrInvalidSTUNConfig)
+	}
+	transactions := make(map[[stun.TransactionIDSize]byte]*net.UDPAddr, len(addrs))
+	for _, addr := range addrs {
+		msg, err := stun.Build(stun.TransactionID, stun.BindingRequest)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := conn.WriteTo(msg.Raw, addr); err != nil {
+			continue
+		}
+		transactions[msg.TransactionID] = addr
+	}
+	if len(transactions) == 0 {
+		return nil, fmt.Errorf("%w: failed to send STUN binding requests", ErrInvalidSTUNConfig)
+	}
+	return transactions, nil
+}
+
+func finishSTUNResults(results map[netip.AddrPort]struct{}, err error) ([]netip.AddrPort, error) {
+	if len(results) == 0 {
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: no STUN responses received", ErrInvalidSTUNConfig)
+	}
+	addrs := make([]netip.AddrPort, 0, len(results))
+	for addr := range results {
+		addrs = append(addrs, addr)
+	}
+	slices.SortFunc(addrs, func(a, b netip.AddrPort) int {
+		return strings.Compare(a.String(), b.String())
+	})
+	return addrs, nil
+}
+
+func splitSTUNServer(server string) (host, port string, err error) {
+	if server == "" {
+		return "", "", fmt.Errorf("%w: STUN server is empty", ErrInvalidSTUNConfig)
+	}
+	host, port, err = net.SplitHostPort(server)
+	if err == nil {
+		if host == "" {
+			return "", "", fmt.Errorf("%w: STUN server host is required", ErrInvalidSTUNConfig)
+		}
+		if err := validatePort(port); err != nil {
+			return "", "", err
+		}
+		return host, port, nil
+	}
+	if strings.Count(server, ":") > 1 {
+		if _, parseErr := netip.ParseAddr(server); parseErr != nil {
+			return "", "", fmt.Errorf("%w: invalid STUN server address", ErrInvalidSTUNConfig)
+		}
+		return server, defaultSTUNPort, nil
+	}
+	if strings.Contains(server, ":") {
+		host, port, err = net.SplitHostPort(server)
+		if err != nil {
+			return "", "", fmt.Errorf("%w: invalid STUN server address", ErrInvalidSTUNConfig)
+		}
+		return host, port, nil
+	}
+	return server, defaultSTUNPort, nil
 }
 
 func parseSTUNBindingResponse(packet []byte) (*stun.Message, netip.AddrPort, error) {
@@ -113,137 +279,47 @@ func netIPPortToAddrPort(ip net.IP, port int) (netip.AddrPort, error) {
 	return netip.AddrPortFrom(netip.AddrFrom16(addr), uint16(port)), nil
 }
 
-func candidatePunchAddrs(locals, peers []netip.AddrPort, family Family) ([]netip.AddrPort, map[netip.AddrPort]struct{}) {
-	var allow4, allow6 bool
-	for _, local := range locals {
-		if local.Addr().Is4() {
-			allow4 = true
-		} else {
-			allow6 = true
-		}
-		if allow4 && allow6 {
-			break
-		}
+type AddrFamily uint8
+
+const (
+	AddrFamilyAny AddrFamily = iota
+	AddrFamilyIPv4
+	AddrFamilyIPv6
+)
+
+// effectiveFamily resolves the family to use: an explicit restriction takes
+// precedence, otherwise it is inferred from the socket's local address.
+func effectiveFamily(family AddrFamily, local net.Addr) AddrFamily {
+	if family != AddrFamilyAny {
+		return family
 	}
-	if family == Family_V4 {
-		allow6 = false
-	}
-	if family == Family_V6 {
-		allow4 = false
-	}
-	seen := make(map[netip.AddrPort]struct{}, len(peers))
-	candidates := make([]netip.AddrPort, 0, len(peers))
-	for _, peer := range peers {
-		if _, ok := seen[peer]; ok {
-			continue
-		}
-		if peer.IsValid() {
-			if peer.Addr().Is4() {
-				if allow4 {
-					seen[peer] = struct{}{}
-					candidates = append(candidates, peer)
-				}
-			} else {
-				if allow6 {
-					seen[peer] = struct{}{}
-					candidates = append(candidates, peer)
-				}
-			}
-		}
-	}
-	return candidates, seen
+	return localAddrFamily(local)
 }
 
-func expandSymmetricNATCandidates(candidates []netip.AddrPort, seen map[netip.AddrPort]struct{}) []netip.AddrPort {
-	portsByIP := make(map[netip.Addr][]uint16)
-	for _, addr := range candidates {
-		if addr.Addr().Is4() {
-			portsByIP[addr.Addr()] = append(portsByIP[addr.Addr()], addr.Port())
-		}
+func localAddrFamily(addr net.Addr) AddrFamily {
+	udpAddr, ok := addr.(*net.UDPAddr)
+	if !ok || udpAddr.IP == nil || udpAddr.IP.IsUnspecified() {
+		return AddrFamilyAny
 	}
-	for ip, ports := range portsByIP {
-		ports = uniqueSortedPorts(ports)
-		if !predictablePortGroup(ports) {
-			continue
-		}
-		start := int(ports[0])
-		end := int(ports[len(ports)-1]) + symmetricNATExtraPorts
-		if end > 65535 {
-			end = 65535
-		}
-		added := 0
-		for port := start; port <= end && added < symmetricNATMaxPortsPerHost; port++ {
-			addr := netip.AddrPortFrom(ip, uint16(port))
-			if _, ok := seen[addr]; ok {
-				continue
-			}
-			seen[addr] = struct{}{}
-			candidates = append(candidates, addr)
-			added++
-		}
+	if udpAddr.IP.To4() != nil {
+		return AddrFamilyIPv4
 	}
-	slices.SortFunc(candidates, func(a, b netip.AddrPort) int {
-		return strings.Compare(a.String(), b.String())
-	})
-	return candidates
+	return AddrFamilyIPv6
 }
 
-func uniqueSortedPorts(ports []uint16) []uint16 {
-	slices.Sort(ports)
-	out := ports[:0]
-	var last uint16
-	for i, port := range ports {
-		if i > 0 && port == last {
-			continue
-		}
-		out = append(out, port)
-		last = port
+func (f AddrFamily) allows(ip net.IP) bool {
+	is4 := ip.To4() != nil
+	switch f {
+	case AddrFamilyIPv4:
+		return is4
+	case AddrFamilyIPv6:
+		return !is4
+	default:
+		return true
 	}
-	return out
 }
 
-func predictablePortGroup(ports []uint16) bool {
-	if len(ports) < 2 {
-		return false
-	}
-	for i := 1; i < len(ports); i++ {
-		if ports[i]-ports[i-1] > symmetricNATPortGap {
-			return false
-		}
-	}
-	return true
-}
-
-func addrPortStrings(addrs []netip.AddrPort) []string {
-	out := make([]string, 0, len(addrs))
-	for _, addr := range addrs {
-		out = append(out, addr.String())
-	}
-	return out
-}
-
-func parseAddrPorts(addrs []string) ([]netip.AddrPort, error) {
-	out := make([]netip.AddrPort, 0, len(addrs))
-	for _, s := range addrs {
-		addr, err := netip.ParseAddrPort(s)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, addr)
-	}
-	return out, nil
-}
-
-func insertAddr(addrs []netip.AddrPort, addr netip.AddrPort) []netip.AddrPort {
-	if !addr.IsValid() {
-		return addrs
-	}
-	out := append([]netip.AddrPort(nil), addrs...)
-	i, found := slices.BinarySearchFunc(out, addr, func(a, b netip.AddrPort) int {
-		return strings.Compare(a.String(), b.String())
-	})
-	if found {
-		return out
-	}
-	return slices.Insert(out, i, addr)
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }

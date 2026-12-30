@@ -22,55 +22,6 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-type Family int32
-
-const (
-	Family_Dual Family = 0
-	Family_V4   Family = 1
-	Family_V6   Family = 2
-)
-
-// Enum value maps for Family.
-var (
-	Family_name = map[int32]string{
-		0: "Dual",
-		1: "V4",
-		2: "V6",
-	}
-	Family_value = map[string]int32{
-		"Dual": 0,
-		"V4":   1,
-		"V6":   2,
-	}
-)
-
-func (x Family) Enum() *Family {
-	p := new(Family)
-	*p = x
-	return p
-}
-
-func (x Family) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (Family) Descriptor() protoreflect.EnumDescriptor {
-	return file_transport_internet_finalmask_realm_config_proto_enumTypes[0].Descriptor()
-}
-
-func (Family) Type() protoreflect.EnumType {
-	return &file_transport_internet_finalmask_realm_config_proto_enumTypes[0]
-}
-
-func (x Family) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
-// Deprecated: Use Family.Descriptor instead.
-func (Family) EnumDescriptor() ([]byte, []int) {
-	return file_transport_internet_finalmask_realm_config_proto_rawDescGZIP(), []int{0}
-}
-
 type PortMapping struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Enabled       bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
@@ -132,18 +83,18 @@ func (x *PortMapping) GetLifetime() int64 {
 }
 
 type Config struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Scheme        string                 `protobuf:"bytes,1,opt,name=scheme,proto3" json:"scheme,omitempty"`
-	Host          string                 `protobuf:"bytes,2,opt,name=host,proto3" json:"host,omitempty"`
-	Port          string                 `protobuf:"bytes,3,opt,name=port,proto3" json:"port,omitempty"`
-	Token         string                 `protobuf:"bytes,4,opt,name=token,proto3" json:"token,omitempty"`
-	ID            string                 `protobuf:"bytes,5,opt,name=ID,proto3" json:"ID,omitempty"`
-	StunServers   []string               `protobuf:"bytes,6,rep,name=stun_servers,json=stunServers,proto3" json:"stun_servers,omitempty"`
-	TlsConfig     *tls.Config            `protobuf:"bytes,7,opt,name=tls_config,json=tlsConfig,proto3" json:"tls_config,omitempty"`
-	IPMode        string                 `protobuf:"bytes,8,opt,name=IPMode,proto3" json:"IPMode,omitempty"`
-	PortMapping   *PortMapping           `protobuf:"bytes,9,opt,name=port_mapping,json=portMapping,proto3" json:"port_mapping,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	StunServers       []string               `protobuf:"bytes,6,rep,name=stun_servers,json=stunServers,proto3" json:"stun_servers,omitempty"`
+	TlsConfig         *tls.Config            `protobuf:"bytes,7,opt,name=tls_config,json=tlsConfig,proto3" json:"tls_config,omitempty"`
+	IpMode            string                 `protobuf:"bytes,8,opt,name=ip_mode,json=ipMode,proto3" json:"ip_mode,omitempty"`
+	PortMapping       *PortMapping           `protobuf:"bytes,9,opt,name=port_mapping,json=portMapping,proto3" json:"port_mapping,omitempty"`
+	Url               string                 `protobuf:"bytes,10,opt,name=url,proto3" json:"url,omitempty"`
+	Insecure          bool                   `protobuf:"varint,11,opt,name=insecure,proto3" json:"insecure,omitempty"`
+	StunTimeout       int64                  `protobuf:"varint,12,opt,name=stun_timeout,json=stunTimeout,proto3" json:"stun_timeout,omitempty"`
+	PunchTimeout      int64                  `protobuf:"varint,13,opt,name=punch_timeout,json=punchTimeout,proto3" json:"punch_timeout,omitempty"`
+	HeartbeatInterval int64                  `protobuf:"varint,14,opt,name=heartbeat_interval,json=heartbeatInterval,proto3" json:"heartbeat_interval,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *Config) Reset() {
@@ -176,41 +127,6 @@ func (*Config) Descriptor() ([]byte, []int) {
 	return file_transport_internet_finalmask_realm_config_proto_rawDescGZIP(), []int{1}
 }
 
-func (x *Config) GetScheme() string {
-	if x != nil {
-		return x.Scheme
-	}
-	return ""
-}
-
-func (x *Config) GetHost() string {
-	if x != nil {
-		return x.Host
-	}
-	return ""
-}
-
-func (x *Config) GetPort() string {
-	if x != nil {
-		return x.Port
-	}
-	return ""
-}
-
-func (x *Config) GetToken() string {
-	if x != nil {
-		return x.Token
-	}
-	return ""
-}
-
-func (x *Config) GetID() string {
-	if x != nil {
-		return x.ID
-	}
-	return ""
-}
-
 func (x *Config) GetStunServers() []string {
 	if x != nil {
 		return x.StunServers
@@ -225,9 +141,9 @@ func (x *Config) GetTlsConfig() *tls.Config {
 	return nil
 }
 
-func (x *Config) GetIPMode() string {
+func (x *Config) GetIpMode() string {
 	if x != nil {
-		return x.IPMode
+		return x.IpMode
 	}
 	return ""
 }
@@ -239,6 +155,41 @@ func (x *Config) GetPortMapping() *PortMapping {
 	return nil
 }
 
+func (x *Config) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
+func (x *Config) GetInsecure() bool {
+	if x != nil {
+		return x.Insecure
+	}
+	return false
+}
+
+func (x *Config) GetStunTimeout() int64 {
+	if x != nil {
+		return x.StunTimeout
+	}
+	return 0
+}
+
+func (x *Config) GetPunchTimeout() int64 {
+	if x != nil {
+		return x.PunchTimeout
+	}
+	return 0
+}
+
+func (x *Config) GetHeartbeatInterval() int64 {
+	if x != nil {
+		return x.HeartbeatInterval
+	}
+	return 0
+}
+
 var File_transport_internet_finalmask_realm_config_proto protoreflect.FileDescriptor
 
 const file_transport_internet_finalmask_realm_config_proto_rawDesc = "" +
@@ -247,22 +198,19 @@ const file_transport_internet_finalmask_realm_config_proto_rawDesc = "" +
 	"\vPortMapping\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x18\n" +
 	"\atimeout\x18\x02 \x01(\x03R\atimeout\x12\x1a\n" +
-	"\blifetime\x18\x03 \x01(\x03R\blifetime\"\xc6\x02\n" +
-	"\x06Config\x12\x16\n" +
-	"\x06scheme\x18\x01 \x01(\tR\x06scheme\x12\x12\n" +
-	"\x04host\x18\x02 \x01(\tR\x04host\x12\x12\n" +
-	"\x04port\x18\x03 \x01(\tR\x04port\x12\x14\n" +
-	"\x05token\x18\x04 \x01(\tR\x05token\x12\x0e\n" +
-	"\x02ID\x18\x05 \x01(\tR\x02ID\x12!\n" +
+	"\blifetime\x18\x03 \x01(\x03R\blifetime\"\xc3\x03\n" +
+	"\x06Config\x12!\n" +
 	"\fstun_servers\x18\x06 \x03(\tR\vstunServers\x12B\n" +
 	"\n" +
-	"tls_config\x18\a \x01(\v2#.xray.transport.internet.tls.ConfigR\ttlsConfig\x12\x16\n" +
-	"\x06IPMode\x18\b \x01(\tR\x06IPMode\x12W\n" +
-	"\fport_mapping\x18\t \x01(\v24.xray.transport.internet.finalmask.realm.PortMappingR\vportMapping*\"\n" +
-	"\x06Family\x12\b\n" +
-	"\x04Dual\x10\x00\x12\x06\n" +
-	"\x02V4\x10\x01\x12\x06\n" +
-	"\x02V6\x10\x02B\x97\x01\n" +
+	"tls_config\x18\a \x01(\v2#.xray.transport.internet.tls.ConfigR\ttlsConfig\x12\x17\n" +
+	"\aip_mode\x18\b \x01(\tR\x06ipMode\x12W\n" +
+	"\fport_mapping\x18\t \x01(\v24.xray.transport.internet.finalmask.realm.PortMappingR\vportMapping\x12\x10\n" +
+	"\x03url\x18\n" +
+	" \x01(\tR\x03url\x12\x1a\n" +
+	"\binsecure\x18\v \x01(\bR\binsecure\x12!\n" +
+	"\fstun_timeout\x18\f \x01(\x03R\vstunTimeout\x12#\n" +
+	"\rpunch_timeout\x18\r \x01(\x03R\fpunchTimeout\x12-\n" +
+	"\x12heartbeat_interval\x18\x0e \x01(\x03R\x11heartbeatIntervalJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x04\x10\x05J\x04\b\x05\x10\x06R\x06schemeR\x04hostR\x04portR\x05tokenR\x02IDB\x97\x01\n" +
 	"+com.xray.transport.internet.finalmask.realmP\x01Z<github.com/xtls/xray-core/transport/internet/finalmask/realm\xaa\x02'Xray.Transport.Internet.Finalmask.Realmb\x06proto3"
 
 var (
@@ -277,17 +225,15 @@ func file_transport_internet_finalmask_realm_config_proto_rawDescGZIP() []byte {
 	return file_transport_internet_finalmask_realm_config_proto_rawDescData
 }
 
-var file_transport_internet_finalmask_realm_config_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_transport_internet_finalmask_realm_config_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_transport_internet_finalmask_realm_config_proto_goTypes = []any{
-	(Family)(0),         // 0: xray.transport.internet.finalmask.realm.Family
-	(*PortMapping)(nil), // 1: xray.transport.internet.finalmask.realm.PortMapping
-	(*Config)(nil),      // 2: xray.transport.internet.finalmask.realm.Config
-	(*tls.Config)(nil),  // 3: xray.transport.internet.tls.Config
+	(*PortMapping)(nil), // 0: xray.transport.internet.finalmask.realm.PortMapping
+	(*Config)(nil),      // 1: xray.transport.internet.finalmask.realm.Config
+	(*tls.Config)(nil),  // 2: xray.transport.internet.tls.Config
 }
 var file_transport_internet_finalmask_realm_config_proto_depIdxs = []int32{
-	3, // 0: xray.transport.internet.finalmask.realm.Config.tls_config:type_name -> xray.transport.internet.tls.Config
-	1, // 1: xray.transport.internet.finalmask.realm.Config.port_mapping:type_name -> xray.transport.internet.finalmask.realm.PortMapping
+	2, // 0: xray.transport.internet.finalmask.realm.Config.tls_config:type_name -> xray.transport.internet.tls.Config
+	0, // 1: xray.transport.internet.finalmask.realm.Config.port_mapping:type_name -> xray.transport.internet.finalmask.realm.PortMapping
 	2, // [2:2] is the sub-list for method output_type
 	2, // [2:2] is the sub-list for method input_type
 	2, // [2:2] is the sub-list for extension type_name
@@ -305,14 +251,13 @@ func file_transport_internet_finalmask_realm_config_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_transport_internet_finalmask_realm_config_proto_rawDesc), len(file_transport_internet_finalmask_realm_config_proto_rawDesc)),
-			NumEnums:      1,
+			NumEnums:      0,
 			NumMessages:   2,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_transport_internet_finalmask_realm_config_proto_goTypes,
 		DependencyIndexes: file_transport_internet_finalmask_realm_config_proto_depIdxs,
-		EnumInfos:         file_transport_internet_finalmask_realm_config_proto_enumTypes,
 		MessageInfos:      file_transport_internet_finalmask_realm_config_proto_msgTypes,
 	}.Build()
 	File_transport_internet_finalmask_realm_config_proto = out.File
