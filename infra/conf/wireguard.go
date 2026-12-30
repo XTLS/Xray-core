@@ -67,6 +67,8 @@ type WireGuardConfig struct {
 	MTU         int32                  `json:"mtu"`
 	Reserved    []byte                 `json:"reserved"`
 	DNS         []string               `json:"remoteDNS"`
+
+	InterfaceName string `json:"interfaceName"`
 }
 
 func (c *WireGuardConfig) Build() (proto.Message, error) {
@@ -131,9 +133,15 @@ func (c *WireGuardConfig) Build() (proto.Message, error) {
 		}
 	}
 
+	// Linux takes up to 15 bytes, and treats "%d" in a name as a number to fill in.
+	if n := c.InterfaceName; n != "" && (len(n) > 15 || n == "." || n == ".." || strings.ContainsAny(n, "/:% \t\n")) {
+		return nil, errors.New(`WireGuard: invalid "interfaceName" `, n)
+	}
+
 	config.IsClient = c.IsClient
 	config.NoKernelTun = c.NoKernelTun
 	config.DNS = c.DNS
+	config.InterfaceName = c.InterfaceName
 
 	return config, nil
 }
