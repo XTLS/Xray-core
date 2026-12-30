@@ -205,12 +205,21 @@ func (p *MetricsHandler) observatoryStatus() interface{} {
 	if p.observer == nil {
 		return nil
 	}
-	resp := map[string]*observatory.OutboundStatus{}
+	// The generated JSON tag omits alive=false even when all probes failed.
+	type burstStatus struct {
+		*observatory.OutboundStatus
+		Alive bool `json:"alive"`
+	}
+	resp := map[string]any{}
 	if o, err := p.observer.GetObservation(p.ctx); err != nil {
 		return err
 	} else {
 		for _, x := range o.(*observatory.ObservationResult).GetStatus() {
-			resp[x.OutboundTag] = x
+			if !x.Alive && x.HealthPing.GetAll() > 0 {
+				resp[x.OutboundTag] = burstStatus{x, x.Alive}
+			} else {
+				resp[x.OutboundTag] = x
+			}
 		}
 	}
 	return resp

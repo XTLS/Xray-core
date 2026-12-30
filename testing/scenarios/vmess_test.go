@@ -1,6 +1,8 @@
 package scenarios
 
 import (
+	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -726,13 +728,33 @@ func TestVMessGCMMux(t *testing.T) {
 	common.Must(err)
 	defer CloseAllServers(servers)
 
-	if err := testTCPConn(clientPort, 10240, 10*time.Second)(); err != nil {
+	testStream := func(timeout time.Duration) error {
+		conn, err := net.DialTCP("tcp", nil, &net.TCPAddr{IP: net.LocalHostIP.IP(), Port: int(clientPort)})
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if err := testTCPConn2(conn, 10240, timeout)(); err != nil {
+			return err
+		}
+
+		// Wait for the mux client to release this stream before the next
+		// batch competes for the four slots on the same carrier.
+		if err := conn.CloseWrite(); err != nil {
+			return err
+		}
+		if b, err := readFrom2(conn, timeout, 1); err != io.EOF {
+			return fmt.Errorf("expected EOF after CloseWrite, got %q, %v", b, err)
+		}
+		return nil
+	}
+	if err := testStream(10 * time.Second); err != nil {
 		t.Fatal(err)
 	}
 	for range 4 {
 		var errg errgroup.Group
 		for range 3 {
-			errg.Go(testTCPConn(clientPort, 10240, time.Second*20))
+			errg.Go(func() error { return testStream(20 * time.Second) })
 		}
 		if err := errg.Wait(); err != nil {
 			t.Fatal(err)

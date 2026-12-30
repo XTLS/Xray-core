@@ -22,6 +22,10 @@ type HealthPingRTTS struct {
 	validity time.Duration
 	rtts     []*pingRTT
 
+	// Probe timestamps outlive the rolling RTT window.
+	lastTryTime  int64
+	lastSeenTime int64
+
 	lastUpdateAt time.Time
 	stats        *HealthPingStats
 }
@@ -67,6 +71,12 @@ func (h *HealthPingRTTS) Put(d time.Duration) {
 	now := time.Now()
 	h.rtts[h.idx].time = now
 	h.rtts[h.idx].value = d
+	if d != rttUntested {
+		h.lastTryTime = now.Unix()
+		if d != rttFailed {
+			h.lastSeenTime = h.lastTryTime
+		}
+	}
 }
 
 func (h *HealthPingRTTS) calcIndex(step int) int {
