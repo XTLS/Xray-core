@@ -20,6 +20,14 @@ verification for the behavior you change.
 - If the finding may require private disclosure, read [SECURITY.md](SECURITY.md)
   before posting details.
 
+Pull requests of these kinds get closed again and again:
+
+- a guard, limit, or timeout for a case that the existing callers can't cause
+- a fix for something that nobody has run into, or in a feature that nobody uses
+- a speedup without a measurement of a real use
+- renames, reordering, `min`/`max` for `if`, and other style changes
+- dependency updates, Dependabot does them
+
 ## Make the change
 
 - Start at the entry point that exhibits the behavior and follow the relevant
@@ -33,6 +41,17 @@ verification for the behavior you change.
   work still done elsewhere. Preserve the agreed observable behavior.
 - Use [the repository map](.github/CONTRIBUTOR_CHECKS.md#repository-map) to find
   the entry point. Use the project generators for generated Go files.
+
+Reviews ask for the same things almost every time:
+
+- Less code. Write it in place and make a function when it is needed a third
+  time.
+- Don't check what the caller already guarantees.
+- `int` has 32 bits on some platforms. Keep `time.Duration` and timestamps in
+  `int64`.
+- Few tests, in the test file that already exists. Each one fails without the
+  change.
+- Don't add a dependency for a small part of what it does.
 
 ## Before calling a patch ready
 
@@ -49,3 +68,16 @@ verification for the behavior you change.
   revision. List relevant failed, skipped, or unrun checks. The human author
   reviews the patch and responds to maintainers under
   [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Before saying that it is done
+
+Reports like these often turn out to be wrong. Check them in the final code:
+
+- "Removed the layer." The same queues and copies may still be there, behind a
+  new wrapper or under another name.
+- "Simplified it." Some callers may still use the old path next to the new one.
+- "Tests are green." The test may call a helper directly and never reach the
+  code where the bug was.
+- "Everything is verified." Say what failed, what was skipped, and what never
+  ran.
+- If only a part of the task is finished, say which part is missing.

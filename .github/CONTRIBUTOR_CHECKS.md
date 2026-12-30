@@ -81,18 +81,9 @@ For a protobuf change, edit the source `.proto` files, run
 `go run ./infra/vprotogen/main.go -mode generate -pwd ./`, and review the
 generated Go diff.
 
-Some tests need GeoIP and GeoSite data. Use the files from the `release` branch
-of `XTLS/Xray-rules-dat`, following the
-[scheduled assets workflow](workflows/scheduled-assets-update.yml):
-
-| Source file | Local path | SHA-256 reference |
-| --- | --- | --- |
-| [geoip/geoip-lite.dat](https://raw.githubusercontent.com/XTLS/Xray-rules-dat/release/geoip/geoip-lite.dat) | `resources/geoip.dat` | [Checksum](https://raw.githubusercontent.com/XTLS/Xray-rules-dat/release/geoip/geoip-lite.dat.sha256sum) |
-| [geosite/geosite.dat](https://raw.githubusercontent.com/XTLS/Xray-rules-dat/release/geosite/geosite.dat) | `resources/geosite.dat` | [Checksum](https://raw.githubusercontent.com/XTLS/Xray-rules-dat/release/geosite/geosite.dat.sha256sum) |
-
-Verify both digests and keep the same files for before/after comparisons.
-On Windows, `Get-FileHash -Algorithm SHA256 resources/geoip.dat` prints the
-digest to compare. When a check depends on an unavailable asset, external
+Some tests need `resources/geoip.dat` and `resources/geosite.dat`, the
+[scheduled assets workflow](workflows/scheduled-assets-update.yml) shows where
+they come from. When a check depends on an unavailable asset, external
 service, or platform, record that limitation and any focused checks you ran.
 
 ## Report the result
