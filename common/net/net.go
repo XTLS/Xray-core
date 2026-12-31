@@ -23,6 +23,7 @@ const SafariH2KeepAlivePeriod = 45 * time.Second
 const FirefoxH2KeepAlivePeriod = 58 * time.Second
 
 var ErrNotLocal = errors.New("the source address is not from local machine.")
+
 var ErrProcessNotFound = errors.New("not found")
 
 type localIPCacheEntry struct {
