@@ -36,7 +36,7 @@ func FindProcess(network, srcIP string, srcPort uint16, destIP string, destPort 
 		return 0, "", "", errors.New("could not query sockets using netlink").Base(err)
 	}
 	if socket == nil {
-		return 0, "", "", errors.New("connection for ", srcIP, ":", srcPort, " not found")
+		return 0, "", "", errors.New("connection for ", srcIP, ":", srcPort, " not found").Base(ErrProcessNotFound)
 	}
 
 	pidStr, err := findPidByInode(socket.inode, socket.uid)
@@ -44,7 +44,7 @@ func FindProcess(network, srcIP string, srcPort uint16, destIP string, destPort 
 		return 0, "", "", errors.New("could not find PID for inode ", socket.inode, ": ", err)
 	}
 	if pidStr == "" {
-		return 0, "", "", errors.New("no process found for inode ", socket.inode)
+		return 0, "", "", errors.New("no process found for inode ", socket.inode).Base(ErrProcessNotFound)
 	}
 
 	absPath, err := getAbsPath(pidStr)

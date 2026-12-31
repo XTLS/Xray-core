@@ -115,7 +115,7 @@ func FindProcess(network, srcIP string, srcPort uint16, destIP string, destPort 
 	}
 
 	if bestLevel == darwinSocketNoMatch {
-		return 0, "", "", errors.New("process not found for ", network, " connection from ", srcIP, ":", srcPort, " to ", destIP, ":", destPort)
+		return 0, "", "", errors.New("process not found for ", network, " connection from ", srcIP, ":", srcPort, " to ", destIP, ":", destPort).Base(ErrProcessNotFound)
 	}
 	if ambiguousBest {
 		return 0, "", "", errors.New("ambiguous process match for ", network, " connection from ", srcIP, ":", srcPort, " to ", destIP, ":", destPort)
