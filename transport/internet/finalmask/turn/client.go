@@ -255,8 +255,8 @@ func (a *allocation) requestedLifetime() time.Duration {
 }
 
 func (a *allocation) message(method stun.Method, attrs ...stun.Setter) (*stun.Message, error) {
-	setters := make([]stun.Setter, 0, len(attrs)+6)
-	setters = append(setters, stun.NewType(method, stun.ClassRequest))
+	setters := make([]stun.Setter, 0, len(attrs)+7)
+	setters = append(setters, stun.NewType(method, stun.ClassRequest), stun.TransactionID)
 	setters = append(setters, attrs...)
 	a.authMu.Lock()
 	integ, realm, nonce := a.integrity, a.realm, a.nonce
