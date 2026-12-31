@@ -61,3 +61,47 @@ func TestLoaderError(t *testing.T) {
 		}
 	}
 }
+
+func TestYAMLMergeKeyOrder(t *testing.T) {
+	const base = "\n- &base {protocol: freedom, tag: base}\n"
+	testCases := []struct {
+		Input  string
+		Output string
+	}{
+		{
+			Input:  "- <<: *base\n  protocol: blackhole",
+			Output: "blackhole base",
+		},
+		{
+			Input:  "- protocol: blackhole\n  <<: *base",
+			Output: "blackhole base",
+		},
+		{
+			Input:  "- protocol: blackhole\n  <<: [{tag: list}, *base]",
+			Output: "blackhole list",
+		},
+		{
+			Input:  "- streamSettings: &later {protocol: freedom, tag: later}\n  protocol: blackhole\n  <<: *later",
+			Output: "blackhole later",
+		},
+		{
+			Input:  "- {protocol: blackhole, settings: {a: 010, b: }, <<: *base}",
+			Output: `blackhole base {"a":8,"b":null}`,
+		},
+	}
+	for _, testCase := range testCases {
+		config, err := serial.DecodeYAMLConfig(strings.NewReader("outbounds:" + base + testCase.Input))
+		if err != nil {
+			t.Error("unexpected error from yaml: ", testCase.Input, ": ", err)
+			continue
+		}
+		outbound := config.OutboundConfigs[len(config.OutboundConfigs)-1]
+		output := outbound.Protocol + " " + outbound.Tag
+		if outbound.Settings != nil {
+			output += " " + string(*outbound.Settings)
+		}
+		if output != testCase.Output {
+			t.Error("unexpected output from yaml: ", testCase.Input, ". expected ", testCase.Output, ", but actually ", output)
+		}
+	}
+}
