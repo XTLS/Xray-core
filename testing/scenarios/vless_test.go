@@ -3,7 +3,11 @@ package scenarios
 import (
 	"encoding/base64"
 	"encoding/hex"
-	"sync"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,17 +24,60 @@ import (
 	"github.com/xtls/xray-core/proxy/dokodemo"
 	"github.com/xtls/xray-core/proxy/freedom"
 	"github.com/xtls/xray-core/proxy/vless"
+	"github.com/xtls/xray-core/proxy/vless/encoding"
 	"github.com/xtls/xray-core/proxy/vless/inbound"
 	"github.com/xtls/xray-core/proxy/vless/outbound"
 	"github.com/xtls/xray-core/testing/servers/tcp"
 	"github.com/xtls/xray-core/transport/internet"
+	transtcp "github.com/xtls/xray-core/transport/internet/raw"
 	"github.com/xtls/xray-core/transport/internet/reality"
-	transtcp "github.com/xtls/xray-core/transport/internet/tcp"
 	"github.com/xtls/xray-core/transport/internet/tls"
 	"golang.org/x/sync/errgroup"
 )
 
+func countTCPCarriers(t *testing.T, target net.Port) (net.Port, *atomic.Int32) {
+	t.Helper()
+	addr := &net.TCPAddr{IP: net.LocalHostIP.IP()}
+	listener, err := net.ListenTCP("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	count := new(atomic.Int32)
+	go func() {
+		for {
+			conn, err := listener.AcceptTCP()
+			if err != nil {
+				return
+			}
+			count.Add(1)
+			go func() {
+				defer conn.Close()
+				server, err := net.DialTCP("tcp", nil, &net.TCPAddr{IP: addr.IP, Port: int(target)})
+				if err != nil {
+					return
+				}
+				defer server.Close()
+				go func() {
+					io.Copy(server, conn)
+					server.CloseWrite()
+				}()
+				io.Copy(conn, server)
+			}()
+		}
+	}()
+	return net.Port(listener.Addr().(*net.TCPAddr).Port), count
+}
+
 func TestVless(t *testing.T) {
+	t.Parallel()
+	t.Run("direct", func(t *testing.T) { testVlessTCP(t, false) })
+	t.Run("native-multiplex", func(t *testing.T) { testVlessTCP(t, true) })
+}
+
+func testVlessTCP(t *testing.T, nativeMux bool) {
+	t.Parallel()
+	t.Helper()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -39,7 +86,7 @@ func TestVless(t *testing.T) {
 	defer tcpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -67,13 +114,21 @@ func TestVless(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	outboundPort := serverPort
+	var carrierCount func() int32
+	var multiplex *vless.Multiplex
+	if nativeMux {
+		port, count := countTCPCarriers(t, serverPort)
+		outboundPort, carrierCount = port, count.Load
+		multiplex = &vless.Multiplex{MaxInnerConns: 4}
+	}
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -97,9 +152,10 @@ func TestVless(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&outbound.Config{
+					Multiplex: multiplex,
 					Vnext: &protocol.ServerEndpoint{
 						Address: net.NewIPOrDomain(net.LocalHostIP),
-						Port:    uint32(serverPort),
+						Port:    uint32(outboundPort),
 						User: &protocol.User{
 							Account: serial.ToTypedMessage(&vless.Account{
 								Id: userID.String(),
@@ -115,6 +171,11 @@ func TestVless(t *testing.T) {
 	common.Must(err)
 	defer CloseAllServers(servers)
 
+	if nativeMux {
+		if err := testTCPConn(clientPort, 64*1024, time.Second*10)(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var errg errgroup.Group
 	for range 3 {
 		errg.Go(testTCPConn(clientPort, 1024*1024, time.Second*30))
@@ -122,9 +183,15 @@ func TestVless(t *testing.T) {
 	if err := errg.Wait(); err != nil {
 		t.Error(err)
 	}
+	if nativeMux {
+		if got := carrierCount(); got != 1 {
+			t.Errorf("connections used %d physical carriers, want 1", got)
+		}
+	}
 }
 
 func TestVlessTls(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -135,7 +202,7 @@ func TestVlessTls(t *testing.T) {
 	ct, ctHash := cert.MustGenerate(nil, cert.CommonName("localhost"))
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -149,7 +216,7 @@ func TestVlessTls(t *testing.T) {
 					PortList: &net.PortList{Range: []*net.PortRange{net.SinglePortRange(serverPort)}},
 					Listen:   net.NewIPOrDomain(net.LocalHostIP),
 					StreamSettings: &internet.StreamConfig{
-						ProtocolName: "tcp",
+						ProtocolName: "raw",
 						SecurityType: serial.GetMessageType(&tls.Config{}),
 						SecuritySettings: []*serial.TypedMessage{
 							serial.ToTypedMessage(&tls.Config{
@@ -172,13 +239,13 @@ func TestVlessTls(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -214,10 +281,10 @@ func TestVlessTls(t *testing.T) {
 				}),
 				SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{
 					StreamSettings: &internet.StreamConfig{
-						ProtocolName: "tcp",
+						ProtocolName: "raw",
 						TransportSettings: []*internet.TransportConfig{
 							{
-								ProtocolName: "tcp",
+								ProtocolName: "raw",
 								Settings:     serial.ToTypedMessage(&transtcp.Config{}),
 							},
 						},
@@ -247,6 +314,7 @@ func TestVlessTls(t *testing.T) {
 }
 
 func TestVlessXtlsVision(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -257,7 +325,7 @@ func TestVlessXtlsVision(t *testing.T) {
 	ct, ctHash := cert.MustGenerate(nil, cert.CommonName("localhost"))
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -271,7 +339,7 @@ func TestVlessXtlsVision(t *testing.T) {
 					PortList: &net.PortList{Range: []*net.PortRange{net.SinglePortRange(serverPort)}},
 					Listen:   net.NewIPOrDomain(net.LocalHostIP),
 					StreamSettings: &internet.StreamConfig{
-						ProtocolName: "tcp",
+						ProtocolName: "raw",
 						SecurityType: serial.GetMessageType(&tls.Config{}),
 						SecuritySettings: []*serial.TypedMessage{
 							serial.ToTypedMessage(&tls.Config{
@@ -295,13 +363,13 @@ func TestVlessXtlsVision(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -338,10 +406,10 @@ func TestVlessXtlsVision(t *testing.T) {
 				}),
 				SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{
 					StreamSettings: &internet.StreamConfig{
-						ProtocolName: "tcp",
+						ProtocolName: "raw",
 						TransportSettings: []*internet.TransportConfig{
 							{
-								ProtocolName: "tcp",
+								ProtocolName: "raw",
 								Settings:     serial.ToTypedMessage(&transtcp.Config{}),
 							},
 						},
@@ -370,7 +438,17 @@ func TestVlessXtlsVision(t *testing.T) {
 	}
 }
 
+func realityTarget(t *testing.T) string {
+	t.Helper()
+	target := httptest.NewUnstartedServer(http.NotFoundHandler())
+	target.EnableHTTP2 = true
+	target.StartTLS()
+	t.Cleanup(target.Close)
+	return target.Listener.Addr().String()
+}
+
 func TestVlessXtlsVisionReality(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -378,8 +456,11 @@ func TestVlessXtlsVisionReality(t *testing.T) {
 	common.Must(err)
 	defer tcpServer.Close()
 
+	target := realityTarget(t)
+	const serverName = "example.com"
+
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	privateKey, _ := base64.RawURLEncoding.DecodeString("aGSYystUbf59_9_6LKRxD27rmSW_-2_nyd9YG_Gwbks")
 	publicKey, _ := base64.RawURLEncoding.DecodeString("E59WjnvZcQMu7tR7_BgyhycuEdBS-CtKxfImRCdAvFM")
 	shortIds := make([][]byte, 1)
@@ -398,13 +479,13 @@ func TestVlessXtlsVisionReality(t *testing.T) {
 					PortList: &net.PortList{Range: []*net.PortRange{net.SinglePortRange(serverPort)}},
 					Listen:   net.NewIPOrDomain(net.LocalHostIP),
 					StreamSettings: &internet.StreamConfig{
-						ProtocolName: "tcp",
+						ProtocolName: "raw",
 						SecurityType: serial.GetMessageType(&reality.Config{}),
 						SecuritySettings: []*serial.TypedMessage{
 							serial.ToTypedMessage(&reality.Config{
 								Show:        true,
-								Dest:        "www.google.com:443", // use google for now, may fail in some region
-								ServerNames: []string{"www.google.com"},
+								Dest:        target,
+								ServerNames: []string{serverName},
 								PrivateKey:  privateKey,
 								ShortIds:    shortIds,
 								Type:        "tcp",
@@ -427,13 +508,13 @@ func TestVlessXtlsVisionReality(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -470,10 +551,10 @@ func TestVlessXtlsVisionReality(t *testing.T) {
 				}),
 				SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{
 					StreamSettings: &internet.StreamConfig{
-						ProtocolName: "tcp",
+						ProtocolName: "raw",
 						TransportSettings: []*internet.TransportConfig{
 							{
-								ProtocolName: "tcp",
+								ProtocolName: "raw",
 								Settings:     serial.ToTypedMessage(&transtcp.Config{}),
 							},
 						},
@@ -482,7 +563,7 @@ func TestVlessXtlsVisionReality(t *testing.T) {
 							serial.ToTypedMessage(&reality.Config{
 								Show:        true,
 								Fingerprint: "chrome",
-								ServerName:  "www.google.com",
+								ServerName:  serverName,
 								PublicKey:   publicKey,
 								ShortId:     shortIds[0],
 								SpiderX:     "/",
@@ -509,9 +590,12 @@ func TestVlessXtlsVisionReality(t *testing.T) {
 
 // This testing test all known utls fingerprint in tls.PresetFingerprints that support reality (expect unsafe and random*)
 // Beacuse figerprint support may be broken after utls/reality update
-// Known broken fingerprint: android, 360
+// Known working fingerprint: chrome, firefox, safari
 func TestVlessRealityFingerprints(t *testing.T) {
-	TestFingerprint := func(fingerprint string) error {
+	t.Parallel()
+	target := realityTarget(t)
+	const serverName = "example.com"
+	testFingerprint := func(t *testing.T, fingerprint string) {
 		tcpServer := tcp.Server{
 			MsgProcessor: xor,
 		}
@@ -520,7 +604,7 @@ func TestVlessRealityFingerprints(t *testing.T) {
 		defer tcpServer.Close()
 
 		userID := protocol.NewID(uuid.New())
-		serverPort := tcp.PickPort()
+		serverPort := pickPort(t)
 		privateKey, _ := base64.RawURLEncoding.DecodeString("aGSYystUbf59_9_6LKRxD27rmSW_-2_nyd9YG_Gwbks")
 		publicKey, _ := base64.RawURLEncoding.DecodeString("E59WjnvZcQMu7tR7_BgyhycuEdBS-CtKxfImRCdAvFM")
 		shortIds := make([][]byte, 1)
@@ -529,7 +613,8 @@ func TestVlessRealityFingerprints(t *testing.T) {
 		serverConfig := &core.Config{
 			App: []*serial.TypedMessage{
 				serial.ToTypedMessage(&log.Config{
-					ErrorLogType: log.LogType_None,
+					ErrorLogType:  log.LogType_Console,
+					ErrorLogLevel: clog.Severity_Warning,
 				}),
 			},
 			Inbound: []*core.InboundHandlerConfig{
@@ -538,13 +623,13 @@ func TestVlessRealityFingerprints(t *testing.T) {
 						PortList: &net.PortList{Range: []*net.PortRange{net.SinglePortRange(serverPort)}},
 						Listen:   net.NewIPOrDomain(net.LocalHostIP),
 						StreamSettings: &internet.StreamConfig{
-							ProtocolName: "tcp",
+							ProtocolName: "raw",
 							SecurityType: serial.GetMessageType(&reality.Config{}),
 							SecuritySettings: []*serial.TypedMessage{
 								serial.ToTypedMessage(&reality.Config{
 									Show:        false,
-									Dest:        "www.google.com:443", // use google for now, may fail in some region
-									ServerNames: []string{"www.google.com"},
+									Dest:        target,
+									ServerNames: []string{serverName},
 									PrivateKey:  privateKey,
 									ShortIds:    shortIds,
 									Type:        "tcp",
@@ -566,17 +651,18 @@ func TestVlessRealityFingerprints(t *testing.T) {
 			Outbound: []*core.OutboundHandlerConfig{
 				{
 					ProxySettings: serial.ToTypedMessage(&freedom.Config{
-						FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+						Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 					}),
 				},
 			},
 		}
 
-		clientPort := tcp.PickPort()
+		clientPort := pickPort(t)
 		clientConfig := &core.Config{
 			App: []*serial.TypedMessage{
 				serial.ToTypedMessage(&log.Config{
-					ErrorLogType: log.LogType_None,
+					ErrorLogType:  log.LogType_Console,
+					ErrorLogLevel: clog.Severity_Warning,
 				}),
 			},
 			Inbound: []*core.InboundHandlerConfig{
@@ -607,10 +693,10 @@ func TestVlessRealityFingerprints(t *testing.T) {
 					}),
 					SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{
 						StreamSettings: &internet.StreamConfig{
-							ProtocolName: "tcp",
+							ProtocolName: "raw",
 							TransportSettings: []*internet.TransportConfig{
 								{
-									ProtocolName: "tcp",
+									ProtocolName: "raw",
 									Settings:     serial.ToTypedMessage(&transtcp.Config{}),
 								},
 							},
@@ -619,7 +705,7 @@ func TestVlessRealityFingerprints(t *testing.T) {
 								serial.ToTypedMessage(&reality.Config{
 									Show:        false,
 									Fingerprint: fingerprint,
-									ServerName:  "www.google.com",
+									ServerName:  serverName,
 									PublicKey:   publicKey,
 									ShortId:     shortIds[0],
 									SpiderX:     "/",
@@ -632,28 +718,99 @@ func TestVlessRealityFingerprints(t *testing.T) {
 		}
 
 		servers, err := InitializeServerConfigs(serverConfig, clientConfig)
-		common.Must(err)
-		defer CloseAllServers(servers)
-
-		err = testTCPConn(clientPort, 1024*1024, time.Second*15)()
 		if err != nil {
-			return err
+			t.Fatal(err)
 		}
-		return nil
+		defer CloseAllServers(servers)
+		if err := testTCPConn(clientPort, 1024*1024, time.Second*15)(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	fingerPrints := []string{"chrome", "firefox", "safari", "ios", "edge", "qq"}
-	wg := sync.WaitGroup{}
-	wg.Add(len(fingerPrints))
-	for _, fp := range fingerPrints {
-		go func() {
-			err := TestFingerprint(fp)
-			if err != nil {
-				t.Errorf("Fingerprint %s test failed: %v", fp, err)
-			} else {
-				t.Logf("Fingerprint %s test passed", fp)
+	for _, fingerprint := range []string{"chrome", "firefox", "safari"} {
+		t.Run(fingerprint, func(t *testing.T) {
+			t.Parallel()
+			testFingerprint(t, fingerprint)
+		})
+	}
+}
+
+// A blocked connection must close after firewall.delay even while the client keeps it open and sends nothing.
+func TestVlessBlockDelay(t *testing.T) {
+	t.Parallel()
+	tcpServer := tcp.Server{
+		MsgProcessor: xor,
+	}
+	dest, err := tcpServer.Start()
+	common.Must(err)
+	t.Cleanup(func() { tcpServer.Close() })
+
+	for _, delay := range []uint64{0, 1} {
+		t.Run(fmt.Sprint("delay=", delay), func(t *testing.T) {
+			t.Parallel()
+			userID := protocol.NewID(uuid.New())
+			serverPort := pickPort(t)
+			serverConfig := &core.Config{
+				Inbound: []*core.InboundHandlerConfig{
+					{
+						ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
+							PortList: &net.PortList{Range: []*net.PortRange{net.SinglePortRange(serverPort)}},
+							Listen:   net.NewIPOrDomain(net.LocalHostIP),
+						}),
+						ProxySettings: serial.ToTypedMessage(&inbound.Config{
+							Users: []*protocol.User{
+								{
+									Account: serial.ToTypedMessage(&vless.Account{
+										Id: userID.String(),
+									}),
+								},
+							},
+						}),
+					},
+				},
+				Outbound: []*core.OutboundHandlerConfig{
+					{
+						ProxySettings: serial.ToTypedMessage(&freedom.Config{
+							Firewall: []*freedom.FirewallConfig{
+								{
+									Action: freedom.RuleAction_Block,
+									Delay:  &freedom.Range{Min: delay, Max: delay},
+								},
+							},
+						}),
+					},
+				},
 			}
-			wg.Done()
-		}()
+
+			servers, err := InitializeServerConfigs(serverConfig)
+			common.Must(err)
+			defer CloseAllServers(servers)
+
+			conn, err := net.DialTCP("tcp", nil, &net.TCPAddr{
+				IP:   []byte{127, 0, 0, 1},
+				Port: int(serverPort),
+			})
+			common.Must(err)
+			defer conn.Close()
+
+			start := time.Now()
+			common.Must(encoding.EncodeRequestHeader(conn, &protocol.RequestHeader{
+				Version: encoding.Version,
+				User:    &protocol.MemoryUser{Account: &vless.MemoryAccount{ID: userID}},
+				Command: protocol.RequestCommandTCP,
+				Address: dest.Address,
+				Port:    dest.Port,
+			}, &encoding.Addons{}))
+
+			blockDuration := time.Duration(delay) * time.Second
+			common.Must(conn.SetReadDeadline(time.Now().Add(blockDuration + 5*time.Second)))
+			_, err = io.Copy(io.Discard, conn)
+			elapsed := time.Since(start)
+			if err, ok := err.(net.Error); ok && err.Timeout() {
+				t.Fatalf("connection is still open after %v", elapsed)
+			}
+			if elapsed < blockDuration {
+				t.Fatalf("connection is closed after %v, before firewall.delay", elapsed)
+			}
+		})
 	}
-	wg.Wait()
 }

@@ -1,6 +1,7 @@
 package internet
 
 import (
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
@@ -8,9 +9,18 @@ import (
 
 type ConfigCreator func() interface{}
 
-var globalTransportConfigCreatorCache = make(map[string]ConfigCreator)
+// Transport groups the configuration, dialer constructor, and optional listener for a protocol.
+type Transport struct {
+	NewConfig ConfigCreator
+	NewDialer NewDialerFunc
+	Listen    ListenFunc
+}
 
-var strategy = [][]byte{
+// Transports maps protocol names to their implementations. Core installs the built-in transports.
+// Update entries before building transport configurations or starting connections.
+var Transports = map[string]Transport{}
+
+var strategy = [11][3]byte{
 	//              name        strategy,   prefer, fallback
 	{0, 0, 0}, //   AsIs        none,       /,      /
 	{1, 0, 0}, //   UseIP       use,        both,   none
@@ -25,21 +35,9 @@ var strategy = [][]byte{
 	{2, 6, 4}, //   ForceIPv6v4 force,      6,      4
 }
 
-const unknownProtocol = "unknown"
-
-func RegisterProtocolConfigCreator(name string, creator ConfigCreator) error {
-	if _, found := globalTransportConfigCreatorCache[name]; found {
-		return errors.New("protocol ", name, " is already registered").AtError()
-	}
-	globalTransportConfigCreatorCache[name] = creator
-	return nil
-}
-
-// Note: Each new transport needs to add init() func in transport/internet/xxx/config.go
-// Otherwise, it will cause #3244
 func CreateTransportConfig(name string) (interface{}, error) {
-	creator, ok := globalTransportConfigCreatorCache[name]
-	if !ok {
+	creator := Transports[name].NewConfig
+	if creator == nil {
 		return nil, errors.New("unknown transport protocol: ", name)
 	}
 	return creator(), nil
@@ -49,16 +47,26 @@ func (c *TransportConfig) GetTypedSettings() (interface{}, error) {
 	return c.Settings.GetInstance()
 }
 
+func normalizeProtocolName(name string) string {
+	switch name {
+	case "", "tcp":
+		return "raw"
+	case "splithttp":
+		return "xhttp"
+	default:
+		return name
+	}
+}
+
 func (c *TransportConfig) GetUnifiedProtocolName() string {
-	return c.ProtocolName
+	return normalizeProtocolName(c.ProtocolName)
 }
 
 func (c *StreamConfig) GetEffectiveProtocol() string {
-	if c == nil || len(c.ProtocolName) == 0 {
-		return "tcp"
+	if c == nil {
+		return "raw"
 	}
-
-	return c.ProtocolName
+	return normalizeProtocolName(c.ProtocolName)
 }
 
 func (c *StreamConfig) GetEffectiveTransportSettings() (interface{}, error) {
@@ -89,10 +97,6 @@ func (c *StreamConfig) GetEffectiveSecuritySettings() (interface{}, error) {
 
 func (c *StreamConfig) HasSecuritySettings() bool {
 	return len(c.SecuritySettings) > 0
-}
-
-func (c *ProxyConfig) HasTag() bool {
-	return c != nil && len(c.Tag) > 0
 }
 
 func (m SocketConfig_TProxyMode) IsEnabled() bool {
@@ -147,4 +151,70 @@ func (s DomainStrategy) GetDynamicStrategy(addrFamily net.AddressFamily) DomainS
 	default:
 	}
 	return s
+}
+
+// MemoryStreamConfig is a parsed form of StreamConfig. It is used to reduce the number of Protobuf parses.
+type MemoryStreamConfig struct {
+	FinalMask
+
+	Destination      *net.Destination
+	ProtocolName     string
+	ProtocolSettings interface{}
+	SecurityType     string
+	SecuritySettings interface{}
+	QuicParams       *QuicParams
+	DownloadSettings *MemoryStreamConfig
+}
+
+// ToMemoryStreamConfig converts a StreamConfig to MemoryStreamConfig. It returns a default non-nil MemoryStreamConfig for nil input.
+func ToMemoryStreamConfig(s *StreamConfig) (*MemoryStreamConfig, error) {
+	ets, err := s.GetEffectiveTransportSettings()
+	if err != nil {
+		return nil, err
+	}
+
+	mss := &MemoryStreamConfig{
+		ProtocolName:     s.GetEffectiveProtocol(),
+		ProtocolSettings: ets,
+	}
+
+	if s != nil {
+		if s.Address != nil {
+			mss.Destination = &net.Destination{
+				Address: s.Address.AsAddress(),
+				Port:    net.Port(s.Port),
+				Network: net.Network_TCP,
+			}
+		}
+		mss.SocketSettings = s.SocketSettings
+	}
+
+	if s != nil && s.HasSecuritySettings() {
+		ess, err := s.GetEffectiveSecuritySettings()
+		if err != nil {
+			return nil, err
+		}
+		mss.SecurityType = s.SecurityType
+		mss.SecuritySettings = ess
+	}
+
+	var tcpMasks []TCPMask
+	var udpMasks []UDPMask
+	if s != nil {
+		for i := range s.Tcpmasks {
+			instance := common.Must2(s.Tcpmasks[i].GetInstance())
+			tcpMasks = append(tcpMasks, instance.(TCPMask))
+		}
+		for i := range s.Udpmasks {
+			instance := common.Must2(s.Udpmasks[i].GetInstance())
+			udpMasks = append(udpMasks, instance.(UDPMask))
+		}
+	}
+	mss.FinalMask = NewFinalMask(tcpMasks, udpMasks, mss.SocketSettings)
+
+	if s != nil && s.QuicParams != nil {
+		mss.QuicParams = s.QuicParams
+	}
+
+	return mss, nil
 }

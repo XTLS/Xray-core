@@ -73,11 +73,6 @@ func (g *Instance) initErrorLogger() error {
 	return nil
 }
 
-// Type implements common.HasType.
-func (*Instance) Type() interface{} {
-	return (*Instance)(nil)
-}
-
 func (g *Instance) startInternal() error {
 	g.Lock()
 	defer g.Unlock()
@@ -89,10 +84,10 @@ func (g *Instance) startInternal() error {
 	g.active = true
 
 	if err := g.initAccessLogger(); err != nil {
-		return errors.New("failed to initialize access logger").Base(err).AtWarning()
+		return errors.New("failed to initialize access logger").Base(err)
 	}
 	if err := g.initErrorLogger(); err != nil {
-		return errors.New("failed to initialize error logger").Base(err).AtWarning()
+		return errors.New("failed to initialize error logger").Base(err)
 	}
 
 	return nil
@@ -139,6 +134,10 @@ func (g *Instance) Handle(msg log.Message) {
 	default:
 		// Swallow
 	}
+}
+
+func (g *Instance) Severity() log.Severity {
+	return g.config.ErrorLogLevel
 }
 
 // Close implements common.Closable.Close().
@@ -247,10 +246,4 @@ func (m *MaskedMsgWrapper) String() string {
 	})
 
 	return maskedMsg
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return New(ctx, config.(*Config))
-	}))
 }

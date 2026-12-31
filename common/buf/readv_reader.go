@@ -1,14 +1,14 @@
-//go:build !wasm && !openbsd
-// +build !wasm,!openbsd
+//go:build !openbsd
 
 package buf
 
 import (
 	"io"
+	"sync/atomic"
 	"syscall"
 
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common/platform"
-	"github.com/xtls/xray-core/features/stats"
 )
 
 type allocStrategy struct {
@@ -45,7 +45,8 @@ func (s *allocStrategy) Alloc() []*Buffer {
 
 type multiReader interface {
 	Init([]*Buffer)
-	Read(fd uintptr) int32
+	// Read returns (-1, nil) only when RawConn should wait for readability.
+	Read(fd uintptr) (int32, error)
 	Clear()
 }
 
@@ -76,17 +77,16 @@ func (r *ReadVReader) readMulti() (MultiBuffer, error) {
 
 	r.mr.Init(bs)
 	var nBytes int32
+	var readErr error
 	err := r.rawConn.Read(func(fd uintptr) bool {
-		n := r.mr.Read(fd)
-		if n < 0 {
-			return false
-		}
-
-		nBytes = n
-		return true
+		nBytes, readErr = r.mr.Read(fd)
+		return nBytes >= 0
 	})
 	r.mr.Clear()
 
+	if err == nil {
+		err = readErr
+	}
 	if err != nil {
 		ReleaseMulti(MultiBuffer(bs))
 		return nil, err
@@ -143,13 +143,24 @@ func (r *ReadVReader) ReadMultiBuffer() (MultiBuffer, error) {
 	return mb, nil
 }
 
-var useReadv bool
+var useReadv atomic.Bool
 
-func init() {
+func useReadV() bool {
+	return useReadv.Load()
+}
+
+func reloadEnvSettings() error {
 	const defaultFlagValue = "NOT_DEFINED_AT_ALL"
 	value := platform.NewEnvFlag(platform.UseReadV).GetValue(func() string { return defaultFlagValue })
+	enabled := false
 	switch value {
 	case defaultFlagValue, "auto", "enable":
-		useReadv = true
+		enabled = true
 	}
+	useReadv.Store(enabled)
+	return nil
+}
+
+func init() {
+	platform.RegisterEnvReload(reloadEnvSettings)
 }

@@ -2,28 +2,19 @@ package session
 
 import (
 	"context"
-	_ "unsafe"
 
 	"github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/routing"
 )
-
-//go:linkname IndependentCancelCtx context.newCancelCtx
-func IndependentCancelCtx(parent context.Context) context.Context
 
 const (
 	inboundSessionKey         ctx.SessionKey = 1
 	outboundSessionKey        ctx.SessionKey = 2
 	contentSessionKey         ctx.SessionKey = 3
 	isReverseMuxKey           ctx.SessionKey = 4  // is reverse mux
-	sockoptSessionKey         ctx.SessionKey = 5  // used by dokodemo to only receive sockopt.Mark
 	trackedConnectionErrorKey ctx.SessionKey = 6  // used by observer to get outbound error
-	dispatcherKey             ctx.SessionKey = 7  // used by ss2022 inbounds to get dispatcher
 	timeoutOnlyKey            ctx.SessionKey = 8  // mux context's child contexts to only cancel when its own traffic times out
 	allowedNetworkKey         ctx.SessionKey = 9  // muxcool server control incoming request tcp/udp
-	fullHandlerKey            ctx.SessionKey = 10 // outbound gets full handler
 	mitmAlpn11Key             ctx.SessionKey = 11 // used by TLS dialer
 	mitmServerNameKey         ctx.SessionKey = 12 // used by TLS dialer
 )
@@ -39,13 +30,11 @@ func InboundFromContext(ctx context.Context) *Inbound {
 	return nil
 }
 
-func ContextWithOutbounds(ctx context.Context, outbounds []*Outbound) context.Context {
-	return context.WithValue(ctx, outboundSessionKey, outbounds)
+func ContextWithOutbound(ctx context.Context, outbound *Outbound) context.Context {
+	return context.WithValue(ctx, outboundSessionKey, outbound)
 }
 
 func SubContextFromMuxInbound(ctx context.Context) context.Context {
-	newOutbounds := []*Outbound{{}}
-
 	content := ContentFromContext(ctx)
 	newContent := Content{}
 	if content != nil {
@@ -54,14 +43,12 @@ func SubContextFromMuxInbound(ctx context.Context) context.Context {
 			panic("content.Attributes != nil")
 		}
 	}
-	return ContextWithContent(ContextWithOutbounds(ctx, newOutbounds), &newContent)
+	return ContextWithContent(ContextWithOutbound(ctx, new(Outbound)), &newContent)
 }
 
-func OutboundsFromContext(ctx context.Context) []*Outbound {
-	if outbounds, ok := ctx.Value(outboundSessionKey).([]*Outbound); ok {
-		return outbounds
-	}
-	return nil
+func OutboundFromContext(ctx context.Context) *Outbound {
+	ob, _ := ctx.Value(outboundSessionKey).(*Outbound)
+	return ob
 }
 
 func ContextWithContent(ctx context.Context, content *Content) context.Context {
@@ -75,6 +62,11 @@ func ContentFromContext(ctx context.Context) *Content {
 	return nil
 }
 
+func SkipDNSResolveFromContext(ctx context.Context) bool {
+	content := ContentFromContext(ctx)
+	return content != nil && content.SkipDNSResolve
+}
+
 func ContextWithIsReverseMux(ctx context.Context, isReverseMux bool) context.Context {
 	return context.WithValue(ctx, isReverseMuxKey, isReverseMux)
 }
@@ -84,17 +76,6 @@ func IsReverseMuxFromContext(ctx context.Context) bool {
 		return val
 	}
 	return false
-}
-
-func ContextWithSockopt(ctx context.Context, s *Sockopt) context.Context {
-	return context.WithValue(ctx, sockoptSessionKey, s)
-}
-
-func SockoptFromContext(ctx context.Context) *Sockopt {
-	if sockopt, ok := ctx.Value(sockoptSessionKey).(*Sockopt); ok {
-		return sockopt
-	}
-	return nil
 }
 
 func GetForcedOutboundTagFromContext(ctx context.Context) string {
@@ -127,17 +108,6 @@ func TrackedConnectionError(ctx context.Context, tracker TrackedRequestErrorFeed
 	return context.WithValue(ctx, trackedConnectionErrorKey, tracker)
 }
 
-func ContextWithDispatcher(ctx context.Context, dispatcher routing.Dispatcher) context.Context {
-	return context.WithValue(ctx, dispatcherKey, dispatcher)
-}
-
-func DispatcherFromContext(ctx context.Context) routing.Dispatcher {
-	if dispatcher, ok := ctx.Value(dispatcherKey).(routing.Dispatcher); ok {
-		return dispatcher
-	}
-	return nil
-}
-
 func ContextWithTimeoutOnly(ctx context.Context, only bool) context.Context {
 	return context.WithValue(ctx, timeoutOnlyKey, only)
 }
@@ -158,17 +128,6 @@ func AllowedNetworkFromContext(ctx context.Context) net.Network {
 		return val
 	}
 	return net.Network_Unknown
-}
-
-func ContextWithFullHandler(ctx context.Context, handler outbound.Handler) context.Context {
-	return context.WithValue(ctx, fullHandlerKey, handler)
-}
-
-func FullHandlerFromContext(ctx context.Context) outbound.Handler {
-	if val, ok := ctx.Value(fullHandlerKey).(outbound.Handler); ok {
-		return val
-	}
-	return nil
 }
 
 func ContextWithMitmAlpn11(ctx context.Context, alpn11 bool) context.Context {

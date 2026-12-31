@@ -1,13 +1,13 @@
 package kcp_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"io"
 	"testing"
 	"time"
 
-	"github.com/google/go-cmp/cmp"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -28,7 +28,7 @@ func TestDialAndListen(t *testing.T) {
 			CwndMultiplier:   20,
 			MaxSendingWindow: 2 * 1024 * 1024,
 		},
-	}, func(conn stat.Connection) {
+	}, func(_ context.Context, conn stat.Connection) {
 		go func(c stat.Connection) {
 			payload := make([]byte, 4096)
 			for {
@@ -79,8 +79,8 @@ func TestDialAndListen(t *testing.T) {
 			for idx, b := range clientSend {
 				clientExpected[idx] = b ^ 'c'
 			}
-			if r := cmp.Diff(clientReceived, clientExpected); r != "" {
-				return errors.New(r)
+			if !bytes.Equal(clientReceived, clientExpected) {
+				return errors.New("KCP echo differs from the expected payload")
 			}
 			return nil
 		})

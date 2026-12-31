@@ -5,18 +5,17 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/features/routing/dns"
 )
 
 type Condition interface {
-	Apply(ctx routing.Context) bool
+	Apply(ctx *Context) bool
 }
 
 type ConditionChan []Condition
@@ -32,7 +31,7 @@ func (v *ConditionChan) Add(cond Condition) *ConditionChan {
 }
 
 // Apply applies all conditions registered in this chan.
-func (v *ConditionChan) Apply(ctx routing.Context) bool {
+func (v *ConditionChan) Apply(ctx *Context) bool {
 	for _, cond := range *v {
 		if !cond.Apply(ctx) {
 			return false
@@ -60,8 +59,8 @@ func (m *DomainMatcher) ApplyDomain(domain string) bool {
 }
 
 // Apply implements Condition.
-func (m *DomainMatcher) Apply(ctx routing.Context) bool {
-	domain := ctx.GetTargetDomain()
+func (m *DomainMatcher) Apply(ctx *Context) bool {
+	domain := ctx.TargetDomain
 	if len(domain) == 0 {
 		return false
 	}
@@ -91,7 +90,7 @@ func NewIPMatcher(rules []*geodata.IPRule, asType MatcherAsType) (*IPMatcher, er
 }
 
 // Apply implements Condition.
-func (m *IPMatcher) Apply(ctx routing.Context) bool {
+func (m *IPMatcher) Apply(ctx *Context) bool {
 	var ips []net.IP
 
 	switch m.asType {
@@ -113,6 +112,23 @@ type PortMatcher struct {
 	asType MatcherAsType
 }
 
+type UserLevelMatcher struct {
+	levels net.MemoryPortList
+}
+
+func NewUserLevelMatcher(list *net.PortList) (*UserLevelMatcher, error) {
+	for _, r := range list.Range {
+		if r.From > 65535 || r.To > 65535 {
+			return nil, errors.New("invalid user level range: ", r.From, "-", r.To)
+		}
+	}
+	return &UserLevelMatcher{levels: net.PortListFromProto(list)}, nil
+}
+
+func (m *UserLevelMatcher) Apply(ctx *Context) bool {
+	return len(m.levels) == 0 || m.levels.Contains(0) || m.levels.Contains(net.Port(ctx.UserLevel))
+}
+
 // NewPortMatcher create a new port matcher that can match source or local or destination port
 func NewPortMatcher(list *net.PortList, asType MatcherAsType) *PortMatcher {
 	return &PortMatcher{
@@ -122,16 +138,16 @@ func NewPortMatcher(list *net.PortList, asType MatcherAsType) *PortMatcher {
 }
 
 // Apply implements Condition.
-func (v *PortMatcher) Apply(ctx routing.Context) bool {
+func (v *PortMatcher) Apply(ctx *Context) bool {
 	switch v.asType {
 	case MatcherAsType_Local:
-		return v.port.Contains(ctx.GetLocalPort())
+		return v.port.Contains(ctx.LocalPort)
 	case MatcherAsType_Source:
-		return v.port.Contains(ctx.GetSourcePort())
+		return v.port.Contains(ctx.SourcePort)
 	case MatcherAsType_Target:
-		return v.port.Contains(ctx.GetTargetPort())
+		return v.port.Contains(ctx.TargetPort)
 	case MatcherAsType_VlessRoute:
-		return v.port.Contains(ctx.GetVlessRoute())
+		return v.port.Contains(ctx.VlessRoute)
 	default:
 		panic("unk asType")
 	}
@@ -150,8 +166,8 @@ func NewNetworkMatcher(network []net.Network) NetworkMatcher {
 }
 
 // Apply implements Condition.
-func (v NetworkMatcher) Apply(ctx routing.Context) bool {
-	return v.list[int(ctx.GetNetwork())]
+func (v NetworkMatcher) Apply(ctx *Context) bool {
+	return v.list[int(ctx.Network)]
 }
 
 type UserMatcher struct {
@@ -181,8 +197,8 @@ func NewUserMatcher(users []string) *UserMatcher {
 }
 
 // Apply implements Condition.
-func (v *UserMatcher) Apply(ctx routing.Context) bool {
-	user := ctx.GetUser()
+func (v *UserMatcher) Apply(ctx *Context) bool {
+	user := ctx.User
 	if len(user) == 0 {
 		return false
 	}
@@ -216,8 +232,8 @@ func NewInboundTagMatcher(tags []string) *InboundTagMatcher {
 }
 
 // Apply implements Condition.
-func (v *InboundTagMatcher) Apply(ctx routing.Context) bool {
-	tag := ctx.GetInboundTag()
+func (v *InboundTagMatcher) Apply(ctx *Context) bool {
+	tag := ctx.InboundTag
 	if len(tag) == 0 {
 		return false
 	}
@@ -248,8 +264,8 @@ func NewProtocolMatcher(protocols []string) *ProtocolMatcher {
 }
 
 // Apply implements Condition.
-func (m *ProtocolMatcher) Apply(ctx routing.Context) bool {
-	protocol := ctx.GetProtocol()
+func (m *ProtocolMatcher) Apply(ctx *Context) bool {
+	protocol := ctx.Protocol
 	if len(protocol) == 0 {
 		return false
 	}
@@ -281,8 +297,8 @@ func (m *AttributeMatcher) Match(attrs map[string]string) bool {
 }
 
 // Apply implements Condition.
-func (m *AttributeMatcher) Apply(ctx routing.Context) bool {
-	attributes := ctx.GetAttributes()
+func (m *AttributeMatcher) Apply(ctx *Context) bool {
+	attributes := ctx.Attributes
 	if attributes == nil {
 		return false
 	}
@@ -337,16 +353,16 @@ func NewProcessNameMatcher(names []string) *ProcessNameMatcher {
 	}
 }
 
-func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
+func (m *ProcessNameMatcher) Apply(ctx *Context) bool {
 	if len(ctx.GetSourceIPs()) == 0 {
 		return false
 	}
 
-	srcPort := uint16(ctx.GetSourcePort())
+	srcPort := uint16(ctx.SourcePort)
 	srcIP := ctx.GetSourceIPs()[0].String()
 
 	var network string
-	switch ctx.GetNetwork() {
+	switch ctx.Network {
 	case net.Network_TCP:
 		network = "tcp"
 	case net.Network_UDP:
@@ -356,22 +372,20 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
 	}
 
 	var dstIP string
-	var dstPort uint16 = 0
-
-	// do not use resolved IP because Android process lookup needs original dst ip
-	resolvableContext, ok := ctx.(*dns.ResolvableContext)
-	if ok && len(resolvableContext.Context.GetTargetIPs()) > 0 {
-		dstIP = resolvableContext.Context.GetTargetIPs()[0].String()
-		dstPort = uint16(resolvableContext.Context.GetTargetPort())
-	} else if len(ctx.GetTargetIPs()) > 0 {
-		dstIP = ctx.GetTargetIPs()[0].String()
-		dstPort = uint16(ctx.GetTargetPort())
+	var dstPort uint16
+	if ctx.outbound != nil {
+		// request from dispatcher should always carry OriginalTarget
+		dst := ctx.outbound.OriginalTarget
+		if dst.Address != nil && dst.Address.Family().IsIP() {
+			dstIP, dstPort = dst.Address.IP().String(), uint16(dst.Port)
+		}
 	}
-
-	pid, name, absPath, err := net.FindProcess(network, srcIP, uint16(srcPort), dstIP, uint16(dstPort))
+	pid, name, absPath, err := net.FindProcess(network, srcIP, srcPort, dstIP, dstPort)
 	if err != nil {
-		if err != net.ErrNotLocal {
-			errors.LogError(context.Background(), "Unables to find local process name: ", err)
+		if errors.Cause(err) == net.ErrProcessNotFound {
+			errors.LogInfo(context.Background(), "Unable to find local process name: ", err)
+		} else if err != net.ErrNotLocal {
+			errors.LogError(context.Background(), "Unable to find local process name: ", err)
 		}
 		return false
 	}
@@ -392,4 +406,23 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
 		}
 	}
 	return false
+}
+
+// LocalOSMatcher matches the operating system Xray itself is running on. That never
+// changes while Xray is running, so the result is resolved when the rule is built.
+type LocalOSMatcher struct {
+	matched bool
+}
+
+func NewLocalOSMatcher(names []string) *LocalOSMatcher {
+	return &LocalOSMatcher{
+		matched: slices.ContainsFunc(names, func(name string) bool {
+			return strings.EqualFold(name, runtime.GOOS)
+		}),
+	}
+}
+
+// Apply implements Condition.
+func (m *LocalOSMatcher) Apply(_ *Context) bool {
+	return m.matched
 }

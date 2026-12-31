@@ -1,143 +1,151 @@
 package grpc
 
 import (
+	"bufio"
 	"context"
+	gotls "crypto/tls"
+	"net/http"
 	"time"
 
 	goreality "github.com/xtls/reality"
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/bytespool"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/net/cnc"
+	"github.com/xtls/xray-core/common/pipe"
+	http_proto "github.com/xtls/xray-core/common/protocol/http"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/grpc/encoding"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/tls"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/keepalive"
 )
 
 type Listener struct {
-	encoding.UnimplementedGRPCServiceServer
-	ctx     context.Context
-	handler internet.ConnHandler
-	local   net.Addr
-	config  *Config
-
-	s *grpc.Server
+	ctx                  context.Context
+	handler              internet.ConnHandler
+	listener             net.Listener
+	server               http.Server
+	trustedXForwardedFor []string
+	tun                  string
+	tunMulti             string
 }
 
-func (l Listener) Tun(server encoding.GRPCService_TunServer) error {
-	tunCtx, cancel := context.WithCancel(l.ctx)
-	l.handler(encoding.NewHunkConn(server, cancel))
-	<-tunCtx.Done()
-	return nil
+func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.RequestURI != l.tun && r.RequestURI != l.tunMulti {
+		errors.LogInfo(l.ctx, "unknown gRPC path ", r.RequestURI, " from ", r.RemoteAddr)
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/grpc")
+	w.WriteHeader(http.StatusOK)
+	w.(http.Flusher).Flush()
+
+	ctx, cancel := xctx.ContextWithParents(l.ctx, r.Context())
+	defer cancel()
+	pipeReader, pipeWriter := pipe.New(pipe.WithSizeLimit(64 << 10))
+	context.AfterFunc(ctx, pipeReader.Interrupt)
+
+	remoteAddr, err := net.ResolveTCPAddr("tcp", r.RemoteAddr)
+	if err != nil {
+		remoteAddr = &net.TCPAddr{IP: []byte{0, 0, 0, 0}}
+	}
+	l.handler(ctx, cnc.NewConnection(
+		cnc.ConnectionInputMulti(&writer{pipeWriter}),
+		cnc.ConnectionOutputMulti(&reader{Reader: bufio.NewReaderSize(r.Body, 16<<10)}),
+		cnc.ConnectionOnClose(r.Body),
+		cnc.ConnectionRemoteAddr(http_proto.ApplyTrustedXForwardedFor(r.Header, l.trustedXForwardedFor, remoteAddr)),
+		cnc.ConnectionLocalAddr(r.Context().Value(http.LocalAddrContextKey).(net.Addr)),
+	))
+
+	for {
+		mb, err := pipeReader.ReadMultiBuffer()
+		if err != nil {
+			break
+		}
+		b := bytespool.Alloc(mb.Len()) // one Write is much faster than many small ones
+		n := mb.Copy(b)
+		buf.ReleaseMulti(mb)
+		_, err = w.Write(b[:n])
+		bytespool.Free(b)
+		if err != nil {
+			break
+		}
+		w.(http.Flusher).Flush()
+	}
+	w.Header().Set(http.TrailerPrefix+"Grpc-Status", "0")
 }
 
-func (l Listener) TunMulti(server encoding.GRPCService_TunMultiServer) error {
-	tunCtx, cancel := context.WithCancel(l.ctx)
-	l.handler(encoding.NewMultiHunkConn(server, cancel))
-	<-tunCtx.Done()
-	return nil
+func (l *Listener) Close() error {
+	err := l.server.Close()
+	// Serve may not have registered the listener with the server yet.
+	l.listener.Close()
+	return err
 }
 
-func (l Listener) Close() error {
-	l.s.Stop()
-	return nil
-}
-
-func (l Listener) Addr() net.Addr {
-	return l.local
+func (l *Listener) Addr() net.Addr {
+	return l.listener.Addr()
 }
 
 func Listen(ctx context.Context, address net.Address, port net.Port, settings *internet.MemoryStreamConfig, handler internet.ConnHandler) (internet.Listener, error) {
 	grpcSettings := settings.ProtocolSettings.(*Config)
-	var listener *Listener
-	if port == net.Port(0) { // unix
-		listener = &Listener{
-			handler: handler,
-			local: &net.UnixAddr{
-				Name: address.Domain(),
-				Net:  "unix",
-			},
-			config: grpcSettings,
+	var addr net.Addr
+	if port == 0 {
+		addr = &net.UnixAddr{Name: address.Domain(), Net: "unix"}
+	} else {
+		addr = &net.TCPAddr{IP: address.IP(), Port: int(port)}
+	}
+	listener, err := settings.FinalMask.ListenTCP(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+	if config := reality.ConfigFromStreamSettings(settings); config != nil {
+		listener = goreality.NewListener(listener, config.GetREALITYConfig())
+	}
+	if config := tls.ConfigFromStreamSettings(settings); config != nil {
+		tlsConfig := config.GetTLSConfig()
+		tlsConfig.NextProtos = []string{"h2"}
+		listener = gotls.NewListener(listener, tlsConfig)
+	}
+
+	service := "/" + grpcSettings.getServiceName() + "/"
+	l := &Listener{
+		ctx:      ctx,
+		handler:  handler,
+		listener: internet.NewOnceCloseListener(listener),
+		tun:      service + grpcSettings.getTunStreamName(),
+		tunMulti: service + grpcSettings.getTunMultiStreamName(),
+	}
+	if settings.SocketSettings != nil {
+		l.trustedXForwardedFor = settings.SocketSettings.TrustedXForwardedFor
+		if settings.SocketSettings.AcceptProxyProtocol {
+			errors.LogWarning(ctx, "accepting PROXY protocol")
 		}
-	} else { // tcp
-		listener = &Listener{
-			handler: handler,
-			local: &net.TCPAddr{
-				IP:   address.IP(),
-				Port: int(port),
-			},
-			config: grpcSettings,
-		}
 	}
 
-	listener.ctx = ctx
-
-	config := tls.ConfigFromStreamSettings(settings)
-
-	var options []grpc.ServerOption
-	var s *grpc.Server
-	if config != nil {
-		// gRPC server may silently ignore TLS errors
-		options = append(options, grpc.Creds(credentials.NewTLS(config.GetTLSConfig(tls.WithNextProto("h2")))))
-	}
-	if grpcSettings.IdleTimeout > 0 || grpcSettings.HealthCheckTimeout > 0 {
-		options = append(options, grpc.KeepaliveParams(keepalive.ServerParameters{
-			Time:    time.Second * time.Duration(grpcSettings.IdleTimeout),
-			Timeout: time.Second * time.Duration(grpcSettings.HealthCheckTimeout),
-		}))
-	}
-
-	s = grpc.NewServer(options...)
-	listener.s = s
-
-	if settings.SocketSettings != nil && settings.SocketSettings.AcceptProxyProtocol {
-		errors.LogWarning(ctx, "accepting PROXY protocol")
+	protocols := new(http.Protocols)
+	protocols.SetHTTP2(true)
+	protocols.SetUnencryptedHTTP2(true) // also for REALITY
+	l.server = http.Server{
+		Handler:           l,
+		Protocols:         protocols,
+		ReadHeaderTimeout: 4 * time.Second,
+		IdleTimeout:       net.ConnIdleTimeout,
+		HTTP2: &http.HTTP2Config{
+			MaxConcurrentStreams:          1 << 20, // old clients have only one connection
+			MaxReceiveBufferPerStream:     6 << 20, // same as the client, 1 MiB per RTT is slow
+			MaxReceiveBufferPerConnection: 1 << 30, // so that stalled uploads don't stop the others
+			SendPingTimeout:               time.Duration(grpcSettings.IdleTimeout) * time.Second,
+			PingTimeout:                   time.Duration(grpcSettings.HealthCheckTimeout) * time.Second,
+		},
 	}
 
+	errors.LogDebug(ctx, "gRPC listen for tun `", l.tun, "` multi tun `", l.tunMulti, "`")
 	go func() {
-		var streamListener net.Listener
-		var err error
-		if port == net.Port(0) { // unix
-			streamListener, err = internet.ListenSystem(ctx, &net.UnixAddr{
-				Name: address.Domain(),
-				Net:  "unix",
-			}, settings.SocketSettings)
-			if err != nil {
-				errors.LogErrorInner(ctx, err, "failed to listen on ", address)
-				return
-			}
-		} else { // tcp
-			streamListener, err = internet.ListenSystem(ctx, &net.TCPAddr{
-				IP:   address.IP(),
-				Port: int(port),
-			}, settings.SocketSettings)
-			if err != nil {
-				errors.LogErrorInner(ctx, err, "failed to listen on ", address, ":", port)
-				return
-			}
-		}
-
-		if settings.TcpmaskManager != nil {
-			streamListener, _ = settings.TcpmaskManager.WrapListener(streamListener)
-		}
-
-		errors.LogDebug(ctx, "gRPC listen for service name `"+grpcSettings.getServiceName()+"` tun `"+grpcSettings.getTunStreamName()+"` multi tun `"+grpcSettings.getTunMultiStreamName()+"`")
-		encoding.RegisterGRPCServiceServerX(s, listener, grpcSettings.getServiceName(), grpcSettings.getTunStreamName(), grpcSettings.getTunMultiStreamName())
-
-		if config := reality.ConfigFromStreamSettings(settings); config != nil {
-			streamListener = goreality.NewListener(streamListener, config.GetREALITYConfig())
-		}
-		if err = s.Serve(streamListener); err != nil {
+		if err := l.server.Serve(l.listener); err != nil {
 			errors.LogInfoInner(ctx, err, "Listener for gRPC ended")
 		}
 	}()
 
-	return listener, nil
-}
-
-func init() {
-	common.Must(internet.RegisterTransportListener(protocolName, Listen))
+	return l, nil
 }

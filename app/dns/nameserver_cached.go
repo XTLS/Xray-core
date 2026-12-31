@@ -5,11 +5,11 @@ import (
 	go_errors "errors"
 	"time"
 
+	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/signal/pubsub"
-	"github.com/xtls/xray-core/features/dns"
 )
 
 type CachedNameserver interface {
@@ -48,7 +48,12 @@ func queryIP(ctx context.Context, s CachedNameserver, domain string, option dns.
 }
 
 func pull(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOption) {
-	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+	// Refresh independently of the expired query, within the DNS server lifetime.
+	root := context.WithoutCancel(ctx)
+	if _, ok := ctx.Value(dnsKey{}).(*DNS); ok {
+		root = toDnsContext(ctx, s.getCacheController().name)
+	}
+	nctx, cancel := context.WithTimeout(root, 8*time.Second)
 	defer cancel()
 
 	fetch(nctx, s, fqdn, option)
@@ -65,12 +70,23 @@ func fetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOp
 		key = key + "6"
 	}
 
-	v, _, _ := s.getCacheController().requestGroup.Do(key, func() (any, error) {
-		return doFetch(ctx, s, fqdn, option), nil
+	// Shared singleflight lookup runs within the DNS server lifecycle and its own timeout
+	// so canceling one caller does not abort the query for other concurrent waiters.
+	ch := s.getCacheController().requestGroup.DoChan(key, func() (any, error) {
+		sharedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+		defer cancel()
+		if server, ok := ctx.Value(dnsKey{}).(*DNS); ok {
+			defer context.AfterFunc(server.ctx, cancel)()
+		}
+		return doFetch(sharedCtx, s, fqdn, option), nil
 	})
-	ret := v.(result)
-
-	return ret.ips, ret.ttl, ret.error
+	select {
+	case <-ctx.Done():
+		return nil, 0, ctx.Err()
+	case res := <-ch:
+		ret := res.Val.(result)
+		return ret.ips, ret.ttl, ret.error
+	}
 }
 
 type result struct {
@@ -166,8 +182,5 @@ func merge(option dns.IPOption, rec4 *IPRecord, rec6 *IPRecord, errs ...error) (
 	if len(allIPs) > 0 {
 		return allIPs, rTTL, nil
 	}
-	if len(errs) == 2 && go_errors.Is(errs[0], errs[1]) {
-		return nil, rTTL, errs[0]
-	}
-	return nil, rTTL, errors.Combine(errs...)
+	return nil, rTTL, mergeQueryErrors(errs)
 }

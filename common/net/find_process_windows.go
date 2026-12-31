@@ -165,7 +165,7 @@ func (s *searcher) Search(b []byte, ip netip.Addr, port uint16) (uint32, error) 
 		pid := readNativeUint32(row[s.pid : s.pid+4])
 		return pid, nil
 	}
-	return 0, errors.New("not found")
+	return 0, ErrProcessNotFound
 }
 
 func newSearcher(network Network, family AddressFamily) *searcher {

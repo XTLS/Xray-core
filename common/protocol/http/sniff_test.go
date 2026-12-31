@@ -82,6 +82,15 @@ first_name=John&last_name=Doe&action=Submit`,
 			err:    true,
 		},
 		{
+			input:  "GET /foo.php HTTP/1.1\r\nUser-Agent: curl/8.0\r\nContent-Length: 15\r\n\r\nHost: localhost",
+			domain: "",
+			err:    true,
+		},
+		{
+			input:  "POST /foo.php HTTP/1.1\r\nHost: example.com\r\nContent-Length: 15\r\n\r\nHost: localhost",
+			domain: "example.com",
+		},
+		{
 			input:  `GET /tutorials/other/top-20-mysql-best-practices/ HTTP/1.1`,
 			domain: "",
 			err:    true,

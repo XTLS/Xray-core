@@ -43,7 +43,7 @@ func NewLogger(logWriterCreator WriterCreator) Handler {
 }
 
 func ReplaceWithSeverityLogger(serverity Severity) {
-	w := CreateStdoutLogWriter()
+	w := CreateStderrLogWriter()
 	g := &generalLogger{
 		creator: w,
 		buffer:  make(chan Message, 128),
@@ -66,6 +66,10 @@ func (l *serverityLogger) Handle(msg Message) {
 	default:
 		l.inner.Handle(msg)
 	}
+}
+
+func (l *serverityLogger) Severity() Severity {
+	return l.logLevel
 }
 
 func (l *generalLogger) run() {

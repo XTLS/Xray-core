@@ -1,8 +1,11 @@
 package router_test
 
 import (
+	"context"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 
 	. "github.com/xtls/xray-core/app/router"
@@ -12,29 +15,27 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/protocol/http"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/routing"
-	routing_session "github.com/xtls/xray-core/features/routing/session"
 )
 
-func withBackground() routing.Context {
-	return &routing_session.Context{}
+func withBackground() *Context {
+	return &Context{}
 }
 
-func withOutbound(outbound *session.Outbound) routing.Context {
-	return &routing_session.Context{Outbound: outbound}
+func withOutbound(outbound *session.Outbound) *Context {
+	return ContextFromSession(session.ContextWithOutbound(context.Background(), outbound))
 }
 
-func withInbound(inbound *session.Inbound) routing.Context {
-	return &routing_session.Context{Inbound: inbound}
+func withInbound(inbound *session.Inbound) *Context {
+	return ContextFromSession(session.ContextWithInbound(context.Background(), inbound))
 }
 
-func withContent(content *session.Content) routing.Context {
-	return &routing_session.Context{Content: content}
+func withContent(content *session.Content) *Context {
+	return ContextFromSession(session.ContextWithContent(context.Background(), content))
 }
 
 func TestRoutingRule(t *testing.T) {
 	type ruleTest struct {
-		input  routing.Context
+		input  *Context
 		output bool
 	}
 
@@ -178,6 +179,53 @@ func TestRoutingRule(t *testing.T) {
 		},
 		{
 			rule: &RoutingRule{
+				UserLevelList: &net.PortList{
+					Range: []*net.PortRange{
+						{From: 1, To: 1},
+						{From: 3, To: 5},
+						{From: 65535, To: 65535},
+					},
+				},
+			},
+			test: []ruleTest{
+				{
+					input:  withInbound(&session.Inbound{User: &protocol.MemoryUser{Level: 1}}),
+					output: true,
+				},
+				{
+					input:  withInbound(&session.Inbound{User: &protocol.MemoryUser{Level: 4}}),
+					output: true,
+				},
+				{
+					input:  withInbound(&session.Inbound{User: &protocol.MemoryUser{Level: 6}}),
+					output: false,
+				},
+				{
+					input:  withInbound(&session.Inbound{User: &protocol.MemoryUser{Level: 65535}}),
+					output: true,
+				},
+				{
+					input:  withBackground(),
+					output: false,
+				},
+			},
+		},
+		{
+			rule: &RoutingRule{
+				UserLevelList: &net.PortList{
+					Range: []*net.PortRange{{From: 0, To: 0}},
+				},
+			},
+			test: []ruleTest{
+				{input: withBackground(), output: true},
+				{
+					input:  withInbound(&session.Inbound{User: &protocol.MemoryUser{Level: 42}}),
+					output: true,
+				},
+			},
+		},
+		{
+			rule: &RoutingRule{
 				Protocol: []string{"http"},
 			},
 			test: []ruleTest{
@@ -300,6 +348,15 @@ func TestRoutingRule(t *testing.T) {
 	}
 }
 
+func TestUserLevelMatcherRejectsOverflow(t *testing.T) {
+	_, err := NewUserLevelMatcher(&net.PortList{
+		Range: []*net.PortRange{{From: 65536, To: 65536}},
+	})
+	if err == nil {
+		t.Fatal("expected user level overflow to be rejected")
+	}
+}
+
 func TestChinaSites(t *testing.T) {
 	t.Setenv("xray.location.asset", filepath.Join("..", "..", "resources"))
 	rules, err := geodata.ParseDomainRules([]string{"geosite:cn"}, geodata.Domain_Substr)
@@ -339,6 +396,31 @@ func TestChinaSites(t *testing.T) {
 		r := matcher.ApplyDomain(testCase.Domain)
 		if r != testCase.Output {
 			t.Error("DomainMatcher expected output ", testCase.Output, " for domain ", testCase.Domain, " but got ", r)
+		}
+	}
+}
+
+func TestLocalOSRule(t *testing.T) {
+	otherOS := "plan9"
+	if runtime.GOOS == otherOS {
+		otherOS = "linux"
+	}
+
+	cases := []struct {
+		localOS []string
+		output  bool
+	}{
+		{localOS: []string{runtime.GOOS}, output: true},
+		{localOS: []string{otherOS}, output: false},
+		{localOS: []string{otherOS, runtime.GOOS}, output: true},
+		{localOS: []string{strings.ToUpper(runtime.GOOS)}, output: true},
+	}
+
+	for _, test := range cases {
+		cond, err := (&RoutingRule{LocalOs: test.localOS}).BuildCondition()
+		common.Must(err)
+		if got := cond.Apply(withBackground()); got != test.output {
+			t.Errorf("for localOS %v on %s: expected %v, got %v", test.localOS, runtime.GOOS, test.output, got)
 		}
 	}
 }
@@ -388,7 +470,7 @@ func BenchmarkMphDomainMatcher(b *testing.B) {
 
 func BenchmarkMultiGeoIPMatcher(b *testing.B) {
 	b.Setenv("xray.location.asset", filepath.Join("..", "..", "resources"))
-	rules, err := geodata.ParseIPRules([]string{"geoip:cn", "geoip:jp", "geoip:ca", "geoip:us"})
+	rules, err := geodata.ParseIPRules([]string{"geoip:cn", "geoip:ir", "geoip:ru"})
 	common.Must(err)
 
 	matcher, err := NewIPMatcher(rules, MatcherAsType_Target)

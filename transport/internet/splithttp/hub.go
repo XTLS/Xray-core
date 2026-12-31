@@ -3,6 +3,7 @@ package splithttp
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	gotls "crypto/tls"
 	"encoding/base64"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apernet/quic-go"
@@ -20,10 +22,12 @@ import (
 	goreality "github.com/xtls/reality"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	http_proto "github.com/xtls/xray-core/common/protocol/http"
 	"github.com/xtls/xray-core/common/signal/done"
+	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion/bbr"
@@ -50,6 +54,8 @@ type httpSession struct {
 	// after the client connects, this becomes "done" and the session lives as
 	// long as the GET request.
 	isFullyConnected *done.Instance
+	// ensures at most one GET binds to uploadQueue
+	isGETBound atomic.Bool
 }
 
 func (h *requestHandler) upsertSession(sessionId string) *httpSession {
@@ -76,10 +82,9 @@ func (h *requestHandler) upsertSession(sessionId string) *httpSession {
 	h.sessions.Store(sessionId, s)
 
 	shouldReap := done.New()
-	go func() {
-		time.Sleep(30 * time.Second)
+	time.AfterFunc(30*time.Second, func() {
 		shouldReap.Close()
-	}()
+	})
 	go func() {
 		select {
 		case <-shouldReap.Wait():
@@ -94,13 +99,13 @@ func (h *requestHandler) upsertSession(sessionId string) *httpSession {
 
 func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if len(h.host) > 0 && !internet.IsValidHTTPHost(request.Host, h.host) {
-		errors.LogInfo(context.Background(), "failed to validate host, request:", request.Host, ", config:", h.host)
+		errors.LogInfo(h.ln.ctx, "failed to validate host, request:", request.Host, ", config:", h.host)
 		writer.WriteHeader(http.StatusNotFound)
 		return
 	}
 
 	if !strings.HasPrefix(request.URL.Path, h.path) {
-		errors.LogInfo(context.Background(), "failed to validate path, request:", request.URL.Path, ", config:", h.path)
+		errors.LogInfo(h.ln.ctx, "failed to validate path, request:", request.URL.Path, ", config:", h.path)
 		writer.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -125,7 +130,9 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 
 	h.config.ApplyXPaddingToResponse(writer, config)
 
-	if request.Method == "OPTIONS" {
+	// A real CORS preflight always carries Access-Control-Request-Method. An OPTIONS request without it is an
+	// uplink request (uplinkHTTPMethod: "OPTIONS") and must go through the normal handling below.
+	if request.Method == "OPTIONS" && request.Header.Get("Access-Control-Request-Method") != "" {
 		writer.WriteHeader(http.StatusOK)
 		return
 	}
@@ -142,30 +149,20 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 	paddingValue, paddingPlacement := h.config.ExtractXPaddingFromRequest(request, h.config.XPaddingObfsMode)
 
 	if !h.config.IsPaddingValid(paddingValue, validRange.From, validRange.To, PaddingMethod(h.config.XPaddingMethod)) {
-		errors.LogInfo(context.Background(), "invalid padding ("+paddingPlacement+") length:", int32(len(paddingValue)))
+		errors.LogInfo(h.ln.ctx, "invalid padding ("+paddingPlacement+") length:", int32(len(paddingValue)))
 		writer.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	obfsPaddingAccepted := h.config.XPaddingObfsMode && paddingValue != ""
 
 	sessionId, seqStr := h.config.ExtractMetaFromRequest(request, h.path)
 
 	if sessionId == "" && h.config.Mode != "" && h.config.Mode != "auto" && h.config.Mode != "stream-one" && h.config.Mode != "stream-up" {
-		errors.LogInfo(context.Background(), "stream-one mode is not allowed")
+		errors.LogInfo(h.ln.ctx, "stream-one mode is not allowed")
 		writer.WriteHeader(http.StatusBadRequest)
 		return
 	}
 
-	var forwardedAddrs []net.Address
-	if h.socketSettings != nil && len(h.socketSettings.TrustedXForwardedFor) > 0 {
-		for _, key := range h.socketSettings.TrustedXForwardedFor {
-			if len(request.Header.Values(key)) > 0 {
-				forwardedAddrs = http_proto.ParseXForwardedFor(request.Header)
-				break
-			}
-		}
-	} else {
-		forwardedAddrs = http_proto.ParseXForwardedFor(request.Header)
-	}
 	var remoteAddr net.Addr
 	var err error
 	remoteAddr, err = net.ResolveTCPAddr("tcp", request.RemoteAddr)
@@ -181,12 +178,11 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			Port: remoteAddr.(*net.TCPAddr).Port,
 		}
 	}
-	if len(forwardedAddrs) > 0 && forwardedAddrs[0].Family().IsIP() {
-		remoteAddr = &net.TCPAddr{
-			IP:   forwardedAddrs[0].IP(),
-			Port: 0,
-		}
+	var trustedXFF []string
+	if h.socketSettings != nil {
+		trustedXFF = h.socketSettings.TrustedXForwardedFor
 	}
+	remoteAddr = http_proto.ApplyTrustedXForwardedFor(request.Header, trustedXFF, remoteAddr)
 
 	var currentSession *httpSession
 	if sessionId != "" {
@@ -207,7 +203,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 	if isUplinkRequest && sessionId != "" { // stream-up, packet-up
 		if seqStr == "" {
 			if h.config.Mode != "" && h.config.Mode != "auto" && h.config.Mode != "stream-up" {
-				errors.LogInfo(context.Background(), "stream-up mode is not allowed")
+				errors.LogInfo(h.ln.ctx, "stream-up mode is not allowed")
 				writer.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -220,24 +216,24 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 				Reader: httpSC,
 			})
 			if err != nil {
-				errors.LogInfoInner(context.Background(), err, "failed to upload (PushReader)")
+				errors.LogInfoInner(h.ln.ctx, err, "failed to upload (PushReader)")
 				writer.WriteHeader(http.StatusConflict)
 			} else {
 				writer.Header().Set("X-Accel-Buffering", "no")
 				writer.Header().Set("Cache-Control", "no-store")
 				writer.WriteHeader(http.StatusOK)
 				scStreamUpServerSecs := h.config.GetNormalizedScStreamUpServerSecs()
-				referrer := request.Header.Get("Referer")
-				if referrer != "" && scStreamUpServerSecs.To > 0 {
-					go func() {
-						for {
+				hasLegacyRefererCompatMarker := request.Header.Get("Referer") != ""
+				if (hasLegacyRefererCompatMarker || obfsPaddingAccepted) && scStreamUpServerSecs.To > 0 {
+					writePadding := &task.Periodic{
+						Execute: func() error {
 							_, err := httpSC.Write(bytes.Repeat([]byte{'X'}, int(h.config.GetNormalizedXPaddingBytes().rand())))
-							if err != nil {
-								break
-							}
-							time.Sleep(time.Duration(scStreamUpServerSecs.rand()) * time.Second)
-						}
-					}()
+							return err
+						},
+						Interval: time.Duration(scStreamUpServerSecs.rand()) * time.Second,
+					}
+					defer writePadding.Close()
+					writePadding.Start()
 				}
 				select {
 				case <-request.Context().Done():
@@ -249,7 +245,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		}
 
 		if h.config.Mode != "" && h.config.Mode != "auto" && h.config.Mode != "packet-up" {
-			errors.LogInfo(context.Background(), "packet-up mode is not allowed")
+			errors.LogInfo(h.ln.ctx, "packet-up mode is not allowed")
 			writer.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -268,7 +264,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			headerPayloadEncoded := strings.Join(headerPayloadChunks, "")
 			headerPayload, err = base64.RawURLEncoding.DecodeString(headerPayloadEncoded)
 			if err != nil {
-				errors.LogInfo(context.Background(), "Invalid base64 in header's payload: ", err.Error())
+				errors.LogInfo(h.ln.ctx, "Invalid base64 in header's payload: ", err.Error())
 				writer.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -288,7 +284,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			cookiePayloadEncoded := strings.Join(cookiePayloadChunks, "")
 			cookiePayload, err = base64.RawURLEncoding.DecodeString(cookiePayloadEncoded)
 			if err != nil {
-				errors.LogInfo(context.Background(), "Invalid base64 in cookies' payload: ", err.Error())
+				errors.LogInfo(h.ln.ctx, "Invalid base64 in cookies' payload: ", err.Error())
 				writer.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -298,7 +294,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		if dataPlacement == PlacementAuto || dataPlacement == PlacementBody {
 			var readErr error
 			if request.ContentLength > int64(scMaxEachPostBytes) {
-				errors.LogInfo(context.Background(), "Too large upload. scMaxEachPostBytes is set to ", scMaxEachPostBytes, "but request size exceed it. Adjust scMaxEachPostBytes on the server to be at least as large as client.")
+				errors.LogInfo(h.ln.ctx, "Too large upload. scMaxEachPostBytes is set to ", scMaxEachPostBytes, "but request size exceed it. Adjust scMaxEachPostBytes on the server to be at least as large as client.")
 				writer.WriteHeader(http.StatusRequestEntityTooLarge)
 				return
 			}
@@ -309,7 +305,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 				bodyPayload, readErr = buf.ReadAllToBytes(io.LimitReader(request.Body, int64(scMaxEachPostBytes)+1))
 			}
 			if readErr != nil {
-				errors.LogInfoInner(context.Background(), readErr, "failed to read body payload")
+				errors.LogInfoInner(h.ln.ctx, readErr, "failed to read body payload")
 				writer.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -328,14 +324,14 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		}
 
 		if len(payload) > scMaxEachPostBytes {
-			errors.LogInfo(context.Background(), "Too large upload. scMaxEachPostBytes is set to ", scMaxEachPostBytes, "but request size exceed it. Adjust scMaxEachPostBytes on the server to be at least as large as client.")
+			errors.LogInfo(h.ln.ctx, "Too large upload. scMaxEachPostBytes is set to ", scMaxEachPostBytes, "but request size exceed it. Adjust scMaxEachPostBytes on the server to be at least as large as client.")
 			writer.WriteHeader(http.StatusRequestEntityTooLarge)
 			return
 		}
 
 		seq, err := strconv.ParseUint(seqStr, 10, 64)
 		if err != nil {
-			errors.LogInfoInner(context.Background(), err, "failed to upload (ParseUint)")
+			errors.LogInfoInner(h.ln.ctx, err, "failed to upload (ParseUint)")
 			writer.WriteHeader(http.StatusInternalServerError)
 			return
 		}
@@ -345,7 +341,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			Seq:     seq,
 		})
 		if err != nil {
-			errors.LogInfoInner(context.Background(), err, "failed to upload (PushPayload)")
+			errors.LogInfoInner(h.ln.ctx, err, "failed to upload (PushPayload)")
 			writer.WriteHeader(http.StatusInternalServerError)
 			return
 		}
@@ -358,6 +354,11 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		writer.WriteHeader(http.StatusOK)
 	} else if request.Method == "GET" || sessionId == "" { // stream-down, stream-one
 		if sessionId != "" {
+			if !currentSession.isGETBound.CompareAndSwap(false, true) {
+				errors.LogInfo(context.Background(), "duplicate GET request on session")
+				writer.WriteHeader(http.StatusForbidden)
+				return
+			}
 			// after GET is done, the connection is finished. disable automatic
 			// session reaping, and handle it in defer
 			currentSession.isFullyConnected.Close()
@@ -384,27 +385,37 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			Reader:         request.Body,
 			ResponseWriter: writer,
 		}
+		localAddr := h.localAddr
+		if la, ok := request.Context().Value(http.LocalAddrContextKey).(net.Addr); ok && la != nil {
+			localAddr = la
+		}
 		conn := splitConn{
 			writer:     httpSC,
 			reader:     httpSC,
 			remoteAddr: remoteAddr,
-			localAddr:  h.localAddr,
+			localAddr:  localAddr,
 		}
 		if sessionId != "" { // if not stream-one
 			conn.reader = currentSession.uploadQueue
 		}
 
-		h.ln.addConn(stat.Connection(&conn))
+		parent := h.ln.ctx
+		if dest, ok := internet.OriginalDestinationFromContext(request.Context()); ok {
+			parent = internet.ContextWithOriginalDestination(parent, dest)
+		}
+		connCtx, cancel := xctx.ContextWithParents(parent, request.Context())
+		defer cancel()
+		h.ln.addConn(connCtx, stat.Connection(&conn))
 
 		// "A ResponseWriter may not be used after [Handler.ServeHTTP] has returned."
 		select {
-		case <-request.Context().Done():
+		case <-connCtx.Done():
 		case <-httpSC.Wait():
 		}
 
 		conn.Close()
 	} else {
-		errors.LogInfo(context.Background(), "unsupported method: ", request.Method)
+		errors.LogInfo(h.ln.ctx, "unsupported method: ", request.Method)
 		writer.WriteHeader(http.StatusMethodNotAllowed)
 	}
 }
@@ -437,6 +448,7 @@ func (c *httpServerConn) Close() error {
 
 type Listener struct {
 	sync.Mutex
+	ctx        context.Context
 	server     http.Server
 	h3server   *http3.Server
 	listener   net.Listener
@@ -448,6 +460,7 @@ type Listener struct {
 
 func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (internet.Listener, error) {
 	l := &Listener{
+		ctx:     ctx,
 		addConn: addConn,
 	}
 	l.config = streamSettings.ProtocolSettings.(*Config)
@@ -469,37 +482,16 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 	l.isH3 = len(tlsConfig.NextProtos) == 1 && tlsConfig.NextProtos[0] == "h3"
 
 	var err error
-	if port == net.Port(0) { // unix
-		l.listener, err = internet.ListenSystem(ctx, &net.UnixAddr{
-			Name: address.Domain(),
-			Net:  "unix",
-		}, streamSettings.SocketSettings)
-		if err != nil {
-			return nil, errors.New("failed to listen UNIX domain socket for XHTTP on ", address).Base(err)
-		}
-		errors.LogInfo(ctx, "listening UNIX domain socket for XHTTP on ", address)
-	} else if l.isH3 { // quic
-		Conn, err := internet.ListenSystemPacket(context.Background(), &net.UDPAddr{
-			IP:   address.IP(),
-			Port: int(port),
-		}, streamSettings.SocketSettings)
+	if l.isH3 {
+		pktConn, err := streamSettings.FinalMask.ListenUDP(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)})
 		if err != nil {
 			return nil, errors.New("failed to listen UDP for XHTTP/3 on ", address, ":", port).Base(err)
-		}
-		if streamSettings.UdpmaskManager != nil {
-			newConn, err := streamSettings.UdpmaskManager.WrapPacketConnServer(Conn)
-			if err != nil {
-				Conn.Close()
-				return nil, errors.New("mask err").Base(err)
-			}
-			Conn = newConn
 		}
 
 		quicParams := streamSettings.QuicParams
 		if quicParams == nil {
 			quicParams = &internet.QuicParams{
 				BbrProfile: string(bbr.ProfileStandard),
-				UdpHop:     &internet.UdpHop{},
 			}
 		}
 
@@ -513,8 +505,18 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 			DisablePathMTUDiscovery:        quicParams.DisablePathMtuDiscovery || (runtime.GOOS != "linux" && runtime.GOOS != "windows" && runtime.GOOS != "darwin"),
 		}
 
-		l.h3listener, err = quic.ListenEarly(Conn, tlsConfig, quicConfig)
+		var k *quic.StatelessResetKey
+		if !quicParams.DisableStatelessReset {
+			k = &quic.StatelessResetKey{}
+			common.Must2(rand.Read((*k)[:]))
+		}
+
+		tr := &quic.Transport{Conn: pktConn, DisableGSO: quicParams.DisableGSO, StatelessResetKey: k}
+
+		l.h3listener, err = tr.ListenEarly(tlsConfig, quicConfig)
 		if err != nil {
+			_ = tr.Close()
+			_ = pktConn.Close()
 			return nil, errors.New("failed to listen QUIC for XHTTP/3 on ", address, ":", port).Base(err)
 		}
 		l.h3listener = &QListener{
@@ -532,20 +534,21 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 			if err := l.h3server.ServeListener(l.h3listener); err != nil {
 				errors.LogErrorInner(ctx, err, "failed to serve HTTP/3 for XHTTP/3")
 			}
+			_ = tr.Close()
+			_ = pktConn.Close()
 		}()
-	} else { // tcp
-		l.listener, err = internet.ListenSystem(ctx, &net.TCPAddr{
-			IP:   address.IP(),
-			Port: int(port),
-		}, streamSettings.SocketSettings)
-		if err != nil {
-			return nil, errors.New("failed to listen TCP for XHTTP on ", address, ":", port).Base(err)
+	} else {
+		var addr net.Addr
+		if port == net.Port(0) { // unix
+			addr = &net.UnixAddr{Name: address.Domain(), Net: "unix"}
+		} else { // tcp
+			addr = &net.TCPAddr{IP: address.IP(), Port: int(port)}
 		}
-		errors.LogInfo(ctx, "listening TCP for XHTTP on ", address, ":", port)
-	}
-
-	if !l.isH3 && streamSettings.TcpmaskManager != nil {
-		l.listener, _ = streamSettings.TcpmaskManager.WrapListener(l.listener)
+		l.listener, err = streamSettings.FinalMask.ListenTCP(ctx, addr)
+		if err != nil {
+			return nil, errors.New("failed to listen ", addr.Network(), " for XHTTP on ", address, ":", port).Base(err)
+		}
+		errors.LogInfo(ctx, "listening ", addr.Network(), " for XHTTP on ", address, ":", port)
 	}
 
 	// tcp/unix (h1/h2)
@@ -558,8 +561,15 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 		if config := reality.ConfigFromStreamSettings(streamSettings); config != nil {
 			l.listener = goreality.NewListener(l.listener, config.GetREALITYConfig())
 		}
+		l.listener = internet.NewOnceCloseListener(l.listener)
 
 		handler.localAddr = l.listener.Addr()
+
+		http2Config, err := l.config.parseH2Params()
+		if err != nil {
+			_ = l.listener.Close()
+			return nil, err
+		}
 
 		// server can handle both plaintext HTTP/1.1 and h2c
 		protocols := new(http.Protocols)
@@ -570,6 +580,12 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 			ReadHeaderTimeout: time.Second * 4,
 			MaxHeaderBytes:    l.config.GetNormalizedServerMaxHeaderBytes(),
 			Protocols:         protocols,
+			HTTP2:             http2Config,
+		}
+		if sockopt := streamSettings.SocketSettings; port != 0 && sockopt != nil && sockopt.ReceiveOriginalDestAddress {
+			l.server.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+				return internet.CaptureOriginalDestination(ctx, conn, sockopt)
+			}
 		}
 		go func() {
 			if err := l.server.Serve(l.listener); err != nil {
@@ -595,13 +611,16 @@ func (ln *Listener) Addr() net.Addr {
 // Close implements net.Listener.Close().
 func (ln *Listener) Close() error {
 	if ln.h3server != nil {
-		if err := ln.h3server.Close(); err != nil {
-			return err
-		}
-	} else if ln.listener != nil {
-		return ln.listener.Close()
+		return ln.h3server.Close()
 	}
-	return errors.New("listener does not have an HTTP/3 server or a net.listener")
+	if ln.listener == nil {
+		return errors.New("listener does not have an HTTP/3 server or a net.listener")
+	}
+	if err := ln.server.Close(); err != nil {
+		return err
+	}
+	// Serve may not have registered the listener with the server yet.
+	return ln.listener.Close()
 }
 
 func getTLSConfig(streamSettings *internet.MemoryStreamConfig) *gotls.Config {
@@ -610,10 +629,6 @@ func getTLSConfig(streamSettings *internet.MemoryStreamConfig) *gotls.Config {
 		return &gotls.Config{}
 	}
 	return config.GetTLSConfig()
-}
-
-func init() {
-	common.Must(internet.RegisterTransportListener(protocolName, ListenXH))
 }
 
 type QListener struct {
@@ -631,7 +646,7 @@ func (l *QListener) Accept(ctx context.Context) (*quic.Conn, error) {
 	case "", "bbr":
 		congestion.UseBBR(conn, bbr.Profile(l.quicParams.BbrProfile))
 	case "force-brutal":
-		congestion.UseBrutal(conn, l.quicParams.BrutalUp)
+		congestion.UseBrutal(conn, l.quicParams.BrutalUp, l.quicParams.BrutalDisableLossCompensation)
 	default:
 		panic(l.quicParams.Congestion)
 	}

@@ -2,22 +2,86 @@ package internet
 
 import (
 	"context"
+	goerrors "errors"
 	"os"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/pires/go-proxyproto"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/transport/internet/stat"
 )
+
+// ConnHandler receives a connection and its context, derived from the listener context.
+type ConnHandler func(ctx context.Context, conn stat.Connection)
+
+type ListenFunc func(ctx context.Context, address net.Address, port net.Port, settings *MemoryStreamConfig, handler ConnHandler) (Listener, error)
+
+type Listener interface {
+	Close() error
+	Addr() net.Addr
+}
+
+type onceCloseListener struct {
+	net.Listener
+	close func() error
+}
+
+func (l *onceCloseListener) Close() error { return l.close() }
+
+// NewOnceCloseListener lets the transport and its server close the same
+// listener without running the underlying Close more than once.
+func NewOnceCloseListener(listener net.Listener) net.Listener {
+	return &onceCloseListener{Listener: listener, close: sync.OnceValue(listener.Close)}
+}
 
 var effectiveListener = DefaultListener{}
 
 type DefaultListener struct {
 	controllers []func(network, address string, c syscall.RawConn) error
+}
+
+// FileLocker is UDS access lock
+type FileLocker struct {
+	path string
+	file *os.File
+}
+
+// ListenSystemTCP listens on a local address for incoming TCP connections.
+//
+// xray:api:beta
+func ListenSystemTCP(ctx context.Context, addr net.Addr, sockopt *SocketConfig) (net.Listener, error) {
+	return effectiveListener.Listen(ctx, addr, sockopt)
+}
+
+// ListenSystemUDP listens on a local address for incoming UDP connections.
+//
+// xray:api:beta
+func ListenSystemUDP(ctx context.Context, addr net.Addr, sockopt *SocketConfig) (net.PacketConn, error) {
+	conn, err := effectiveListener.ListenPacket(ctx, addr, sockopt)
+	if udpConn, ok := conn.(*net.UDPConn); ok && runtime.GOOS == "windows" {
+		return &windowsUDPConn{udpConn}, err
+	}
+	return conn, err
+}
+
+// windowsUDPConn skips datagrams that are larger than the buffer, only Windows returns an error for them (WSAEMSGSIZE).
+type windowsUDPConn struct {
+	*net.UDPConn
+}
+
+func (c *windowsUDPConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	for {
+		n, addr, err := c.UDPConn.ReadFrom(p)
+		if !goerrors.Is(err, syscall.Errno(10040)) {
+			return n, addr, err
+		}
+	}
 }
 
 func getControlFunc(ctx context.Context, sockopt *SocketConfig, controllers []func(network, address string, c syscall.RawConn) error) func(network, address string, c syscall.RawConn) error {
@@ -89,6 +153,9 @@ func (dl *DefaultListener) Listen(ctx context.Context, addr net.Addr, sockopt *S
 		lc.Control = getControlFunc(ctx, sockopt, dl.controllers)
 		// default disable keepalive
 		lc.KeepAlive = -1
+		// MPTCP is enabled by default golang listener
+		// due to CVE-2026-98432, MPTCP should be disabled by default
+		lc.SetMultipathTCP(false)
 		if sockopt != nil {
 			if sockopt.TcpKeepAliveIdle*sockopt.TcpKeepAliveInterval < 0 {
 				return nil, errors.New("invalid TcpKeepAliveIdle or TcpKeepAliveInterval value: ", sockopt.TcpKeepAliveIdle, " ", sockopt.TcpKeepAliveInterval)
@@ -107,9 +174,7 @@ func (dl *DefaultListener) Listen(ctx context.Context, addr net.Addr, sockopt *S
 				lc.KeepAliveConfig.Enable = true
 				lc.KeepAliveConfig.Interval = time.Duration(sockopt.TcpKeepAliveInterval) * time.Second
 			}
-			if sockopt.TcpMptcp {
-				lc.SetMultipathTCP(true)
-			}
+			lc.SetMultipathTCP(sockopt.TcpMptcp)
 		}
 	case *net.UnixAddr:
 		lc.Control = nil

@@ -9,9 +9,8 @@ import (
 type Duration int64
 
 // MarshalJSON implements encoding/json.Marshaler.MarshalJSON
-func (d *Duration) MarshalJSON() ([]byte, error) {
-	dr := time.Duration(*d)
-	return json.Marshal(dr.String())
+func (d Duration) MarshalJSON() ([]byte, error) {
+	return json.Marshal(time.Duration(d).String())
 }
 
 // UnmarshalJSON implements encoding/json.Unmarshaler.UnmarshalJSON

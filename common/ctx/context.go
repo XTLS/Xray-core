@@ -23,3 +23,22 @@ func IDFromContext(ctx context.Context) ID {
 	}
 	return 0
 }
+
+// ContextWithParents returns a new context derived from the father
+// but also cancels when the mother is done.
+func ContextWithParents(father, mother context.Context) (context.Context, context.CancelFunc) {
+	child, cancel := context.WithCancel(father)
+	if mother == nil {
+		return child, cancel
+	}
+	if mother.Err() != nil {
+		cancel()
+		return child, cancel
+	}
+	stop := context.AfterFunc(mother, cancel)
+	newCancel := func() {
+		stop()
+		cancel()
+	}
+	return child, newCancel
+}

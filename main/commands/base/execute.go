@@ -61,15 +61,16 @@ BigCmdLoop:
 			}
 
 			buildCommandText(cmd)
+			CommandEnv.CommandName = cmdName
 			cmd.Run(cmd, args)
 			Exit()
 			return
 		}
 		helpArg := ""
-		if i := strings.LastIndex(cmdName, " "); i >= 0 {
-			helpArg = " " + cmdName[:i]
+		if bigCmd != RootCommand {
+			helpArg = " " + bigCmd.LongName()
 		}
-		fmt.Fprintf(os.Stderr, "%s %s: unknown command\nRun '%s help%s' for usage.\n", CommandEnv.Exec, cmdName, CommandEnv.Exec, helpArg)
+		fmt.Fprintf(os.Stderr, "%s%s %q: unknown command\nRun '%s help%s' for usage.\n", CommandEnv.Exec, helpArg, args[0], CommandEnv.Exec, helpArg)
 		SetExitStatus(2)
 		Exit()
 	}

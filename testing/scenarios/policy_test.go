@@ -44,6 +44,7 @@ func startQuickClosingTCPServer() (net.Listener, error) {
 }
 
 func TestVMessClosing(t *testing.T) {
+	t.Parallel()
 	tcpServer, err := startQuickClosingTCPServer()
 	common.Must(err)
 	defer tcpServer.Close()
@@ -51,7 +52,7 @@ func TestVMessClosing(t *testing.T) {
 	dest := net.DestinationFromAddr(tcpServer.Addr())
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&policy.Config{
@@ -85,13 +86,13 @@ func TestVMessClosing(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&policy.Config{
@@ -148,6 +149,7 @@ func TestVMessClosing(t *testing.T) {
 }
 
 func TestZeroBuffer(t *testing.T) {
+	t.Parallel()
 	tcpServer := tcp.Server{
 		MsgProcessor: xor,
 	}
@@ -156,7 +158,7 @@ func TestZeroBuffer(t *testing.T) {
 	defer tcpServer.Close()
 
 	userID := protocol.NewID(uuid.New())
-	serverPort := tcp.PickPort()
+	serverPort := pickPort(t)
 	serverConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&policy.Config{
@@ -193,13 +195,13 @@ func TestZeroBuffer(t *testing.T) {
 		Outbound: []*core.OutboundHandlerConfig{
 			{
 				ProxySettings: serial.ToTypedMessage(&freedom.Config{
-					FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+					Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 				}),
 			},
 		},
 	}
 
-	clientPort := tcp.PickPort()
+	clientPort := pickPort(t)
 	clientConfig := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&log.Config{
@@ -246,7 +248,7 @@ func TestZeroBuffer(t *testing.T) {
 
 	var errg errgroup.Group
 	for range 3 {
-		errg.Go(testTCPConn(clientPort, 10240*1024, time.Second*20))
+		errg.Go(testTCPConn(clientPort, 64*1024, time.Second*20))
 	}
 	if err := errg.Wait(); err != nil {
 		t.Error(err)

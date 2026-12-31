@@ -3,9 +3,7 @@ package websocket
 import (
 	"net/http"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/utils"
-	"github.com/xtls/xray-core/transport/internet"
 )
 
 func (c *Config) GetNormalizedPath() string {
@@ -19,17 +17,15 @@ func (c *Config) GetNormalizedPath() string {
 	return path
 }
 
-func (c *Config) GetRequestHeader() http.Header {
+// GetRequestHeader returns the headers of the user, the rest is that of the browser unless there is a User-Agent among them.
+func (c *Config) GetRequestHeader(browser string, variant string) http.Header {
 	header := http.Header{}
 	for k, v := range c.Header {
 		header.Add(k, v)
 	}
-	utils.TryDefaultHeadersWith(header, "ws")
+	if len(header.Values("User-Agent")) == 0 {
+		header.Set("User-Agent", browser)
+	}
+	utils.TryDefaultHeadersWith(header, variant)
 	return header
-}
-
-func init() {
-	common.Must(internet.RegisterProtocolConfigCreator(protocolName, func() interface{} {
-		return new(Config)
-	}))
 }

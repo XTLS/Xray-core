@@ -1,9 +1,9 @@
-//go:build !windows && !wasm && !illumos && !openbsd
-// +build !windows,!wasm,!illumos,!openbsd
+//go:build !windows && !openbsd
 
 package buf
 
 import (
+	"os"
 	"syscall"
 	"unsafe"
 )
@@ -26,12 +26,20 @@ func (r *posixReader) Init(bs []*Buffer) {
 	r.iovecs = iovecs
 }
 
-func (r *posixReader) Read(fd uintptr) int32 {
-	n, _, e := syscall.Syscall(syscall.SYS_READV, fd, uintptr(unsafe.Pointer(&r.iovecs[0])), uintptr(len(r.iovecs)))
-	if e != 0 {
-		return -1
+func (r *posixReader) Read(fd uintptr) (int32, error) {
+	for {
+		n, _, e := syscall.Syscall(syscall.SYS_READV, fd, uintptr(unsafe.Pointer(&r.iovecs[0])), uintptr(len(r.iovecs)))
+		switch e {
+		case 0:
+			return int32(n), nil
+		case syscall.EINTR:
+			continue
+		case syscall.EAGAIN:
+			return -1, nil
+		default:
+			return 0, os.NewSyscallError("readv", e)
+		}
 	}
-	return int32(n)
 }
 
 func (r *posixReader) Clear() {

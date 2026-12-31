@@ -3,6 +3,7 @@ package conf
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -46,6 +47,9 @@ type Address struct {
 
 // MarshalJSON implements encoding/json.Marshaler.MarshalJSON
 func (v *Address) MarshalJSON() ([]byte, error) {
+	if v.Address == nil {
+		return json.Marshal(net.AnyIP.String())
+	}
 	return json.Marshal(v.Address.String())
 }
 
@@ -64,6 +68,12 @@ func (v *Address) UnmarshalJSON(data []byte) error {
 }
 
 func (v *Address) Build() *net.IPOrDomain {
+	if v == nil {
+		return nil
+	}
+	if v.Address == nil {
+		return net.NewIPOrDomain(net.AnyIP)
+	}
 	return net.NewIPOrDomain(v.Address)
 }
 
@@ -199,7 +209,7 @@ func (v *PortRange) UnmarshalJSON(data []byte) error {
 	if err == nil {
 		v.From = uint32(from)
 		v.To = uint32(to)
-		if v.From > v.To {
+		if v.From > v.To || v.To > math.MaxUint16 {
 			return errors.New("invalid port range ", v.From, " -> ", v.To)
 		}
 		return nil

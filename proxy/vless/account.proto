@@ -29,3 +29,11 @@ message Account {
   uint32 testpre = 8;
   repeated uint32 testseed = 9;
 }
+
+message Multiplex {
+  int32 maxInnerConns = 1;
+  int32 xudpMaxInnerConns = 2;
+  string xudpProxyUDP443 = 3;
+  int32 maxReuseTimes = 4;
+  int32 xudpMaxReuseTimes = 5;
+}

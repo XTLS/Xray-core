@@ -2,6 +2,7 @@ package shadowsocks
 
 import (
 	"bytes"
+	"context"
 	"crypto/cipher"
 	"crypto/md5"
 	"crypto/sha1"
@@ -24,6 +25,9 @@ type MemoryAccount struct {
 	CipherType CipherType
 	Key        []byte
 	Password   string
+
+	Ctx    context.Context
+	Cancel context.CancelFunc
 }
 
 var ErrIVNotUnique = errors.New("IV is not unique")
@@ -85,8 +89,6 @@ func (a *Account) getCipher() (Cipher, error) {
 			IVBytes:         32,
 			AEADAuthCreator: createXChaCha20Poly1305,
 		}, nil
-	case CipherType_NONE:
-		return NoneCipher{}, nil
 	default:
 		return nil, errors.New("Unsupported cipher.")
 	}
@@ -165,6 +167,9 @@ func (c *AEADCipher) EncodePacket(key []byte, b *buf.Buffer) error {
 	payloadLen := b.Len()
 	auth := c.createAuthenticator(key, b.BytesTo(ivLen))
 
+	if b.Available() < int32(auth.Overhead()) {
+		return errors.New("insufficient buffer space for AEAD tag")
+	}
 	b.Extend(int32(auth.Overhead()))
 	_, err := auth.Seal(b.BytesTo(ivLen), b.BytesRange(ivLen, payloadLen))
 	return err
@@ -183,30 +188,6 @@ func (c *AEADCipher) DecodePacket(key []byte, b *buf.Buffer) error {
 		return err
 	}
 	b.Resize(ivLen, int32(len(bbb)))
-	return nil
-}
-
-type NoneCipher struct{}
-
-func (NoneCipher) KeySize() int32 { return 0 }
-func (NoneCipher) IVSize() int32  { return 0 }
-func (NoneCipher) IsAEAD() bool {
-	return false
-}
-
-func (NoneCipher) NewDecryptionReader(key []byte, iv []byte, reader io.Reader) (buf.Reader, error) {
-	return buf.NewReader(reader), nil
-}
-
-func (NoneCipher) NewEncryptionWriter(key []byte, iv []byte, writer io.Writer) (buf.Writer, error) {
-	return buf.NewWriter(writer), nil
-}
-
-func (NoneCipher) EncodePacket(key []byte, b *buf.Buffer) error {
-	return nil
-}
-
-func (NoneCipher) DecodePacket(key []byte, b *buf.Buffer) error {
 	return nil
 }
 

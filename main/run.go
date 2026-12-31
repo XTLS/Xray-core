@@ -7,12 +7,9 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"runtime/debug"
-	"strings"
 	"syscall"
-	"time"
 
 	"github.com/xtls/xray-core/common/cmdarg"
 	"github.com/xtls/xray-core/common/errors"
@@ -43,6 +40,9 @@ The -dump flag tells Xray to print the merged config.
 	`,
 }
 
+// The --lua-privileged-pubkey=key flag sets the trusted Ed25519 public key
+// for privileged local Lua scripts, encoded as unpadded Base64URL.
+
 func init() {
 	cmdRun.Run = executeRun // break init loop
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmicroseconds)
@@ -54,6 +54,8 @@ var (
 	dump        = cmdRun.Flag.Bool("dump", false, "Dump merged config only, without launching Xray server.")
 	test        = cmdRun.Flag.Bool("test", false, "Test config file only, without launching Xray server.")
 	format      = cmdRun.Flag.String("format", "auto", "Format of input file.")
+	// TODO: Restore this flag and its help text when Lua privileged signature authorization is re-enabled.
+	// luaPrivilegedPublicKey = cmdRun.Flag.String("lua-privileged-pubkey", "", "Unpadded Base64URL Ed25519 public key for privileged local Lua scripts.")
 
 	/* We have to do this here because Golang's Test will also need to parse flag, before
 	 * main func in this file is run.
@@ -68,10 +70,20 @@ var (
 )
 
 func executeRun(cmd *base.Command, args []string) {
+	if len(args) > 0 {
+		base.Errorf("unexpected argument %q (use -c for each config file)", args[0])
+		cmd.Usage()
+	}
 	if *dump {
 		clog.ReplaceWithSeverityLogger(clog.Severity_Warning)
-		errCode := dumpConfig()
-		os.Exit(errCode)
+		config, err := core.GetMergedConfigWithFormat(getConfigFormat(), getConfigFilePath(false))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(23)
+		}
+		_, err = fmt.Print(config)
+		base.CheckWrite(err)
+		return
 	}
 
 	printVersion()
@@ -104,18 +116,6 @@ func executeRun(cmd *base.Command, args []string) {
 	}
 }
 
-func dumpConfig() int {
-	files := getConfigFilePath(false)
-	if config, err := core.GetMergedConfig(files); err != nil {
-		fmt.Println(err)
-		time.Sleep(1 * time.Second)
-		return 23
-	} else {
-		fmt.Print(config)
-	}
-	return 0
-}
-
 func fileExists(file string) bool {
 	info, err := os.Stat(file)
 	return err == nil && !info.IsDir()
@@ -129,30 +129,18 @@ func dirExists(file string) bool {
 	return err == nil && info.IsDir()
 }
 
-func getRegepxByFormat() string {
-	switch strings.ToLower(*format) {
-	case "json":
-		return `^.+\.(json|jsonc)$`
-	case "toml":
-		return `^.+\.toml$`
-	case "yaml", "yml":
-		return `^.+\.(yaml|yml)$`
-	default:
-		return `^.+\.(json|jsonc|toml|yaml|yml)$`
-	}
-}
-
 func readConfDir(dirPath string) {
 	confs, err := os.ReadDir(dirPath)
 	if err != nil {
 		log.Fatalln(err)
 	}
+	format := getConfigFormat()
 	for _, f := range confs {
-		matched, err := regexp.MatchString(getRegepxByFormat(), f.Name())
-		if err != nil {
-			log.Fatalln(err)
+		if f.IsDir() {
+			continue
 		}
-		if matched {
+		fileFormat := core.GetFormat(f.Name())
+		if fileFormat != "" && fileFormat != "protobuf" && (format == "auto" || format == fileFormat) {
 			configFiles.Set(path.Join(dirPath, f.Name()))
 		}
 	}
@@ -163,12 +151,21 @@ func getConfigFilePath(verbose bool) cmdarg.Arg {
 		if verbose {
 			log.Println("Using confdir from arg:", configDir)
 		}
+		before := len(configFiles)
 		readConfDir(configDir)
-	} else if envConfDir := platform.GetConfDirPath(); dirExists(envConfDir) {
-		if verbose {
-			log.Println("Using confdir from env:", envConfDir)
+		if len(configFiles) == before {
+			log.Printf("No matching config files in -confdir %q", configDir)
 		}
-		readConfDir(envConfDir)
+	} else {
+		if configDir != "" {
+			log.Printf("Ignoring invalid -confdir %q", configDir)
+		}
+		if envConfDir := platform.GetConfDirPath(); dirExists(envConfDir) {
+			if verbose {
+				log.Println("Using confdir from env:", envConfDir)
+			}
+			readConfDir(envConfDir)
+		}
 	}
 
 	if len(configFiles) > 0 {
@@ -210,6 +207,11 @@ func getConfigFormat() string {
 }
 
 func startXray() (core.Server, error) {
+	// TODO: Restore public key initialization when Lua privileged signature authorization is re-enabled.
+	// if err := lua.SetPrivilegedPublicKey(*luaPrivilegedPublicKey); err != nil {
+	// 	return nil, errors.New("failed to configure Lua privileged authorization").Base(err)
+	// }
+
 	configFiles := getConfigFilePath(true)
 
 	c, err := core.LoadConfig(getConfigFormat(), configFiles)

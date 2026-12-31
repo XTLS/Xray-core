@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package xray.transport.internet.xdrive;
+option go_package = "github.com/xtls/xray-core/transport/internet/xdrive";
+
+import "transport/internet/splithttp/config.proto";
+
+message Config {
+  string endpoint = 1;
+  string service = 2;
+  repeated string secrets = 3;
+  uint32 segment_bytes = 4;
+  uint32 flush_interval_ms = 5;
+  uint32 poll_interval_ms = 6;
+  uint32 max_poll_interval_ms = 7;
+  uint32 session_ttl_seconds = 8;
+  uint32 concurrency = 9;
+  uint32 eager_window_ms = 10;
+  uint32 hole_timeout_ms = 11;
+  string template = 12;
+  xray.transport.internet.splithttp.XmuxConfig xmux = 13;
+  S3Config s3 = 14;
+  DBConfig db = 15;
+}
+
+message DBConfig {
+  uint32 max_open_conns = 3;
+  uint32 max_idle_conns = 4;
+  uint32 prefetch_count = 5;
+  uint32 prefetch_bytes = 6;
+  bool disable_prefetch = 7;
+  uint32 delete_batch_size = 8;
+  optional bool auto_create_table = 9;
+  string prefix = 10;
+}
+
+message S3Config {
+  string region = 2;
+  string prefix = 5;
+}
