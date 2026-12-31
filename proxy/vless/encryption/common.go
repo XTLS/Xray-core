@@ -24,6 +24,11 @@ var OutBytesPool = sync.Pool{
 	},
 }
 
+// ErrNewHandshakeNeeded is what a client's first read returns when the server no longer
+// holds the 0-RTT ticket it used: nothing of the request was processed, and the next
+// connection makes a full handshake.
+var ErrNewHandshakeNeeded = errors.New("new handshake needed")
+
 type CommonConn struct {
 	net.Conn
 	UseAES      bool
@@ -115,7 +120,7 @@ func (c *CommonConn) Read(b []byte) (int, error) {
 				c.Client.Expire = time.Now().Round(0) // expired
 			}
 			c.Client.RWLock.Unlock()
-			return 0, errors.New("new handshake needed")
+			return 0, ErrNewHandshakeNeeded
 		}
 		return 0, err
 	}

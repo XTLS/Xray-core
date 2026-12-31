@@ -5,6 +5,7 @@ import (
 	"context"
 	gotls "crypto/tls"
 	"encoding/base64"
+	goerrors "errors"
 	"strings"
 	"sync"
 	"time"
@@ -150,6 +151,10 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 		return err
 	}
 	_, _, err := h.process(ctx, link, 0)
+	if replay, ok := link.Reader.(*replayReader); ok && goerrors.Is(err, encryption.ErrNewHandshakeNeeded) && replay.rewind() {
+		errors.LogInfoInner(ctx, err, "0-RTT ticket refused by the server, retrying with a full handshake")
+		_, _, err = h.process(ctx, link, 0)
+	}
 	return err
 }
 
@@ -381,6 +386,14 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		return ctx, directLink, nil
 	}
 
+	var replay *replayReader
+	if c, ok := conn.(*encryption.CommonConn); ok && c.Client != nil && request.Command == protocol.RequestCommandTCP {
+		if _, retried := link.Reader.(*replayReader); !retried {
+			replay = newReplayReader(link.Reader)
+			link.Reader = replay
+		}
+	}
+
 	postRequest := func() error {
 		clientReader := link.Reader
 		defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
@@ -421,6 +434,9 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 	getResponse := func() error {
 		defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
 		serverReader, err := openResponse()
+		if replay != nil {
+			replay.answer <- err
+		}
 		if err != nil {
 			return err
 		}
@@ -439,7 +455,11 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		return nil
 	}
 
-	if err := task.Run(ctx, postRequest, task.OnSuccess(getResponse, task.Close(clientWriter))); err != nil {
+	uplink := postRequest
+	if replay != nil {
+		uplink = func() error { return replay.finish(postRequest()) }
+	}
+	if err := task.Run(ctx, uplink, task.OnSuccess(getResponse, task.Close(clientWriter))); err != nil {
 		return nil, nil, errors.New("connection ends").Base(err)
 	}
 
