@@ -23,6 +23,7 @@ import (
 	"github.com/xtls/xray-core/proxy/shadowsocks_2022"
 	"github.com/xtls/xray-core/proxy/socks"
 	"github.com/xtls/xray-core/proxy/trojan"
+	"github.com/xtls/xray-core/proxy/tsubasa"
 	"github.com/xtls/xray-core/proxy/tun"
 	vlessinbound "github.com/xtls/xray-core/proxy/vless/inbound"
 	vlessoutbound "github.com/xtls/xray-core/proxy/vless/outbound"
@@ -56,6 +57,7 @@ var ProxyInbounds = map[string]ProxyInboundCreator{
 	serial.GetMessageType((*shadowsocks_2022.RelayServerConfig)(nil)):     inboundCreator(shadowsocks_2022.NewRelayServer),
 	serial.GetMessageType((*socks.ServerConfig)(nil)):                     inboundCreator(socks.NewServer),
 	serial.GetMessageType((*trojan.ServerConfig)(nil)):                    inboundCreator(trojan.NewServer),
+	serial.GetMessageType((*tsubasa.ServerConfig)(nil)):                   inboundCreator(tsubasa.NewServer),
 	serial.GetMessageType((*tun.Config)(nil)):                             inboundCreator(tun.New),
 	serial.GetMessageType((*vlessinbound.Config)(nil)):                    inboundCreator(vlessinbound.New),
 	serial.GetMessageType((*vmessinbound.Config)(nil)):                    inboundCreator(vmessinbound.New),
@@ -79,6 +81,7 @@ var ProxyOutbounds = map[string]ProxyOutboundCreator{
 	serial.GetMessageType((*shadowsocks_2022.ClientConfig)(nil)): outboundCreator(shadowsocks_2022.NewClient),
 	serial.GetMessageType((*socks.ClientConfig)(nil)):            outboundCreator(socks.NewClient),
 	serial.GetMessageType((*trojan.ClientConfig)(nil)):           outboundCreator(trojan.NewClient),
+	serial.GetMessageType((*tsubasa.ClientConfig)(nil)):          outboundCreator(tsubasa.NewClient),
 	serial.GetMessageType((*vlessoutbound.Config)(nil)):          outboundCreator(vlessoutbound.New),
 	serial.GetMessageType((*vmessoutbound.Config)(nil)):          outboundCreator(vmessoutbound.New),
 	serial.GetMessageType((*wireguard.DeviceConfig)(nil)): outboundCreator(func(ctx context.Context, cfg *wireguard.DeviceConfig) (*wireguard.Handler, error) {

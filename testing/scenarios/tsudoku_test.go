@@ -183,6 +183,15 @@ func maskCases(t *testing.T) []maskCase {
 			client: outbound("wireguard", `{"secretKey":"`+std(wgClient)+`","address":["10.0.0.2/32"],"peers":[{"publicKey":"`+std(wgServerPub)+`","endpoint":"127.0.0.1:PORT"}],"mtu":1280}`,
 				func(m string) string { return `{"finalmask":{"udp":[` + m + `]}}` }),
 		},
+		{
+			name:       "tsubasa",
+			udp:        true,
+			udpTraffic: true,
+			server: inbound("tsubasa", `{"users":[{"password":"tsubasa-pass"}]}`,
+				func(m string) string { return `{"finalmask":{"udp":[` + m + `]}}` }),
+			client: outbound("tsubasa", `{"address":"127.0.0.1","port":PORT,"password":"tsubasa-pass"}`,
+				func(m string) string { return `{"finalmask":{"udp":[` + m + `]}}` }),
+		},
 	}
 }
 

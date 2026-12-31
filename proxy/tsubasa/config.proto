@@ -1,0 +1,46 @@
+syntax = "proto3";
+
+package xray.proxy.tsubasa;
+option csharp_namespace = "Xray.Proxy.Tsubasa";
+option go_package = "github.com/xtls/xray-core/proxy/tsubasa";
+option java_package = "com.xray.proxy.tsubasa";
+option java_multiple_files = true;
+
+import "common/protocol/server_spec.proto";
+import "common/protocol/user.proto";
+
+message Account {
+  string password = 1;
+}
+
+// How the traffic looks to an observer. The client chooses it.
+enum Look {
+  // No fixed bytes.
+  Obfs = 0;
+  // As described in the protocol, without obfuscation.
+  None = 1;
+  // Like Obfs, but each datagram starts with the header of a TLS record.
+  ObfsTls = 2;
+  // Like the HTTP/3 connection of a browser.
+  Quic = 3;
+}
+
+message ClientConfig {
+  xray.common.protocol.ServerEndpoint server = 1;
+  Look look = 2;
+  // The site that Look.Quic pretends to visit.
+  string server_name = 3;
+  // Maximum size of a UDP payload.
+  uint32 mtu = 4;
+  // Bytes per second.
+  uint64 max_rate = 5;
+}
+
+message ServerConfig {
+  repeated xray.common.protocol.User users = 1;
+  uint32 mtu = 2;
+  // Bytes per second, for all users together.
+  uint64 max_rate = 3;
+  // HTTP/3 site, host:port, to which QUIC connections that do not come from a user are relayed.
+  string site = 4;
+}
