@@ -136,6 +136,47 @@ func TestFindProcessDarwinUnsupportedNetwork(t *testing.T) {
 	_, _, _, _ = FindProcess("icmp", "127.0.0.1", 0, "", 0)
 }
 
+func TestFindProcessDarwinSwappedPort(t *testing.T) {
+	conn, err := stdnet.ListenUDP("udp", &stdnet.UDPAddr{IP: stdnet.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	port := uint16(conn.LocalAddr().(*stdnet.UDPAddr).Port)
+	swapped := port<<8 | port>>8
+	if swapped == port {
+		t.Skip("this port is the same in both byte orders")
+	}
+	if pid, _, _, err := FindProcess("udp", "127.0.0.1", swapped, "", 0); err == nil && pid == os.Getpid() {
+		t.Fatalf("the socket on port %d was found for port %d", port, swapped)
+	}
+}
+
+func TestDarwinPortMatches(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  uint16
+		port uint16
+		want bool
+	}{
+		{"network byte order", darwinNtohs(4660), 4660, true},
+		{"host byte order rejected", 4660, 4660, false},
+		{"swapped port rejected", darwinNtohs(13330), 4660, false},
+		{"mdns swapped port rejected", darwinNtohs(5353), 59668, false},
+		{"zero port", 0, 0, true},
+		{"symmetric port", darwinNtohs(65535), 65535, true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := darwinPortMatches(int32(test.raw), test.port); got != test.want {
+				t.Fatalf("darwinPortMatches(%d, %d) = %v, want %v", test.raw, test.port, got, test.want)
+			}
+		})
+	}
+}
+
 func assertCurrentProcess(t *testing.T, pid int, name string, path string) {
 	t.Helper()
 
@@ -339,8 +380,8 @@ func newDarwinSocketInfo(network string, local netip.Addr, localPort uint16, rem
 	}
 	writeDarwinNativeUint32(info, darwinSocketInfoFamilyOff, uint32(unix.AF_INET))
 	info[darwinInSockInfoVFlagOff] = darwinInSockInfoIPv4
-	writeDarwinNativeUint32(info, darwinInSockInfoLPortOff, uint32(localPort))
-	writeDarwinNativeUint32(info, darwinInSockInfoFPortOff, uint32(remotePort))
+	writeDarwinNativeUint32(info, darwinInSockInfoLPortOff, uint32(darwinNtohs(localPort)))
+	writeDarwinNativeUint32(info, darwinInSockInfoFPortOff, uint32(darwinNtohs(remotePort)))
 	copyDarwinIPv4(info[darwinInSockInfoLAddrOff:darwinInSockInfoLAddrOff+16], local)
 	copyDarwinIPv4(info[darwinInSockInfoFAddrOff:darwinInSockInfoFAddrOff+16], remote)
 	return info

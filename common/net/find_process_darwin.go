@@ -242,8 +242,7 @@ func darwinSocketInfoMatchLevel(info []byte, network string, srcAddr netip.Addr,
 }
 
 func darwinPortMatches(value int32, port uint16) bool {
-	raw := uint16(value)
-	return raw == port || darwinNtohs(raw) == port
+	return darwinNtohs(uint16(value)) == port
 }
 
 func darwinNtohs(value uint16) uint16 {
