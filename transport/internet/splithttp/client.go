@@ -3,6 +3,7 @@ package splithttp
 import (
 	"bytes"
 	"context"
+	goerrors "errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -45,7 +46,7 @@ type DefaultDialerClient struct {
 }
 
 func (c *DefaultDialerClient) IsClosed() bool {
-	return c.closed.Load()
+	return c.closed.Load() || (c.ctx != nil && c.ctx.Err() != nil)
 }
 
 func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessionId string, body io.Reader, uploadOnly bool) (wrc io.ReadCloser, remoteAddr, localAddr net.Addr, err error) {
@@ -78,7 +79,9 @@ func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessio
 	go func() {
 		resp, err := c.client.Do(req)
 		if err != nil {
-			if !uploadOnly { // stream-down is enough
+			// A stream can close before response headers arrive. Only ignore
+			// the request's own cancellation, not a concurrent transport error.
+			if !uploadOnly && !goerrors.Is(err, reqCtx.Err()) {
 				c.closed.Store(true)
 				errors.LogInfoInner(ctx, err, "failed to "+method+" "+url)
 			}
