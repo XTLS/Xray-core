@@ -68,7 +68,7 @@
 - One Click
   - [xray-reality](https://github.com/sajjaddg/xray-reality), [Xray_bash_onekey](https://github.com/hello-yunshu/Xray_bash_onekey)
   - [v2ray-agent](https://github.com/mack-a/v2ray-agent), [Xray_onekey](https://github.com/wulabing/Xray_onekey)
-  - [3x-ui-auto-nginx](https://github.com/xPROMSx/3x-ui-auto-nginx)
+  - [xraykeeper](https://github.com/agentram/xraykeeper), [3x-ui-auto-nginx](https://github.com/xPROMSx/3x-ui-auto-nginx)
 - Magisk
   - [Magic_V2Ray](https://github.com/vincentng295/Magic_V2Ray)
 - Homebrew
