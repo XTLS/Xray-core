@@ -106,7 +106,7 @@ func (o *Outbound) Process(ctx context.Context, link *buf.Link) error {
 
 	sessionPolicy := o.policyManager.ForLevel(0)
 	if o.user != nil {
-		sessionPolicy := o.policyManager.ForLevel(o.user.Level)
+		sessionPolicy = o.policyManager.ForLevel(o.user.Level)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)

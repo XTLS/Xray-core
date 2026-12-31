@@ -681,16 +681,12 @@ func TestVMessGCMMux(t *testing.T) {
 			{
 				ProxySettings: serial.ToTypedMessage(&outbound.Config{
 					Multiplex: &vless.Multiplex{MaxInnerConns: 16}, // finished ones may still count
-					Receiver: &protocol.ServerEndpoint{
-						Address: net.NewIPOrDomain(net.LocalHostIP),
-						Port:    uint32(carrierPort),
-						User: &protocol.User{
-							Account: serial.ToTypedMessage(&vmess.Account{
-								Id: userID.String(),
-								SecuritySettings: &protocol.SecurityConfig{
-									Type: protocol.SecurityType_AES128_GCM,
-								},
-							}),
+					Address: net.NewIPOrDomain(net.LocalHostIP),
+					Port:    uint32(carrierPort),
+					Authinfo: &vmess.Account{
+						Id: userID.String(),
+						SecuritySettings: &protocol.SecurityConfig{
+							Type: protocol.SecurityType_AES128_GCM,
 						},
 					},
 				}),
