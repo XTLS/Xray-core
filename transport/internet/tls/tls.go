@@ -293,15 +293,17 @@ var PresetFingerprints = map[string]*utls.ClientHelloID{
 	"chrome":           &utls.HelloChrome_Auto,
 	"firefox":          &utls.HelloFirefox_Auto,
 	"safari":           &utls.HelloSafari_Auto,
-	"ios":              &utls.HelloIOS_Auto,
-	"android":          &utls.HelloAndroid_11_OkHttp,
-	"edge":             &utls.HelloEdge_Auto,
-	"360":              &utls.Hello360_Auto,
-	"qq":               &utls.HelloQQ_Auto,
 	"random":           nil,
 	"randomized":       nil,
 	"randomizednoalpn": nil,
 	"unsafe":           nil,
+
+	// These browsers are based on one of the above, their own fingerprints in uTLS are too old
+	"ios":     &utls.HelloSafari_Auto,
+	"android": &utls.HelloChrome_Auto,
+	"edge":    &utls.HelloChrome_Auto,
+	"360":     &utls.HelloChrome_Auto,
+	"qq":      &utls.HelloChrome_Auto,
 }
 
 var ModernFingerprints = map[string]*utls.ClientHelloID{
@@ -341,22 +343,8 @@ var OtherFingerprints = map[string]*utls.ClientHelloID{
 	"hellochrome_102":         &utls.HelloChrome_102,
 	"hellochrome_106_shuffle": &utls.HelloChrome_106_Shuffle,
 	"hellochrome_120":         &utls.HelloChrome_120,
-	"helloios_auto":           &utls.HelloIOS_Auto,
-	"helloios_11_1":           &utls.HelloIOS_11_1,
-	"helloios_12_1":           &utls.HelloIOS_12_1,
-	"helloios_13":             &utls.HelloIOS_13,
-	"helloios_14":             &utls.HelloIOS_14,
-	"helloandroid_11_okhttp":  &utls.HelloAndroid_11_OkHttp,
-	"helloedge_85":            &utls.HelloEdge_85,
-	"helloedge_106":           &utls.HelloEdge_106,
-	"helloedge_auto":          &utls.HelloEdge_Auto,
 	"hellosafari_16_0":        &utls.HelloSafari_16_0,
 	"hellosafari_auto":        &utls.HelloSafari_Auto,
-	"hello360_auto":           &utls.Hello360_Auto,
-	"hello360_7_5":            &utls.Hello360_7_5,
-	"hello360_11_0":           &utls.Hello360_11_0,
-	"helloqq_auto":            &utls.HelloQQ_Auto,
-	"helloqq_11_1":            &utls.HelloQQ_11_1,
 
 	// Chrome betas
 	"hellochrome_100_psk":              &utls.HelloChrome_100_PSK,
