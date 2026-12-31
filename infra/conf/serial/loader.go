@@ -5,13 +5,12 @@ import (
 	"encoding/json"
 	"io"
 
-	"github.com/ghodss/yaml"
 	"github.com/pelletier/go-toml"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/core/configpb"
 	"github.com/xtls/xray-core/infra/conf"
 	json_reader "github.com/xtls/xray-core/infra/conf/json"
-	yamlv2 "gopkg.in/yaml.v2"
+	yamlv3 "go.yaml.in/yaml/v3"
 )
 
 // DecodeJSONConfig accepts JSON with Java/Python-style comments via json_reader.Reader.
@@ -108,26 +107,25 @@ func LoadTOMLConfig(reader io.Reader) (*configpb.Config, error) {
 }
 
 // DecodeYAMLConfig reads from reader and decode the config into *conf.Config
-// using github.com/ghodss/yaml to convert yaml to json.
+// using go.yaml.in/yaml/v3 to convert yaml to json.
 func DecodeYAMLConfig(reader io.Reader) (*conf.Config, error) {
 	yamlFile, err := io.ReadAll(reader)
 	if err != nil {
 		return nil, errors.New("failed to read config file").Base(err)
 	}
 
-	jsonFile, err := yaml.YAMLToJSON(yamlFile)
-	if err != nil {
+	decoder := yamlv3.NewDecoder(bytes.NewReader(yamlFile))
+	var doc any
+	if err := decoder.Decode(&doc); err != nil && err != io.EOF {
 		return nil, errors.New("failed to convert yaml to json").Base(err)
 	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return nil, errors.New("expected a single YAML document")
+	}
 
-	// YAMLToJSON stops at the first document. Check for more when a document
-	// marker is possible, including in UTF-16 input.
-	if bytes.Contains(yamlFile, []byte("---")) || bytes.IndexByte(yamlFile, 0) >= 0 {
-		decoder := yamlv2.NewDecoder(bytes.NewReader(yamlFile))
-		var doc any
-		if err := decoder.Decode(&doc); err == nil && decoder.Decode(&doc) != io.EOF {
-			return nil, errors.New("expected a single YAML document")
-		}
+	jsonFile, err := json.Marshal(doc)
+	if err != nil {
+		return nil, errors.New("failed to convert yaml to json").Base(err)
 	}
 
 	return decodeJSON(jsonFile)
