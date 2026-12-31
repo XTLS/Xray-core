@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/common/errors"
@@ -31,6 +32,7 @@ type s3Storage struct {
 }
 
 type s3Shared struct {
+	noStartAfter         atomic.Bool
 	conns                *connPool
 	base                 url.URL
 	prefix               string
@@ -47,36 +49,25 @@ func s3Region(region string) string {
 }
 
 func ValidateS3Config(c *Config) error {
-	if c == nil || c.S3 == nil {
-		return errors.New(`service "s3" needs an "s3" object`)
+	if c == nil || c.Endpoint == "" {
+		return errors.New("S3 requires a bucket endpoint")
 	}
-	u, err := url.Parse(c.S3.Endpoint)
+	u, err := url.Parse(c.Endpoint)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
-		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(c.Endpoint, "#") || u.Opaque != "" {
 		return errors.New("S3 endpoint must be an http(s) URL without credentials, query or fragment")
 	}
 	if host, err := httpguts.PunycodeHostPort(u.Host); err != nil || !httpguts.ValidHostHeader(host) {
 		return errors.New("invalid S3 endpoint authority")
 	}
-	if !httpguts.ValidHeaderFieldValue(c.S3.Region) || strings.ContainsAny(c.S3.Region, "/, \t") {
+	if region := c.S3.GetRegion(); !httpguts.ValidHeaderFieldValue(region) || strings.ContainsAny(region, "/, \t") {
 		return errors.New("invalid S3 signing region")
 	}
-	bucket := c.S3.Bucket
-	if !validS3Name(bucket) || strings.Contains(bucket, "/") {
-		return errors.New("S3 needs a bucket name without path separators")
+	if path := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/"), "/"); strings.Contains(strings.ToLower(u.RawPath), "%2f") || (len(u.Path) > 1 && !validS3Name(path)) {
+		return errors.New("invalid S3 bucket path")
 	}
-	if !c.S3.PathStyle {
-		if net.ParseIP(u.Hostname()) != nil {
-			return errors.New("S3 virtual-hosted addressing requires a DNS endpoint")
-		}
-		// In this mode the bucket is part of the HTTP authority, not its path.
-		if strings.Trim(bucket, "abcdefghijklmnopqrstuvwxyz0123456789-.") != "" || strings.Contains(bucket, "..") ||
-			strings.HasPrefix(bucket, ".") || strings.HasSuffix(bucket, ".") {
-			return errors.New("S3 virtual-hosted addressing requires a DNS-compatible bucket name")
-		}
-	}
-	if !validS3Name(strings.TrimSuffix(c.RemoteFolder, "/")) {
-		return errors.New("S3 remoteFolder must be a nonempty relative prefix without empty, '.' or '..' components")
+	if !validS3Name(s3Prefix(c.S3)) {
+		return errors.New("invalid S3 object prefix")
 	}
 	if len(c.Secrets) < 2 || len(c.Secrets) > 3 || c.Secrets[0] == "" || c.Secrets[1] == "" {
 		return errors.New("S3 needs AccessKeyID, SecretAccessKey and optionally SessionToken in secrets")
@@ -90,6 +81,13 @@ func ValidateS3Config(c *Config) error {
 		return errors.New("invalid S3 AccessKeyID")
 	}
 	return nil
+}
+
+func s3Prefix(c *S3Config) string {
+	if c.GetPrefix() == "" {
+		return "xdrive"
+	}
+	return strings.TrimSuffix(c.Prefix, "/")
 }
 
 func validS3Name(name string) bool {
@@ -110,30 +108,11 @@ func newS3Storage(streamSettings *internet.MemoryStreamConfig, c *Config) (*s3St
 	if err := ValidateS3Config(c); err != nil {
 		return nil, err
 	}
-	base, _ := url.Parse(c.S3.Endpoint)
+	base, _ := url.Parse(c.Endpoint)
 	// Match the ASCII authority net/http transmits before using it in SigV4.
 	base.Host, _ = httpguts.PunycodeHostPort(base.Host)
-	// Encode the endpoint prefix for SigV4 without turning escaped slashes into separators.
-	segments := strings.Split(base.EscapedPath(), "/")
-	for i, segment := range segments {
-		decoded, _ := url.PathUnescape(segment)
-		segments[i] = strings.ReplaceAll(s3EscapePath(decoded), "/", "%2F")
-	}
-	base.RawPath = strings.Join(segments, "/")
-	if !strings.HasSuffix(base.RawPath, "/") {
-		base.Path += "/"
-		base.RawPath += "/"
-	}
-	if c.S3.PathStyle {
-		base.Path += c.S3.Bucket + "/"
-		base.RawPath += s3EscapePath(c.S3.Bucket) + "/"
-	} else {
-		host := c.S3.Bucket + "." + base.Hostname()
-		if base.Port() != "" {
-			host = net.JoinHostPort(host, base.Port())
-		}
-		base.Host = host
-	}
+	base.Path = strings.TrimSuffix(base.Path, "/") + "/"
+	base.RawPath = s3EscapePath(base.Path)
 	h1Hosts := new(sync.Map)
 	newClient := func(ctx context.Context) *http.Client {
 		client := newServiceClient(ctx, h1Hosts, streamSettings, driveTimeout, driveMaxInflight)
@@ -146,8 +125,8 @@ func newS3Storage(streamSettings *internet.MemoryStreamConfig, c *Config) (*s3St
 		s3Shared: &s3Shared{
 			conns:     newConnPool(c.Xmux, 0, newClient),
 			base:      *base,
-			prefix:    strings.TrimSuffix(c.RemoteFolder, "/") + "/",
-			region:    s3Region(c.S3.Region),
+			prefix:    s3Prefix(c.S3) + "/",
+			region:    s3Region(c.S3.GetRegion()),
 			accessKey: c.Secrets[0],
 			secretKey: c.Secrets[1],
 		},
@@ -421,16 +400,39 @@ type s3ListPage struct {
 	CommonPrefixes        []struct{ Prefix string }
 }
 
-func (s *s3Storage) list(ctx context.Context, prefix, delimiter string, visit func(*s3ListPage) error) error {
+func s3RejectsCursor(status int, payload []byte) bool {
+	if status == http.StatusBadRequest {
+		switch s3ErrorCode(payload) {
+		case "InvalidArgument", "InvalidRequest", "NotImplemented", "NotSupported":
+			return true
+		}
+	}
+	return status == http.StatusNotImplemented
+}
+
+func (s *s3Storage) list(ctx context.Context, prefix, delimiter, lower string, visit func(*s3ListPage) error) error {
 	query := url.Values{"list-type": {"2"}, "prefix": {prefix}, "max-keys": {"1000"}}
 	if delimiter != "" {
 		query.Set("delimiter", delimiter)
+	}
+	if lower != "" && !s.noStartAfter.Load() {
+		query.Set("start-after", prefix+lower)
 	}
 	seen := make(map[string]bool)
 	for {
 		status, payload, err := s.do(ctx, http.MethodGet, "", query, nil)
 		if err != nil {
 			return err
+		}
+		if query.Has("start-after") && s3RejectsCursor(status, payload) {
+			query.Del("start-after")
+			status, payload, err = s.do(ctx, http.MethodGet, "", query, nil)
+			if err != nil {
+				return err
+			}
+			if status == http.StatusOK {
+				s.noStartAfter.Store(true)
+			}
 		}
 		if status != http.StatusOK {
 			return s3ResponseError("LIST", status, payload)
@@ -462,27 +464,37 @@ func (s *s3Storage) list(ctx context.Context, prefix, delimiter string, visit fu
 		if !page.IsTruncated {
 			return nil
 		}
+		query.Del("start-after")
 		query.Set("continuation-token", page.NextContinuationToken)
 	}
 }
 
 func (s *s3Storage) List(ctx context.Context, prefix string) ([]Entry, error) {
+	return s.listWAL(ctx, prefix, 0)
+}
+
+func (s *s3Storage) listWAL(ctx context.Context, prefix string, next int64) ([]Entry, error) {
 	key, err := s.objectKey(prefix)
 	if err != nil {
 		return nil, err
 	}
 	key += "/"
+	// StartAfter is exclusive. The bare sequence sorts before all its suffixes.
+	var lower string
+	if next > 0 {
+		lower = walLowerBound(next)
+	}
 	seen := make(map[string]bool)
 	var entries []Entry
 	add := func(full string) {
 		rest := strings.TrimPrefix(full, key)
 		name, _, _ := strings.Cut(rest, "/")
-		if name != "" && validS3Name(name) && !seen[name] {
+		if name != "" && name >= lower && validS3Name(name) && !seen[name] {
 			seen[name] = true
 			entries = append(entries, Entry{Name: name})
 		}
 	}
-	err = s.list(ctx, key, "/", func(page *s3ListPage) error {
+	err = s.list(ctx, key, "/", lower, func(page *s3ListPage) error {
 		for _, item := range page.Contents {
 			add(item.Key)
 		}
@@ -520,7 +532,7 @@ func (s *s3Storage) Delete(ctx context.Context, name string) error {
 	}
 	prefix := key + "/"
 	keys := []string{key}
-	if err := s.list(ctx, prefix, "", func(page *s3ListPage) error {
+	if err := s.list(ctx, prefix, "", "", func(page *s3ListPage) error {
 		for _, item := range page.Contents {
 			keys = append(keys, item.Key)
 		}

@@ -319,30 +319,103 @@ func TestXDriveStreamConfig(t *testing.T) {
 	}
 }
 
+func TestXDriveRedisConfig(t *testing.T) {
+	var c XDriveConfig
+	if err := json.Unmarshal([]byte(`{"service":"db","endpoint":"redis://[::1]:6380/2","db":{"prefix":"test"},"secrets":["user","pass"]}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	built, err := c.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := built.(*xdrive.Config); r.Endpoint != "redis://[::1]:6380/2" || r.Db.GetPrefix() != "test" {
+		t.Fatal("redis settings lost")
+	}
+	for _, invalid := range []XDriveConfig{
+		{Service: "db", Endpoint: "mysql://host/db/table", DB: c.DB, Secrets: c.Secrets},
+		{Service: "db", Endpoint: c.Endpoint, DB: &XDriveDBConfig{AutoCreateTable: new(false)}, Secrets: c.Secrets},
+	} {
+		if _, err := invalid.Build(); err == nil {
+			t.Fatalf("accepted incompatible db settings for %s", invalid.Endpoint)
+		}
+	}
+	for _, addr := range []string{"", "redis://host:65536", "redis://user@host", "host", "mysql://host"} {
+		c.Endpoint = addr
+		if _, err := c.Build(); err == nil {
+			t.Fatalf("accepted endpoint %q", addr)
+		}
+	}
+}
+
+func TestXDriveS3Config(t *testing.T) {
+	for _, endpoint := range []string{"https://bucket.example.org", "https://example.org/gateway/bucket"} {
+		c := XDriveConfig{Service: "s3", Endpoint: endpoint, Secrets: []string{"access", "secret"}}
+		if _, err := c.Build(); err != nil {
+			t.Fatal(err)
+		}
+		c.Endpoint = endpoint + "/a%2Fb"
+		if _, err := c.Build(); err == nil {
+			t.Fatal("accepted encoded path separator")
+		}
+		c.Endpoint = endpoint
+		c.S3 = &XDriveS3Config{Prefix: "a/../b"}
+		if _, err := c.Build(); err == nil {
+			t.Fatal("accepted unsafe prefix")
+		}
+	}
+}
+
+func TestXDriveDBConfig(t *testing.T) {
+	var config XDriveConfig
+	if err := json.Unmarshal([]byte(`{
+		"service":"db", "endpoint":"postgres://localhost/test/objects", "secrets":["user","pass"],
+		"db":{"autoCreateTable":false}
+	}`), &config); err != nil {
+		t.Fatal(err)
+	}
+	built, err := config.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := built.(*xdrive.Config).Db
+	if built.(*xdrive.Config).Endpoint != config.Endpoint || db.AutoCreateTable == nil || db.GetAutoCreateTable() {
+		t.Fatal("database settings lost during build")
+	}
+	for _, endpoint := range []string{"", "unknown://localhost", "redis://localhost"} {
+		config.Endpoint = endpoint
+		if _, err := config.Build(); err == nil {
+			t.Fatalf("accepted unsupported endpoint %q", endpoint)
+		}
+	}
+}
+
 func TestXDriveRejectsUnknownService(t *testing.T) {
 	config := new(XDriveConfig)
 	if err := json.Unmarshal([]byte(`{"remoteFolder": "/tmp/xdrive", "service": "Dropbox"}`), config); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
-	if _, err := config.Build(); err == nil || !strings.Contains(err.Error(), `use "google-drive", "template", "s3" or "local"`) {
+	if _, err := config.Build(); err == nil || !strings.Contains(err.Error(), `use "google-drive", "template", "s3", "db" or "local"`) {
 		t.Fatalf("expected an unknown service error, got %v", err)
 	}
 }
 
 func TestXDriveGoogleDriveName(t *testing.T) {
-	for _, service := range []string{"google-drive", "Google Drive"} {
-		config := &XDriveConfig{RemoteFolder: "folder-id", Service: service, Secrets: []string{"a", "b", "c"}}
-		built, err := config.Build()
-		if err != nil {
-			t.Fatalf("%s: %v", service, err)
-		}
-		if got := built.(*xdrive.Config).Service; got != "google-drive" {
-			t.Errorf("%s: service is %q, want google-drive", service, got)
-		}
-		config = &XDriveConfig{RemoteFolder: "folder-id", Service: service, Secrets: []string{"a", "b"}}
-		if _, err := config.Build(); err == nil {
-			t.Errorf("%s: accepted two secrets", service)
-		}
+	config := &XDriveConfig{RemoteFolder: "folder-id", Service: "google-drive", Secrets: []string{"a", "b", "c"}}
+	built, err := config.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := built.(*xdrive.Config).Service; got != "google-drive" {
+		t.Errorf("service is %q, want google-drive", got)
+	}
+	config.Service = "Google Drive"
+	if _, err := config.Build(); err == nil {
+		t.Error("accepted legacy service name")
+	}
+	config.Service = "google-drive"
+	config.Secrets = config.Secrets[:2]
+	if _, err := config.Build(); err == nil {
+		t.Error("accepted two secrets")
 	}
 }
 
@@ -630,5 +703,38 @@ func TestXDriveXmux(t *testing.T) {
 	}
 	if _, err := config.Build(); err == nil {
 		t.Error("Build accepted maxConnections with maxConcurrency")
+	}
+}
+
+func TestXDriveEndpointAlias(t *testing.T) {
+	for _, service := range []string{"local", "google-drive", "template", "s3", "db"} {
+		c := XDriveConfig{Service: service, Template: json.RawMessage("{}"), Secrets: []string{"a", "b"}}
+		endpoint := "folder"
+		switch service {
+		case "db":
+			endpoint = "mysql://host/db/objects"
+		case "s3":
+			endpoint = "https://host/bucket"
+		case "google-drive":
+			c.Secrets = append(c.Secrets, "c")
+		}
+		c.RemoteFolder = endpoint
+		old, err := c.Build()
+		if err != nil || old.(*xdrive.Config).Endpoint != endpoint {
+			t.Fatalf("%s: legacy endpoint: %v", service, err)
+		}
+		c.RemoteFolder, c.Endpoint = "", endpoint
+		current, err := c.Build()
+		if err != nil || !proto.Equal(old, current) {
+			t.Fatalf("%s: aliases differ: %v", service, err)
+		}
+		c.RemoteFolder = endpoint
+		if _, err := c.Build(); err != nil {
+			t.Fatal(err)
+		}
+		c.RemoteFolder = "other"
+		if _, err := c.Build(); err == nil {
+			t.Fatalf("%s accepted conflicting endpoints", service)
+		}
 	}
 }

@@ -150,7 +150,7 @@ func newTemplateStorage(streamSettings *internet.MemoryStreamConfig, config *Con
 			}),
 			tmpl:        tmpl,
 			tokenClient: client,
-			folder:      config.RemoteFolder,
+			folder:      config.Endpoint,
 			secrets:     config.Secrets,
 		},
 		client:   client,

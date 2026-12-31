@@ -18,7 +18,7 @@ type localStorage struct {
 
 func newLocalStorage(root string) (*localStorage, error) {
 	if root == "" {
-		return nil, errors.New(`empty "remoteFolder"`)
+		return nil, errors.New(`empty "endpoint"`)
 	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, errors.New("failed to create remote folder").Base(err)

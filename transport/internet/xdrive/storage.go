@@ -61,8 +61,10 @@ func newStorage(streamSettings *internet.MemoryStreamConfig, config *Config) (*s
 	switch config.Service {
 	case "google-drive", "Google Drive":
 		owner.backend, err = newDriveStorage(streamSettings, config)
+	case "db":
+		owner.backend, err = newDBStorage(streamSettings, config)
 	case "local":
-		owner.backend, err = newLocalStorage(config.RemoteFolder)
+		owner.backend, err = newLocalStorage(config.Endpoint)
 	case "template":
 		owner.backend, err = newTemplateStorage(streamSettings, config)
 	case "s3":
@@ -88,14 +90,23 @@ func shareKey(streamSettings *internet.MemoryStreamConfig, config *Config) strin
 	stream := cmp.Or(streamSettings, &internet.MemoryStreamConfig{})
 	// JSON preserves field and element boundaries and sorts map keys.
 	profile := []any{
-		config.Service, config.RemoteFolder, config.Template, config.Secrets, config.Xmux,
+		config.Service, config.Template, config.Secrets, config.Xmux,
 		stream.SecurityType, tls.ConfigFromStreamSettings(stream), stream.SocketSettings, stream.QuicParams,
 	}
 	if stream.Destination != nil {
 		profile = append(profile, stream.Destination.String())
 	}
-	if s := config.S3; s != nil {
-		profile = append(profile, s.Endpoint, s3Region(s.Region), s.Bucket, s.PathStyle)
+	if config.Service == "db" {
+		u, options, err := parseDB(config)
+		if err != nil {
+			return ""
+		} // Invalid profiles cannot share an existing backend.
+		profile = append(profile, u.String(), u.namespace, options)
+	} else {
+		profile = append(profile, config.Endpoint)
+	}
+	if config.Service == "s3" {
+		profile = append(profile, s3Region(config.S3.GetRegion()), s3Prefix(config.S3))
 	}
 	sum := sha256.Sum256(common.Must2(json.Marshal(profile)))
 	return hex.EncodeToString(sum[:])
