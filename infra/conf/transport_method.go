@@ -534,13 +534,24 @@ func roomSize(tableSize int, min, max int32) *big.Int {
 	return sum
 }
 
+type KCPFECConfig struct {
+	Enabled            bool    `json:"enabled"`
+	Type               string  `json:"type"`
+	DataShards         *uint32 `json:"dataShards"`
+	ParityShards       *uint32 `json:"parityShards"`
+	MaxGroupDelayMs    *uint32 `json:"maxGroupDelayMs"`
+	LateRecoveryPolicy string  `json:"lateRecoveryPolicy"`
+	CountParityInCC    *bool   `json:"countParityInCC"`
+}
+
 type KCPConfig struct {
-	Mtu              *uint32 `json:"mtu"`
-	Tti              *uint32 `json:"tti"`
-	UpCap            *uint32 `json:"uplinkCapacity"`
-	DownCap          *uint32 `json:"downlinkCapacity"`
-	CwndMultiplier   *uint32 `json:"cwndMultiplier"`
-	MaxSendingWindow *uint32 `json:"maxSendingWindow"`
+	FEC              *KCPFECConfig `json:"fec"`
+	Mtu              *uint32       `json:"mtu"`
+	Tti              *uint32       `json:"tti"`
+	UpCap            *uint32       `json:"uplinkCapacity"`
+	DownCap          *uint32       `json:"downlinkCapacity"`
+	CwndMultiplier   *uint32       `json:"cwndMultiplier"`
+	MaxSendingWindow *uint32       `json:"maxSendingWindow"`
 
 	HeaderConfig json.RawMessage `json:"header"`
 	Seed         *string         `json:"seed"`
@@ -582,6 +593,32 @@ func (c *KCPConfig) Build() (proto.Message, error) {
 		return nil, errors.New("MaxSendingWindow must be at least ", config.Mtu)
 	}
 
+	if f := c.FEC; f != nil && f.Enabled {
+		v := &kcp.FECConfig{Enabled: true, Type: f.Type, DataShards: 8, ParityShards: 2, MaxGroupDelayMs: 20, LateRecoveryPolicy: f.LateRecoveryPolicy, CountParityInCc: f.CountParityInCC}
+		if v.Type == "" {
+			v.Type = "ldpc"
+		}
+		if v.LateRecoveryPolicy == "" {
+			v.LateRecoveryPolicy = "drop"
+		}
+		if f.DataShards != nil {
+			v.DataShards = *f.DataShards
+		}
+		if f.ParityShards != nil {
+			v.ParityShards = *f.ParityShards
+		}
+		if f.MaxGroupDelayMs != nil {
+			v.MaxGroupDelayMs = *f.MaxGroupDelayMs
+		}
+		if v.CountParityInCc == nil {
+			yes := true
+			v.CountParityInCc = &yes
+		}
+		config.Fec = v
+		if err := config.ValidateFEC(); err != nil {
+			return nil, err
+		}
+	}
 	return config, nil
 }
 

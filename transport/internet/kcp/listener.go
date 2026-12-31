@@ -29,11 +29,17 @@ type Listener struct {
 	config    *Config
 	reader    PacketReader
 	addConn   internet.ConnHandler
+	fec       *fecOptions
+	pending   []pendingLink
 }
 
 func NewListener(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (*Listener, error) {
 	kcpSettings := streamSettings.ProtocolSettings.(*Config)
 
+	opts, err := kcpSettings.fecOptions()
+	if err != nil {
+		return nil, err
+	}
 	if address.Family().IsDomain() && address.Domain() == "localhost" {
 		address = net.LocalHostIP
 	}
@@ -42,7 +48,7 @@ func NewListener(ctx context.Context, address net.Address, port net.Port, stream
 	}
 
 	l := &Listener{
-		ctx:      ctx,
+		ctx: ctx, fec: opts,
 		reader:   &KCPPacketReader{},
 		sessions: make(map[ConnectionID]*Connection),
 		config:   kcpSettings,
@@ -86,6 +92,11 @@ func (l *Listener) handlePackets() {
 }
 
 func (l *Listener) OnReceive(payload *buf.Buffer, src net.Destination) {
+	if l.fec != nil {
+		defer payload.Release()
+		l.receiveFEC(payload.Bytes(), src)
+		return
+	}
 	segments := l.reader.Read(payload.Bytes())
 	payload.Release()
 
@@ -128,15 +139,19 @@ func (l *Listener) OnReceive(payload *buf.Buffer, src net.Destination) {
 			RemoteAddr:   remoteAddr,
 			Conversation: conv,
 		}, writer, writer, l.config)
-		var netConn stat.Connection = conn
-		if l.tlsConfig != nil {
-			netConn = tls.Server(conn, l.tlsConfig)
-		}
-
-		l.addConn(l.ctx, netConn)
-		l.sessions[id] = conn
+		l.register(id, conn)
 	}
 	conn.Input(segments)
+}
+
+func (l *Listener) register(id ConnectionID, conn *Connection) {
+	var netConn stat.Connection = conn
+	if l.tlsConfig != nil {
+		netConn = tls.Server(conn, l.tlsConfig)
+	}
+
+	l.addConn(l.ctx, netConn)
+	l.sessions[id] = conn
 }
 
 func (l *Listener) Remove(id ConnectionID) {

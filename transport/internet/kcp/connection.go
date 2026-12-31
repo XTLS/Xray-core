@@ -198,6 +198,7 @@ type Connection struct {
 	sendingWorker   *SendingWorker
 
 	output SegmentWriter
+	fec    *fecLink
 
 	dataUpdater *Updater
 	pingUpdater *Updater
@@ -205,6 +206,10 @@ type Connection struct {
 
 // NewConnection create a new KCP connection between local and remote.
 func NewConnection(meta ConnMetadata, writer io.Writer, closer io.Closer, config *Config) *Connection {
+	return newConnection(meta, writer, closer, config, nil)
+}
+
+func newConnection(meta ConnMetadata, writer io.Writer, closer io.Closer, config *Config, link *fecLink) *Connection {
 	errors.LogInfo(context.Background(), "#", meta.Conversation, " creating connection to ", meta.RemoteAddr)
 
 	conn := &Connection{
@@ -222,6 +227,13 @@ func NewConnection(meta ConnMetadata, writer io.Writer, closer io.Closer, config
 		},
 	}
 
+	if link != nil {
+		conn.fec = link
+		link.setBudget(conn)
+		conn.closer = link
+		conn.mss = uint32(link.codec.MaxPacketSize()) - DataSegmentOverhead
+		conn.output = NewRetryableWriter(link)
+	}
 	conn.receivingWorker = NewReceivingWorker(conn)
 	conn.sendingWorker = NewSendingWorker(conn)
 
@@ -410,7 +422,7 @@ func (c *Connection) writeMultiBufferInternal(reader io.Reader) error {
 				}
 			}
 
-			if !c.sendingWorker.Push(b) {
+			if (c.fec != nil && c.fec.congested()) || !c.sendingWorker.Push(b) {
 				break
 			}
 			updatePending = true

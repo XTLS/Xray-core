@@ -6,6 +6,16 @@ option go_package = "github.com/xtls/xray-core/transport/internet/kcp";
 option java_package = "com.xray.transport.internet.kcp";
 option java_multiple_files = true;
 
+message FECConfig {
+  bool enabled = 1;
+  string type = 2;
+  uint32 data_shards = 3;
+  uint32 parity_shards = 4;
+  uint32 max_group_delay_ms = 5;
+  string late_recovery_policy = 6;
+  optional bool count_parity_in_cc = 7;
+}
+
 message Config {
   uint32 mtu = 1;
   uint32 tti = 2;
@@ -13,4 +23,5 @@ message Config {
   uint32 downlink_capacity = 4;
   uint32 cwnd_multiplier = 5;
   uint32 max_sending_window = 6;
+  FECConfig fec = 7;
 }
