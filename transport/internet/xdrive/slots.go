@@ -55,8 +55,8 @@ var (
 	errSlotPeerEnd  = errors.New("ordered peer END")
 )
 
-// Offset one is the delivery head and is never selectively acknowledged.
-// The session's slot table bounds the usable offsets.
+// SACK masks exclude the delivery head. A writer's local mask can retain an
+// already verified frame after it becomes the head, solely for byte accounting.
 type slotMask [maxConcurrency / 32]uint32
 
 func (m slotMask) has(offset int64) bool {
@@ -72,7 +72,6 @@ func (m slotMask) bounded(width int64) slotMask {
 		n := min(32, max(0, width-int64(32*i)))
 		m[i] &= (uint32(1) << n) - 1
 	}
-	m[0] &^= 1
 	return m
 }
 
@@ -87,7 +86,6 @@ func (m slotMask) shifted(delta uint64) slotMask {
 			}
 		}
 	}
-	out[0] &^= 1
 	return out
 }
 
@@ -140,6 +138,7 @@ type slotCreditPoll struct {
 
 func (a *slotCredit) boundAndValidate(last int64, depth int) bool {
 	a.Mask = a.bounded(last, depth)
+	a.Mask[0] &^= 1 // The wire cannot prove the head directly.
 	if a.Seq == -1 {
 		return a.Rate == 0 && a.Mask != (slotMask{})
 	}
@@ -172,8 +171,8 @@ type slotFrame struct {
 }
 
 type carriedCredit struct {
-	first, last   int64
-	through, rate int64
+	first, last int64
+	through     int64
 }
 
 func (f slotFrame) appendDescriptor(dst []byte) []byte {
@@ -377,10 +376,13 @@ func (w *slotWriter) writeFrame(ctx context.Context, f slotFrame) error {
 				return confirms(ack), nil
 			},
 		}
+		if f.mode == slotStream {
+			checkACK.timing = &w.putTiming
+		}
 	}
 	f.ack = slotCredit{Seq: -1}
 	if latest := w.localCredit.Load(); latest != nil {
-		f.ack = *latest
+		f.ack = w.localDelivery.sample(*latest)
 	}
 	// Frame zero can be acknowledged from the announcement without its header.
 	if f.seq > 0 && f.size > 0 && f.ack.Seq >= 0 {
@@ -420,11 +422,12 @@ type slotWriter struct {
 	first                         chan<- []byte
 	writeToken, done              chan struct{}
 	stored                        []chan struct{} // Per-slot completion, independent of cumulative receiver credit.
-	through                       []int64         // Sequence history retains both generations across a selective reuse.
+	through                       []int64         // Two laps plus the cumulative prefix used by the retained head.
 	previous                      string
 	frame                         int
 	next                          int64
-	acked, started                atomic.Int64                  // Last credited sequence; highest ordinary sequence past its slot fence.
+	acked, started                atomic.Int64 // Last credited sequence; highest ordinary sequence past its slot fence.
+	localDelivery                 deliveryRate
 	localCredit                   atomic.Pointer[slotCredit]    // Published by the local reader in delivery order.
 	frameCredit                   atomic.Pointer[slotCredit]    // Latest validated peer credit.
 	carried                       atomic.Pointer[carriedCredit] // Latest ordinary frame carrying cumulative credit.
@@ -432,7 +435,10 @@ type slotWriter struct {
 	creditPoll                    atomic.Pointer[slotCreditPoll]
 	mediaSent, mediaAcked, window int64
 	appliedRate                   int64 // Last nonzero verified delivery rate used by this direction.
-	peerRate                      int64 // Latest positive cumulative rate, including during cooldown.
+	peerRate                      int64 // Latest positive rate, including during cooldown.
+	growth                        slotWindowProbe
+	putTiming                     driveWriteTiming
+	sizingRate                    int64
 }
 
 func newSlotWriter(dir slotDirection, first chan<- []byte) *slotWriter {
@@ -440,7 +446,7 @@ func newSlotWriter(dir slotDirection, first chan<- []byte) *slotWriter {
 	w := &slotWriter{
 		slotDirection: dir, flight: semaphore.NewWeighted(limit), limit: limit,
 
-		through: make([]int64, 2*len(dir.table.Slots)),
+		through: make([]int64, 2*len(dir.table.Slots)+1),
 		input:   make(chan []byte), first: first,
 		writeToken: make(chan struct{}, 1), done: make(chan struct{}),
 		creditReady: make(chan struct{}, 1),
@@ -483,10 +489,12 @@ func (w *slotWriter) writeUntil(p []byte, deadline, closing <-chan struct{}) (in
 
 func (c *Conn) markProgress() { c.progress.Store(new(time.Now())) }
 
-func (w *slotWriter) selectiveBytes() int64 {
+// Count the writer's verified media beyond base, including the retained
+// local head. Slot reuse uses has, which intentionally excludes the head.
+func (w *slotWriter) selectiveBytes(base int64, selective slotMask) int64 {
 	var saved int64
-	base, span := w.acked.Load(), int64(len(w.through))
-	for word, mask := range w.selective {
+	span := int64(len(w.through))
+	for word, mask := range selective {
 		for ; mask != 0; mask &= mask - 1 {
 			// The head bit is reserved, so the predecessor is also in the two-lap history.
 			prev := base + int64(word*32+bits.TrailingZeros32(mask))
@@ -514,17 +522,28 @@ func (w *slotWriter) offerFrameCredit(ack slotCredit) {
 		return
 	}
 	for {
+		next := ack
 		previous := w.frameCredit.Load()
 		if previous != nil {
 			if previous.Seq > ack.Seq {
 				return
 			}
-			ack.Mask = ack.Mask.with(previous.Mask.shifted(uint64(ack.Seq) - uint64(previous.Seq)))
-			if previous.Seq == ack.Seq && previous.Mask == ack.Mask {
-				return
+			// Keep locally proven head bytes when two offers merge before the
+			// writer can apply either one. Only the incoming wire mask is clipped.
+			mask := ack.Mask.with(previous.Mask.shifted(uint64(ack.Seq) - uint64(previous.Seq)))
+			if previous.Seq == ack.Seq {
+				if previous.Mask == mask {
+					return
+				}
+				next.Mask[0] |= previous.Mask[0] & 1
+				if next.Mask != mask {
+					next.Rate = previous.Rate // Merge proof from incomparable snapshots without replacing the sample.
+				}
 			}
+			next.Mask = mask
 		}
-		if w.frameCredit.CompareAndSwap(previous, &ack) {
+		if w.frameCredit.CompareAndSwap(previous, &next) {
+			ack = next
 			break
 		}
 	}
@@ -555,11 +574,11 @@ func (w *slotWriter) readCredit(ctx context.Context) (slotCredit, error) {
 	return m.credit(), err
 }
 
-// Size the window for four seconds of delivery plus one maximum upload.
+// Size the window for five seconds of delivery plus one frame at the current ceiling.
 func (w *slotWriter) setRate(rate int64) {
 	seed := int64(min(w.segmentBytes, slotInitialFrameMax))
 	w.frame = int(min(slotMaxUploadFrame, max(slotTagBlock, cmp.Or(rate, seed))))
-	w.window = min(24<<20, max(4<<20, 4*rate+slotMaxUploadFrame))
+	w.window = min(24<<20, max(4<<20, 5*rate+int64(w.frame)))
 	w.appliedRate = rate
 }
 
@@ -576,38 +595,51 @@ func (w *slotWriter) applyCredit(ack *slotCredit) bool {
 		w.applyRate()
 		return false
 	}
-	// Only cumulative progress can apply a new nonzero delivery rate.
-	if ack.Seq > old && ack.Rate > 0 {
+	// Preserve a previously verified successor when it becomes the local
+	// head. The peer still cannot advertise or authorize reuse of the head.
+	prev := w.selective.shifted(uint64(ack.Seq) - uint64(old))
+	next := prev.with(ack.bounded(w.next-1, len(w.table.Slots)))
+	mediaAcked := w.mediaAcked
+	if ack.Seq > old {
+		mediaAcked = w.through[ack.Seq%int64(len(w.through))]
+	}
+	paid := mediaAcked + w.selectiveBytes(ack.Seq, next)
+	paidBefore := w.mediaAcked + w.selectiveBytes(old, w.selective)
+	newMedia := paid > paidBefore
+	// The first usable sample can follow an earlier media receipt with Rate 0.
+	firstRate := w.peerRate == 0 && ack.Seq > old && paid > 0
+	if ack.Rate > 0 && ack.Seq >= 0 && (newMedia || firstRate) {
 		w.peerRate = ack.Rate
 	}
+	w.selective = next
 	w.applyRate()
-	prev := w.selective
-	w.selective = prev.shifted(uint64(ack.Seq) - uint64(old)).with(ack.bounded(w.next-1, len(w.table.Slots)))
 	if ack.Seq == old && prev == w.selective {
 		return false
 	}
 	if len(w.held) > 0 {
 		w.releaseHeld(ack.Seq)
 	}
-	if ack.Seq == old {
-		return true
+	if ack.Seq != old {
+		w.acked.Store(ack.Seq)
+		w.mediaAcked = mediaAcked
+		w.markProgress()
+		errors.LogDebug(w.ctx, "xdrive credit seq ", w.next, " ack ", ack.Seq, " frame ", w.frame)
 	}
-	w.mediaAcked = w.through[ack.Seq%int64(len(w.through))]
-	w.acked.Store(ack.Seq)
-	w.markProgress()
-	errors.LogDebug(w.ctx, "xdrive credit seq ", w.next, " ack ", ack.Seq, " frame ", w.frame)
+	if newMedia {
+		w.observePaidMedia(time.Now(), paid)
+	}
 	return true
 }
 
 func (w *slotWriter) rememberCarrier(seq int64, credit slotCredit) {
 	for {
 		prior := w.carried.Load()
-		next := carriedCredit{first: seq, last: seq, through: credit.Seq, rate: credit.Rate}
+		next := carriedCredit{first: seq, last: seq, through: credit.Seq}
 		if prior != nil {
 			switch {
 			case prior.through > credit.Seq:
 				return
-			case prior.through == credit.Seq && prior.rate == credit.Rate:
+			case prior.through == credit.Seq:
 				// Repeating the same cumulative credit must not replace a receipt
 				// we already have, or hide the first carrier while it is in flight.
 				if w.carrierReceived(prior) {
@@ -617,8 +649,6 @@ func (w *slotWriter) rememberCarrier(seq int64, credit slotCredit) {
 				if next == *prior {
 					return
 				}
-			case prior.through == credit.Seq && prior.last >= seq:
-				return
 			}
 		}
 		if w.carried.CompareAndSwap(prior, &next) {
@@ -638,8 +668,7 @@ func (w *slotWriter) carrierReceived(carried *carriedCredit) bool {
 func (w *slotWriter) creditCarried(current slotCredit) bool {
 	carried := w.carried.Load()
 	// A receipt for the carrier does not show whether the peer clipped its selective bits.
-	if carried == nil || current.Mask != (slotMask{}) || carried.through < current.Seq ||
-		current.Rate != 0 && carried.rate != current.Rate {
+	if carried == nil || current.Mask != (slotMask{}) || carried.through < current.Seq {
 		return false
 	}
 	return w.carrierReceived(carried)
@@ -722,6 +751,88 @@ func (w *slotWriter) waitCredit() bool {
 	return ok
 }
 
+type slotWindowProbe struct {
+	paidAt, baselineAt, started, sampleAt  time.Time
+	baselineBytes, baselineRate            int64
+	before, sampleBytes, rate, initialRate int64
+}
+
+const slotProbeHorizon = 10 * time.Second
+
+func (w *slotWriter) observePaidMedia(now time.Time, paid int64) {
+	p := &w.growth
+	if now.Sub(p.paidAt) >= slotProbeHorizon {
+		*p = slotWindowProbe{}
+	}
+	p.paidAt = now
+	if p.baselineAt.IsZero() {
+		p.baselineAt, p.baselineBytes = now, paid
+	} else if elapsed := now.Sub(p.baselineAt); elapsed >= 2*time.Second {
+		p.baselineRate = int64(float64(paid-p.baselineBytes) / elapsed.Seconds())
+		p.baselineAt, p.baselineBytes = now, paid
+	}
+	if p.started.IsZero() {
+		return
+	}
+	if now.Sub(p.started) >= 2*slotProbeHorizon {
+		p.started = time.Time{}
+		return
+	}
+	if w.mediaAcked <= p.before {
+		return // Pre-trial receipts cannot judge this frame, including a decline.
+	}
+	if w.appliedRate < p.initialRate-p.initialRate/8 {
+		errors.LogDebug(w.ctx, "xdrive window trial stopped after rate fell to ", w.appliedRate)
+		p.started = time.Time{}
+		return
+	}
+	if p.sampleAt.IsZero() {
+		p.sampleAt, p.sampleBytes = now, paid
+		return
+	}
+	elapsed := now.Sub(p.sampleAt)
+	if elapsed < 2*time.Second {
+		return
+	}
+	turnover := float64(paid-p.sampleBytes) / elapsed.Seconds()
+	gain := turnover > float64(p.rate+p.rate/16) && w.appliedRate >= p.initialRate
+	errors.LogDebug(w.ctx, "xdrive window trial paid ", int64(turnover), " baseline ", p.rate, " gain ", gain)
+	if gain {
+		p.rate = 0 // A subsequent byte-limited round may try one more frame.
+	}
+	p.started = time.Time{}
+}
+
+// Borrow only the bytes needed to send this frame. The caller owns the
+// immediately acquired flight permit and must publish without another wait.
+func (w *slotWriter) tryWindowProbe(queued, size, charge int64, tail *[]byte) bool {
+	now := time.Now()
+	p := &w.growth
+	if !p.started.IsZero() && now.Sub(p.started) >= 2*slotProbeHorizon {
+		p.started = time.Time{}
+	}
+	// Require a measured baseline before probing. A startup filter still
+	// climbing toward the paid rate cannot establish a useful comparison.
+	rate := max(w.appliedRate, p.baselineRate)
+	if !p.started.IsZero() || now.Sub(p.paidAt) > slotProbeHorizon/2 ||
+		min(w.appliedRate, p.baselineRate) < rate-rate/4 ||
+		rate <= p.rate+p.rate/8 || queued > w.window || queued+size > 24<<20 ||
+		isClosedChan(w.closing) || w.store.cooling() || tail == nil || !w.hasTail(tail) || len(*tail) <= slotInlineLimit {
+		return false
+	}
+	if !w.flight.TryAcquire(charge) {
+		return false
+	}
+	p.started, p.before, p.rate, p.initialRate = now, w.mediaSent, rate, w.appliedRate
+	p.sampleAt = time.Time{}
+	errors.LogDebug(w.ctx, "xdrive window trial seq ", w.next, " extra ", queued+size-w.window, " rate ", p.rate)
+	return true
+}
+
+func (w *slotWriter) queuedMedia() int64 {
+	return w.mediaSent - w.mediaAcked - w.selectiveBytes(w.acked.Load(), w.selective)
+}
+
 func (w *slotWriter) takeInput(tail *[]byte, p []byte) {
 	*tail = p
 	w.load.add(time.Now(), len(p))
@@ -768,8 +879,17 @@ func (w *slotWriter) readCreditOrInput(ctx context.Context, cancel context.Cance
 	return r.credit, r.err
 }
 
-// Return the outstanding media bytes at admission, before charging this frame.
-func (w *slotWriter) admit(size, entryWindow int64, tail *[]byte) (int64, bool) {
+type slotAdmission struct {
+	queued, size int64
+	reserved     bool
+}
+
+// A minimum charge bounds the worker count as well as the total unfinished bytes.
+func (w *slotWriter) flightCharge(size int64) int64 {
+	return max(size, w.limit/int64(min(len(w.stored), 32)))
+}
+
+func (w *slotWriter) admit(size, entryWindow int64, tail *[]byte) (slotAdmission, bool) {
 	draining := size == 0 && len(w.held) != 0
 	var idleTail *[]byte
 	if draining {
@@ -781,16 +901,15 @@ func (w *slotWriter) admit(size, entryWindow int64, tail *[]byte) (int64, bool) 
 	var retryAt time.Time
 	for w.ctx.Err() == nil {
 		w.applyCredit(w.frameCredit.Load())
-		queued := w.mediaSent - w.mediaAcked - w.selectiveBytes()
+		queued := w.queuedMedia()
 		acked := w.acked.Load()
-		// A target reduction applies to the next frame. The slot fence still applies.
-		limit := max(w.window, entryWindow, size)
 		if draining && len(w.held) == 0 {
-			return queued, true
+			return slotAdmission{queued: queued, size: size}, true
 		}
 		// Position i in this lap can only replace the same position in the previous lap.
 		offset := w.next - acked - depth
-		if !draining && (!media || queued+size <= limit) {
+		// The already formed frame retains its entry allowance during a drop.
+		if !draining && (!media || queued+size <= max(w.window, entryWindow)) {
 			eligible := offset <= 0
 			if !eligible && size > 0 && depth >= 32 && offset <= depth {
 				eligible = w.selective.has(offset)
@@ -803,7 +922,18 @@ func (w *slotWriter) admit(size, entryWindow int64, tail *[]byte) (int64, bool) 
 				}
 			}
 			if eligible {
-				return queued, true
+				return slotAdmission{queued: queued, size: size}, true
+			}
+		} else if media && offset <= 0 && len(w.held) == 0 {
+			prior := w.stored[w.next%depth]
+			if prior == nil || isClosedChan(prior) {
+				// Use remaining current credit before trying to borrow any.
+				if room := w.window - queued; tail != nil && room > slotInlineLimit {
+					return slotAdmission{queued: queued, size: room}, true
+				}
+				if w.tryWindowProbe(queued, size, w.flightCharge(size), tail) {
+					return slotAdmission{queued: queued, size: size, reserved: true}, true
+				}
 			}
 		}
 		// A blocked frame can read W1 immediately. Only retries wait.
@@ -812,7 +942,7 @@ func (w *slotWriter) admit(size, entryWindow int64, tail *[]byte) (int64, bool) 
 				select {
 				case p := <-w.input:
 					w.takeInput(idleTail, p)
-					return queued, true
+					return slotAdmission{queued: queued, size: size}, true
 				case <-w.closing:
 				case <-w.ctx.Done():
 				case <-time.After(delay):
@@ -833,7 +963,7 @@ func (w *slotWriter) admit(size, entryWindow int64, tail *[]byte) (int64, bool) 
 		cancel()
 		if isAuthError(err) || err == errCredit || err == errDriveScope {
 			w.fail(err)
-			return 0, false
+			return slotAdmission{}, false
 		}
 		if err == nil {
 			// Give lost-write recovery the same verified selective credit as the normal writer.
@@ -841,7 +971,7 @@ func (w *slotWriter) admit(size, entryWindow int64, tail *[]byte) (int64, bool) 
 		}
 		if idleTail != nil && len(*idleTail) != 0 {
 			w.applyCredit(w.frameCredit.Load())
-			return queued, w.ctx.Err() == nil
+			return slotAdmission{queued: queued, size: size}, w.ctx.Err() == nil
 		}
 		if interrupted && w.applyCredit(w.frameCredit.Load()) {
 			retryAt = time.Time{}
@@ -856,7 +986,7 @@ func (w *slotWriter) admit(size, entryWindow int64, tail *[]byte) (int64, bool) 
 			w.fail(errors.New("timed out waiting for receiver watermark").Base(err))
 		}
 	}
-	return 0, false
+	return slotAdmission{}, false
 }
 
 func (w *slotWriter) publish(f slotFrame, credit time.Duration) {
@@ -877,17 +1007,39 @@ func (w *slotWriter) publish(f slotFrame, credit time.Duration) {
 }
 
 func (w *slotWriter) submit(data []byte, entryWindow int64, tail *[]byte) {
-	size := int64(len(data))
+	requested := int64(len(data))
 	start := time.Now()
-	// A minimum charge bounds the worker count as well as the total unfinished bytes.
-	charge := max(size, w.limit/int64(min(len(w.stored), 32)))
-	queued, ok := w.admit(size, entryWindow, tail)
-	if !ok {
-		return
+	var size, charge, queued int64
+	for {
+		admission, ok := w.admit(requested, entryWindow, tail)
+		if !ok {
+			return
+		}
+		size, queued = admission.size, admission.queued
+		charge = w.flightCharge(size)
+		if admission.reserved {
+			break
+		}
+		if w.flight.Acquire(w.ctx, charge) != nil {
+			return
+		}
+		// Recheck byte credit after waiting for a worker. A partial frame
+		// uses only current credit, even if the earlier full frame had a grace allowance.
+		w.applyCredit(w.frameCredit.Load())
+		queued = w.queuedMedia()
+		limit := w.window
+		if size == requested {
+			limit = max(limit, entryWindow)
+		}
+		held := len(w.held) != 0 && w.held[len(w.held)-1].seq == w.next
+		if held || size <= slotInlineLimit || queued+size <= limit {
+			break
+		}
+		w.flight.Release(charge)
 	}
-
-	if w.flight.Acquire(w.ctx, charge) != nil {
-		return
+	if size < requested {
+		*tail = append(bytes.Clone(data[size:]), (*tail)...)
+		data = data[:size:size]
 	}
 	credit := time.Since(start)
 	f := slotFrame{seq: w.next, mode: slotInline, data: data, size: len(data), previous: w.previous}
@@ -952,7 +1104,41 @@ func (l *inputLoad) add(now time.Time, n int) {
 
 func bulkRate(bytesPerSecond int64) float64 {
 	const low, high = 340_000, 820_000
-	return 6 - 2*float64(min(high, max(low, bytesPerSecond))-low)/(high-low)
+	return 9 - 5*float64(min(high, max(low, bytesPerSecond))-low)/(high-low)
+}
+
+// Refill the PUTs this direction can actually service. Delivery Rate remains
+// the input to W; available credit can fund a larger body than Rate alone.
+func (w *slotWriter) bulkFrame() int {
+	sample := w.putTiming.sample.Load()
+	if sample == nil || time.Since(sample.at) >= slotProbeHorizon ||
+		w.appliedRate == 0 || time.Since(w.growth.paidAt) >= slotProbeHorizon {
+		w.sizingRate = 0
+		return w.frame
+	}
+	permits := w.store.permits[mediaLane]
+	free := cap(permits) - len(permits)
+	active := int(w.putTiming.active.Load())
+	places := free + active
+	if places == 0 {
+		return w.frame
+	}
+	queued := w.queuedMedia()
+	// Do not shrink because the local writer is full. When the byte window
+	// instead fills with free PUT capacity, paid delivery can set a lower reference.
+	if w.appliedRate > w.sizingRate || free > 0 && queued >= w.window {
+		w.sizingRate = w.appliedRate
+	}
+	elapsed := sample.elapsed.Seconds()
+	n := min(bulkRate(w.sizingRate), float64(places)/elapsed)
+	floor := int(min(slotMaxUploadFrame, math.Ceil(float64(w.sizingRate)/n)))
+	if free == 0 {
+		return max(w.frame, floor)
+	}
+	parallel := max(1, int(math.Ceil(n*elapsed)))
+	share := max(int64(0), w.window-queued) / int64(parallel)
+	frame := max(int64(slotInlineLimit+1), int64(floor), share)
+	return int(min(slotMaxUploadFrame, frame))
 }
 
 func (w *slotWriter) gather(buf []byte, submitted time.Time) ([]byte, []byte) {
@@ -970,13 +1156,15 @@ func (w *slotWriter) gather(buf []byte, submitted time.Time) ([]byte, []byte) {
 	if w.mediaSent > w.mediaAcked || w.peerRate != w.appliedRate {
 		w.applyCredit(w.frameCredit.Load())
 	}
-	limit := w.frame
+	limit := w.bulkFrame()
 	if len(buf) >= limit {
 		return buf[:limit:limit], buf[limit:]
 	}
 	now := time.Now()
-	high := now.Before(w.load.through) || w.mediaSent-w.mediaAcked > w.selectiveBytes()
-	bulkGap := time.Duration(math.Ceil(float64(time.Second) / bulkRate(w.appliedRate)))
+	high := now.Before(w.load.through) || w.queuedMedia() > 0
+	// Before a media receipt, use the 10 Mbit/s estimate only for gathering.
+	const startupRate = 10_000_000 / 8
+	bulkGap := time.Duration(math.Ceil(float64(time.Second) / bulkRate(cmp.Or(w.appliedRate, startupRate))))
 	bulkDue := submitted.Add(bulkGap)
 	due := now.Add(2 * time.Millisecond)
 	// A single description can use the short deadline during the bulk hold.
@@ -1032,6 +1220,10 @@ func (w *slotWriter) run() {
 			}
 		}
 	}
+	// A reserved write cannot complete until this writer applies its slot credit.
+	if len(w.held) != 0 {
+		w.waitCredit()
+	}
 	for _, done := range w.stored {
 		if done != nil {
 			<-done
@@ -1049,7 +1241,7 @@ func (w *slotWriter) Close() error {
 
 // Workers discover descriptions independently; only run delivers bytes and advances the head.
 type slotReader struct {
-	delivery       deliveryRate
+	delivery       *deliveryRate
 	requestThrough atomic.Int64 // highest requested frame plus one
 	slotDirection
 	writer                       *slotWriter
@@ -1082,7 +1274,7 @@ func newSlotReader(dir slotDirection, first []byte, writer *slotWriter) *slotRea
 		slotDirection: dir, hints: make([]atomic.Pointer[slotFrame], len(dir.table.Slots)),
 		delayedPolls: make([]atomic.Pointer[slotPollWait], len(dir.table.Slots)),
 		ch:           make(chan []byte, 2), wake: signal.NewNotifier(), ack: signal.NewNotifier(),
-		writer: writer, credit: &writer.localCredit,
+		writer: writer, credit: &writer.localCredit, delivery: &writer.localDelivery,
 	}
 	credit := &slotCredit{Seq: -1}
 	r.activeAt.Store(time.Now().UnixNano())
@@ -1180,10 +1372,11 @@ func (r *slotReader) readFrame(ctx context.Context, j *readSlot, f slotFrame, st
 	}
 	started := time.Now()
 	ctx = context.WithValue(ctx, mediaHeadKey{}, j.ahead.Done())
-	err := r.store.readFrameStream(ctx, r.table.Slots[f.seq%int64(len(r.table.Slots))], f, body, &r.verified)
+	err := r.store.readFrameStream(ctx, r.table.Slots[f.seq%int64(len(r.table.Slots))], f, body, &r.verified, func(size int) {
+		r.delivery.observe(time.Now(), size)
+	})
 	errors.LogDebug(ctx, "xdrive read seq ", f.seq, " bytes ", f.size, " find ", found.Sub(start), " budget ", started.Sub(found), " body ", time.Since(started), " err ", err)
 	if err == nil {
-		r.delivery.observe(time.Now(), f.size)
 		r.confirmRead(f.seq)
 		advance(&r.verified, f.seq)
 	}
@@ -1223,6 +1416,7 @@ func (r *slotReader) fetch(ctx context.Context, seq int64, j *readSlot) error {
 				}
 			}
 			entry.CompareAndSwap(poll, nil)
+			delay = 0
 			continue
 		}
 		active := time.Since(time.Unix(0, r.activeAt.Load())) < r.eagerWindow
@@ -1333,12 +1527,12 @@ func (r *slotReader) fetch(ctx context.Context, seq int64, j *readSlot) error {
 	return ctx.Err()
 }
 
-// Two first-order filters in series. Count each verified frame once, including
-// out-of-order frames. Sampling the estimate adds no bytes and does not reset its age.
+// Apply one exponential filter to new verified payload bytes. Sampling adds
+// no bytes and does not reset the age of the estimate.
 type deliveryRate struct {
 	mu          sync.Mutex
 	first, last time.Time
-	fast, slow  float64 // bytes per second
+	rate        float64 // bytes per second
 }
 
 func (d *deliveryRate) observe(now time.Time, size int) int64 {
@@ -1351,21 +1545,27 @@ func (d *deliveryRate) observe(now time.Time, size int) int64 {
 	}
 	if d.last.IsZero() || now.Sub(d.last) >= 5*tau {
 		if size > 0 {
-			d.first, d.last, d.fast, d.slow = now, now, float64(size)/tau.Seconds(), 0
+			d.first, d.last, d.rate = now, now, float64(size)/tau.Seconds()
 		}
 		return 0
 	}
 	x := float64(now.Sub(d.last)) / float64(tau)
-	decay := math.Exp(-x)
-	slow := decay * (d.slow + x*d.fast)
+	rate := math.Exp(-x) * d.rate
 	if size > 0 {
-		d.fast = decay*d.fast + float64(size)/tau.Seconds()
-		d.last, d.slow = now, slow
+		rate += float64(size) / tau.Seconds()
+		d.last, d.rate = now, rate
 	}
 	if now.Sub(d.first) < tau {
 		return 0
 	}
-	return int64(min(slow, slotMaxFrame*maxConcurrency))
+	return int64(min(rate, slotMaxFrame*maxConcurrency))
+}
+
+func (d *deliveryRate) sample(credit slotCredit) slotCredit {
+	if credit.Seq >= 0 {
+		credit.Rate = d.observe(time.Now(), 0)
+	}
+	return credit
 }
 
 func (r *slotReader) confirmRead(n int64) {
@@ -1416,7 +1616,7 @@ func (r *slotReader) ackLoop(live context.Context, writerDone <-chan struct{}) {
 		if r.writer.creditCarried(current) {
 			continue
 		}
-		description, _ := json.Marshal(current.watermark())
+		description, _ := json.Marshal(r.delivery.sample(current).watermark())
 		errors.LogDebug(ctx, "xdrive watermark write seq ", current.Seq)
 		err := r.store.writeFile(ctx, r.table.Watermark, name, driveFile{Description: string(description)}, nil, nil, nil)
 		if context.Cause(live) == errSlotPeerEnd {
@@ -1474,13 +1674,12 @@ func (r *slotReader) run(writerDone <-chan struct{}) {
 		if ctx.Err() != nil {
 			return
 		}
-		rate := r.delivery.observe(time.Now(), 0)
 		for {
 			prev := r.credit.Load()
 			credit := *prev
 			credit.Mask = credit.Mask.shifted(1)
+			credit.Mask[0] &^= 1
 			credit.Seq++
-			credit.Rate = rate
 			if r.credit.CompareAndSwap(prev, &credit) {
 				break
 			}

@@ -198,6 +198,8 @@ type Listener struct {
 type seenAnnouncement struct {
 	first, last time.Time
 	warned      bool
+	invalidID   string
+	retryAt     time.Time
 	accepted    *acceptedAnnouncement
 }
 
@@ -243,11 +245,14 @@ func Serve(ctx context.Context, address net.Address, port net.Port, streamSettin
 func (l *Listener) acceptLoop(logCtx context.Context) {
 	delay := l.minPollInterval
 	active := time.Now()
+	var warnedAuth bool
 	for {
 		accepted, err := l.acceptPending(logCtx)
-		if err != nil && !isAuthError(err) {
+		auth := isAuthError(err)
+		if err != nil && l.ctx.Err() == nil && !(auth && warnedAuth) {
 			errors.LogWarningInner(logCtx, err, "failed to list sessions")
 		}
+		warnedAuth = auth
 		if accepted {
 			active = time.Now()
 		}
@@ -285,11 +290,20 @@ func (l *Listener) acceptPending(logCtx context.Context) (bool, error) {
 		expires := a.first.Add(l.sessionTTL)
 		_, handled := l.handled[id]
 		if !handled && time.Now().Before(expires) {
+			if !a.retryAt.IsZero() && a.invalidID == listed.driveID && time.Now().Before(a.retryAt) {
+				l.announcements[listed.Name] = a
+				continue
+			}
 			conn, err := l.accept(logCtx, id, listed, expires)
 			if conn == nil && err != errAnnouncementClaimed {
 				if err != nil && !a.warned {
 					errors.LogWarningInner(logCtx, err, "failed to accept the announcement of session ", id)
 					a.warned = true
+				}
+				if err == errInvalidAnnouncement {
+					a.invalidID = listed.driveID
+					// A later listing or media read can still observe a valid copy.
+					a.retryAt = time.Now().Add(2 * time.Second)
 				}
 				if _, refused := err.(refusedPayload); !refused {
 					l.announcements[listed.Name] = a
