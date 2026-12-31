@@ -681,8 +681,8 @@ func TestVMessGCMMux(t *testing.T) {
 			{
 				ProxySettings: serial.ToTypedMessage(&outbound.Config{
 					Multiplex: &vless.Multiplex{MaxInnerConns: 16}, // finished ones may still count
-					Address: net.NewIPOrDomain(net.LocalHostIP),
-					Port:    uint32(carrierPort),
+					Address:   net.NewIPOrDomain(net.LocalHostIP),
+					Port:      uint32(carrierPort),
 					Authinfo: &vmess.Account{
 						Id: userID.String(),
 						SecuritySettings: &protocol.SecurityConfig{
