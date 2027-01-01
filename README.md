@@ -71,6 +71,7 @@
   - [xraykeeper](https://github.com/agentram/xraykeeper), [3x-ui-auto-nginx](https://github.com/xPROMSx/3x-ui-auto-nginx)
 - Magisk
   - [Magic_V2Ray](https://github.com/vincentng295/Magic_V2Ray)
+  - [Passwall Android](https://github.com/Incognito-Coder/passwall-android)
 - Homebrew
   - `brew install xray`
 
