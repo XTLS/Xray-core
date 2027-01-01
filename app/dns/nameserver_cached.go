@@ -3,6 +3,7 @@ package dns
 import (
 	"context"
 	go_errors "errors"
+	"sync"
 	"time"
 
 	"github.com/xtls/xray-core/app/dns/types"
@@ -44,7 +45,8 @@ func queryIP(ctx context.Context, s CachedNameserver, domain string, option dns.
 		errors.LogDebug(ctx, "DNS cache is disabled. Querying IP for ", fqdn, " at ", cache.name)
 	}
 
-	return fetch(ctx, s, fqdn, option)
+	res := fetch(ctx, s, fqdn, option)
+	return res.ips, res.ttl, res.error
 }
 
 func pull(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOption) {
@@ -59,7 +61,7 @@ func pull(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOpt
 	fetch(nctx, s, fqdn, option)
 }
 
-func fetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOption) ([]net.IP, uint32, error) {
+func fetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOption) result {
 	key := fqdn
 	switch {
 	case option.IPv4Enable && option.IPv6Enable:
@@ -82,20 +84,43 @@ func fetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOp
 	})
 	select {
 	case <-ctx.Done():
-		return nil, 0, ctx.Err()
+		return result{error: ctx.Err()}
 	case res := <-ch:
-		ret := res.Val.(result)
-		return ret.ips, ret.ttl, ret.error
+		return res.Val.(result)
 	}
 }
 
 type result struct {
+	record
 	ips []net.IP
 	ttl uint32
 	error
 }
 
-func doFetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOption) result {
+func fetchRecords(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOption) (*IPRecord, *IPRecord, []error) {
+	// Keep the dual-stack flight, but share each DoH POST with single-family
+	// lookups. Merge the original records only after both responses arrive.
+	if _, ok := s.(*DoHNameServer); ok && option.IPv4Enable && option.IPv6Enable {
+		var rec record
+		if cache := s.getCacheController(); !cache.disableCache {
+			if hit := cache.findRecords(fqdn); hit != nil {
+				rec = *hit
+			}
+		}
+		now := time.Now()
+		var wg sync.WaitGroup
+		if rec.A == nil || !rec.A.Expire.After(now) {
+			wg.Go(func() {
+				rec.A = fetch(ctx, s, fqdn, dns.IPOption{IPv4Enable: true}).A
+			})
+		}
+		if rec.AAAA == nil || !rec.AAAA.Expire.After(now) {
+			rec.AAAA = fetch(ctx, s, fqdn, dns.IPOption{IPv6Enable: true}).AAAA
+		}
+		wg.Wait()
+		return rec.A, rec.AAAA, nil
+	}
+
 	sub4, sub6 := s.getCacheController().registerSubscribers(fqdn, option)
 	defer closeSubscribers(sub4, sub6)
 
@@ -115,7 +140,6 @@ func doFetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IP
 		}
 	}
 
-	start := time.Now()
 	s.sendQuery(ctx, noResponseErrCh, fqdn, option)
 
 	rec4, err4 := onEvent(sub4)
@@ -129,6 +153,12 @@ func doFetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IP
 		errs = append(errs, err6)
 	}
 
+	return rec4, rec6, errs
+}
+
+func doFetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOption) result {
+	start := time.Now()
+	rec4, rec6, errs := fetchRecords(ctx, s, fqdn, option)
 	ips, ttl, err := merge(option, rec4, rec6, errs...)
 	var rTTL uint32
 	if ttl > 0 {
@@ -140,7 +170,7 @@ func doFetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IP
 	}
 
 	log.Record(&log.DNSLog{Server: s.getCacheController().name, Domain: fqdn, Result: ips, Status: log.DNSQueried, Elapsed: time.Since(start), Error: err})
-	return result{ips, rTTL, err}
+	return result{record{rec4, rec6}, ips, rTTL, err}
 }
 
 func merge(option dns.IPOption, rec4 *IPRecord, rec6 *IPRecord, errs ...error) ([]net.IP, int32, error) {

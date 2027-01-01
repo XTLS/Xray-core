@@ -1,9 +1,15 @@
 package dns
 
 import (
+	"bytes"
+	"io"
 	"math/rand"
+	"net/http"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -190,4 +196,75 @@ func TestFqdn(t *testing.T) {
 			}
 		})
 	}
+}
+
+type dohTestTransport struct{ posts atomic.Int32 }
+
+func (tr *dohTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	tr.posts.Add(1)
+
+	var m dns.Msg
+	common.Must(m.Unpack(common.Must2(io.ReadAll(req.Body))))
+	time.Sleep(time.Second) // Virtual time advances once all lookups are blocked.
+	m.Response = true
+	rr := "60 IN A 192.0.2.1"
+	if m.Question[0].Qtype == dns.TypeAAAA {
+		rr = "30 IN AAAA 2001:db8::1"
+		if m.Question[0].Name == "staggered.test." {
+			time.Sleep(2 * time.Second)
+			rr = "90 IN AAAA 2001:db8::1"
+		}
+	}
+	m.Answer = []dns.RR{common.Must2(dns.NewRR(m.Question[0].Name + " " + rr))}
+	body := bytes.NewReader(common.Must2(m.Pack()))
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+}
+
+func TestDoHOverlappingLookups(t *testing.T) {
+	s := NewDoHNameServer(&url.URL{Host: "dns.test"}, nil, false, false, false, 0, nil)
+	synctest.Test(t, func(t *testing.T) {
+		defer s.Close()
+		tr := new(dohTestTransport)
+		s.httpClient.Transport = tr
+		a := dns_feature.IPOption{IPv4Enable: true}
+		both := dns_feature.IPOption{IPv4Enable: true, IPv6Enable: true}
+		lookup := func(name string, opt dns_feature.IPOption, n int, ttl uint32) {
+			t.Helper()
+			ips, got, err := s.QueryIP(t.Context(), name, opt)
+			if err != nil || len(ips) != n || got != ttl {
+				t.Errorf("%s %v: got %v, TTL %d, error %v", name, opt, ips, got, err)
+			}
+		}
+		checkPosts := func(want int32) {
+			t.Helper()
+			synctest.Wait()
+			if got := tr.posts.Swap(0); got != want {
+				t.Errorf("sent %d POSTs, want %d", got, want)
+			}
+		}
+
+		go lookup("mixed.test", a, 1, 60)
+		go lookup("mixed.test", dns_feature.IPOption{IPv6Enable: true}, 1, 30)
+		lookup("mixed.test", both, 2, 30)
+		checkPosts(2)
+
+		// AAAA has expired, but A still has 29 seconds left after the refresh.
+		time.Sleep(30 * time.Second)
+		lookup("mixed.test", both, 2, 29)
+		checkPosts(1)
+
+		lookup("partial.test", a, 1, 60)
+		checkPosts(1)
+		lookup("partial.test", both, 2, 30)
+		checkPosts(1)
+
+		// With caching disabled the second caller must still join the dual-stack
+		// query after A completes. Its TTL ages while waiting for AAAA.
+		s.cacheController.disableCache = true
+		go lookup("staggered.test", both, 2, 58)
+		time.Sleep(2 * time.Second)
+		lookup("staggered.test", both, 2, 58)
+		checkPosts(2)
+	})
 }
