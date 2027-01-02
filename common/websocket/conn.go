@@ -295,9 +295,9 @@ func (c *Conn) writeFrame(op byte, mb buf.MultiBuffer, size int) (buf.MultiBuffe
 	return mb, nil
 }
 
-// Close sends a close frame without a status, like browsers do. The socket of a server stays open until the client has
-// sent its one too, or nothing for a minute: what comes to a closed socket, like a PING, resets the connection, and the
-// client loses what is still on its way.
+// Close sends a close frame without a status, like browsers do. The socket stays open until the peer has sent its one
+// too, or nothing for a minute: what comes to a closed socket, like a PING, resets the connection, and the peer loses
+// what is still on its way.
 func (c *Conn) Close() error {
 	timer := time.AfterFunc(time.Minute, func() { c.Conn.Close() })
 	if !c.closing.CompareAndSwap(nil, timer) {
@@ -305,7 +305,7 @@ func (c *Conn) Close() error {
 		return nil
 	}
 	defer time.AfterFunc(5*time.Second, func() { c.Conn.Close() }).Stop()
-	if _, err := c.writeFrame(opClose, nil, 0); err != nil || c.client || c.ended.Load() {
+	if _, err := c.writeFrame(opClose, nil, 0); err != nil || c.ended.Load() {
 		timer.Stop()
 		return c.Conn.Close()
 	}
@@ -313,7 +313,8 @@ func (c *Conn) Close() error {
 		c.reading.Lock()
 		defer c.reading.Unlock()
 		for b := make([]byte, 1024); !c.ended.Load(); {
-			if _, err := c.read(b); err != nil {
+			n, err := c.read(b)
+			if err != nil || n > 0 && c.client { // a client that cancels a download doesn't take the rest of it
 				break
 			}
 		}
