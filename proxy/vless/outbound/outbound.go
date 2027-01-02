@@ -314,8 +314,8 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 	}
 
 	sessionPolicy := h.policyManager.ForLevel(0)
-	if request.User != nil {
-		sessionPolicy = h.policyManager.ForLevel(request.User.Level)
+	if h.user != nil {
+		sessionPolicy = h.policyManager.ForLevel(h.user.Level)
 	}
 	timer = signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 
