@@ -285,13 +285,13 @@ func (list *PortList) UnmarshalJSON(data []byte) error {
 
 type User struct {
 	EmailString string `json:"email"`
-	LevelByte   byte   `json:"level"`
+	LevelInt    uint32 `json:"level"`
 }
 
 func (v *User) Build() *protocol.User {
 	return &protocol.User{
 		Email: v.EmailString,
-		Level: uint32(v.LevelByte),
+		Level: v.LevelInt,
 	}
 }
 

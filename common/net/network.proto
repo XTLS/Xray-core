@@ -13,6 +13,3 @@ enum Network {
   UDP = 3;
   UNIX = 4;
 }
-
-// NetworkList is a list of Networks.
-message NetworkList { repeated Network network = 1; }

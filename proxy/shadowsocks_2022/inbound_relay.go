@@ -95,7 +95,7 @@ func NewRelayServer(ctx context.Context, config *RelayServerConfig) (*RelayInbou
 		i.destinations[hash] = &relayDest{
 			destination: net.TCPDestination(d.Address.AsAddress(), net.Port(d.Port)),
 			email:       d.Email,
-			level:       uint32(d.Level),
+			level:       d.Level,
 			blockCipher: destBlock,
 		}
 	}

@@ -11,7 +11,6 @@ import (
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/log"
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/proxy/freedom"
 	"github.com/xtls/xray-core/transport/internet"
 	"google.golang.org/protobuf/proto"
@@ -198,13 +197,11 @@ func (c *FreedomConfig) Build() (proto.Message, error) {
 			return nil, errors.New("invalid redirect port: ", c.Redirect, ": ", err).Base(err)
 		}
 		config.DestinationOverride = &freedom.DestinationOverride{
-			Server: &protocol.ServerEndpoint{
-				Port: uint32(port),
-			},
+			Port: uint32(port),
 		}
 
 		if len(host) > 0 {
-			config.DestinationOverride.Server.Address = xnet.NewIPOrDomain(xnet.ParseAddress(host))
+			config.DestinationOverride.Address = xnet.NewIPOrDomain(xnet.ParseAddress(host))
 		}
 	}
 

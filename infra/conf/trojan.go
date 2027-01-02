@@ -21,7 +21,7 @@ import (
 type TrojanClientConfig struct {
 	Address  Address `json:"address"`
 	Port     uint16  `json:"port"`
-	Level    byte    `json:"level"`
+	Level    uint32  `json:"level"`
 	Email    string  `json:"email"`
 	Password string  `json:"password"`
 
@@ -35,8 +35,6 @@ func (c *TrojanClientConfig) Build() (proto.Message, error) {
 	}
 	errors.PrintNonRemovalDeprecatedFeatureWarning("Trojan (with no Flow, etc.)", "VLESS with Flow & Seed")
 
-	config := &trojan.ClientConfig{}
-
 	if c.Port == 0 {
 		return nil, errors.New("Invalid Trojan port.")
 	}
@@ -44,15 +42,15 @@ func (c *TrojanClientConfig) Build() (proto.Message, error) {
 		return nil, errors.New("Trojan password is not specified.")
 	}
 
-	config.Server = &protocol.ServerEndpoint{
+	config := &trojan.ClientConfig{
 		Address: c.Address.Build(),
 		Port:    uint32(c.Port),
+		Authinfo: &trojan.Account{
+			Password: c.Password,
+		},
 		User: &protocol.User{
-			Level: uint32(c.Level),
+			Level: c.Level,
 			Email: c.Email,
-			Account: serial.ToTypedMessage(&trojan.Account{
-				Password: c.Password,
-			}),
 		},
 	}
 
@@ -72,7 +70,7 @@ type TrojanInboundFallback struct {
 // TrojanUserConfig is user configuration
 type TrojanUserConfig struct {
 	Password string `json:"password"`
-	Level    byte   `json:"level"`
+	Level    uint32 `json:"level"`
 	Email    string `json:"email"`
 }
 
@@ -99,7 +97,7 @@ func (c *TrojanServerConfig) Build() (proto.Message, error) {
 		rawUser := c.Users[idx]
 
 		config.Users[idx] = &protocol.User{
-			Level: uint32(rawUser.Level),
+			Level: rawUser.Level,
 			Email: rawUser.Email,
 			Account: serial.ToTypedMessage(&trojan.Account{
 				Password: rawUser.Password,

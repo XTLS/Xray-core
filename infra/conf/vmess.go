@@ -44,13 +44,13 @@ func (a *VMessAccount) Build() *vmess.Account {
 }
 
 type VMessDefaultConfig struct {
-	Level byte `json:"level"`
+	Level uint32 `json:"level"`
 }
 
 // Build implements Buildable
 func (c *VMessDefaultConfig) Build() *inbound.DefaultConfig {
 	config := new(inbound.DefaultConfig)
-	config.Level = uint32(c.Level)
+	config.Level = c.Level
 	return config
 }
 
@@ -126,28 +126,28 @@ func (c *VMessOutboundConfig) Build() (proto.Message, error) {
 	if err != nil {
 		return nil, err
 	}
-	config := &outbound.Config{Multiplex: multiplex}
 
 	uid, err := uuid.ParseString(c.ID)
 	if err != nil {
 		return nil, err
 	}
 
-	account := &VMessAccount{
+	vmessAuth := &VMessAccount{
 		ID:          uid.String(),
 		Security:    c.Security,
 		Experiments: c.Experiments,
 	}
-	spec := &protocol.ServerEndpoint{
-		Address: c.Address.Build(),
-		Port:    uint32(c.Port),
+
+	config := &outbound.Config{
+		Address:   c.Address.Build(),
+		Port:      uint32(c.Port),
+		Authinfo:  vmessAuth.Build(),
+		Multiplex: multiplex,
 		User: &protocol.User{
-			Level:   c.Level,
-			Email:   c.Email,
-			Account: serial.ToTypedMessage(account.Build()),
+			Level: c.Level,
+			Email: c.Email,
 		},
 	}
 
-	config.Receiver = spec
 	return config, nil
 }

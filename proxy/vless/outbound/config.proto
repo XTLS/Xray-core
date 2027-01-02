@@ -6,10 +6,14 @@ option go_package = "github.com/xtls/xray-core/proxy/vless/outbound";
 option java_package = "com.xray.proxy.vless.outbound";
 option java_multiple_files = true;
 
-import "common/protocol/server_spec.proto";
+import "common/net/address.proto";
+import "common/protocol/user.proto";
 import "proxy/vless/account.proto";
 
 message Config {
-  xray.common.protocol.ServerEndpoint vnext = 1;
-  xray.proxy.vless.Multiplex multiplex = 2;
+  xray.common.net.IPOrDomain address = 1;
+  uint32 port = 2;
+  xray.common.protocol.User user = 3;
+  xray.proxy.vless.Account authinfo = 4;
+  xray.proxy.vless.Multiplex multiplex = 5;
 }

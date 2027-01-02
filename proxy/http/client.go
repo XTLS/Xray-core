@@ -32,7 +32,9 @@ import (
 
 type Client struct {
 	parent        *proxyman.Handler
-	server        *protocol.ServerSpec
+	destination   net.Destination
+	authinfo      *Account
+	user          *protocol.MemoryUser
 	policyManager *policy.Instance
 	header        []*Header
 
@@ -62,17 +64,16 @@ func (c *Client) Close() error {
 // NewClient create a new http client based on the given config.
 func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	instance := runtime.MustFromContext(ctx)
-	if config.Server == nil {
-		return nil, errors.New(`no target server found`)
-	}
-	server, err := protocol.NewServerSpecFromPB(config.Server)
+	dest, err := protocol.NewServerDestination(config.Address, config.Port)
 	if err != nil {
-		return nil, errors.New("failed to get server spec").Base(err)
+		return nil, errors.New("failed to get server destination").Base(err)
 	}
 
 	return &Client{
 		parent:        proxyman.FromContext(ctx),
-		server:        server,
+		destination:   dest,
+		authinfo:      config.Authinfo,
+		user:          config.User.ToOutboundMemoryUser(),
 		policyManager: instance.Policy,
 		header:        config.Header,
 	}, nil
@@ -92,11 +93,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		return errors.New("UDP is not supported by HTTP outbound")
 	}
 
-	server := c.server
-	dest := server.Destination
-	user := server.User
 	var conn stat.Connection
-
 	var mbuf buf.MultiBuffer
 	if reader, ok := link.Reader.(buf.TimeoutReader); ok {
 		// Don't wait forever: server-first protocols (SMTP, FTP, MySQL...) send nothing until the server greets.
@@ -118,7 +115,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	}
 
 	if err := retry.ExponentialBackoff(5, 100).On(func() error {
-		netConn, err := c.setUpHTTPTunnel(ctx, dest, targetAddr, user, header, firstPayload)
+		netConn, err := c.setUpHTTPTunnel(ctx, c.destination, targetAddr, c.authinfo, header, firstPayload)
 		if netConn != nil {
 			if _, ok := netConn.(*http2Conn); !ok {
 				if _, err := netConn.Write(firstPayload); err != nil {
@@ -140,8 +137,8 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	}()
 
 	p := c.policyManager.ForLevel(0)
-	if user != nil {
-		p = c.policyManager.ForLevel(user.Level)
+	if c.user != nil {
+		p = c.policyManager.ForLevel(c.user.Level)
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -210,7 +207,7 @@ func fillRequestHeader(ctx context.Context, header []*Header) ([]*Header, error)
 }
 
 // setUpHTTPTunnel will create a socket tunnel via HTTP CONNECT method
-func (c *Client) setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, user *protocol.MemoryUser, header []*Header, firstPayload []byte) (net.Conn, error) {
+func (c *Client) setUpHTTPTunnel(ctx context.Context, dest net.Destination, target string, authinfo *Account, header []*Header, firstPayload []byte) (net.Conn, error) {
 	req := &http.Request{
 		Method: http.MethodConnect,
 		URL:    &url.URL{Host: target},
@@ -218,9 +215,8 @@ func (c *Client) setUpHTTPTunnel(ctx context.Context, dest net.Destination, targ
 		Host:   target,
 	}
 
-	if user != nil && user.Account != nil {
-		account := user.Account.(*Account)
-		auth := account.GetUsername() + ":" + account.GetPassword()
+	if authinfo != nil {
+		auth := authinfo.GetUsername() + ":" + authinfo.GetPassword()
 		req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(auth)))
 	}
 

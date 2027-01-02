@@ -21,24 +21,29 @@ import (
 // Client is a inbound handler for trojan protocol
 type Client struct {
 	parent        *proxyman.Handler
-	server        *protocol.ServerSpec
+	destination   net.Destination
+	authinfo      *MemoryAccount
+	user          *protocol.MemoryUser
 	policyManager *policy.Instance
 }
 
 // NewClient create a new trojan client.
 func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	instance := runtime.MustFromContext(ctx)
-	if config.Server == nil {
-		return nil, errors.New(`no target server found`)
-	}
-	server, err := protocol.NewServerSpecFromPB(config.Server)
+	dest, err := protocol.NewServerDestination(config.Address, config.Port)
 	if err != nil {
-		return nil, errors.New("failed to get server spec").Base(err)
+		return nil, errors.New("failed to get server destination").Base(err)
+	}
+	authinfo, err := config.Authinfo.AsAccount()
+	if err != nil {
+		return nil, errors.New("user account for authentication is not valid").Base(err)
 	}
 
 	client := &Client{
 		parent:        proxyman.FromContext(ctx),
-		server:        server,
+		destination:   dest,
+		authinfo:      authinfo.(*MemoryAccount),
+		user:          config.User.ToOutboundMemoryUser(),
 		policyManager: instance.Policy,
 	}
 	return client, nil
@@ -58,11 +63,10 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	destination := ob.Target
 	network := destination.Network
 
-	server := c.server
 	var conn stat.Connection
 
 	err := retry.ExponentialBackoff(5, 100).On(func() error {
-		rawConn, err := c.parent.Transport.Dial(ctx, server.Destination)
+		rawConn, err := c.parent.Transport.Dial(ctx, c.destination)
 		if err != nil {
 			return err
 		}
@@ -73,17 +77,14 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	if err != nil {
 		return errors.New("failed to find an available destination").Base(err)
 	}
-	errors.LogInfo(ctx, "tunneling request to ", destination, " via ", server.Destination.NetAddr())
+	errors.LogInfo(ctx, "tunneling request to ", destination, " via ", c.destination.NetAddr())
 
 	defer conn.Close()
 
-	user := server.User
-	account, ok := user.Account.(*MemoryAccount)
-	if !ok {
-		return errors.New("user account is not valid")
+	sessionPolicy := c.policyManager.ForLevel(0)
+	if c.user != nil {
+		sessionPolicy = c.policyManager.ForLevel(c.user.Level)
 	}
-
-	sessionPolicy := c.policyManager.ForLevel(user.Level)
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 
@@ -95,7 +96,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		connWriter := &ConnWriter{
 			Writer:  bufferWriter,
 			Target:  destination,
-			Account: account,
+			Account: c.authinfo,
 		}
 
 		var bodyWriter buf.Writer

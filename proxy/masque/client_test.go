@@ -8,7 +8,6 @@ import (
 
 	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/transport/internet/splithttp"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -89,8 +88,8 @@ func TestEstablishRetriesTransientDialErrors(t *testing.T) {
 				return dummyConn{}, nil
 			}},
 		},
-		ctx:    context.Background(),
-		server: &protocol.ServerSpec{Destination: net.TCPDestination(net.IPAddress([]byte{162, 159, 198, 54}), 443)},
+		ctx:         context.Background(),
+		destination: net.TCPDestination(net.IPAddress([]byte{162, 159, 198, 54}), 443),
 	}
 	_, err := c.establish(context.Background())
 	if err == nil {
@@ -112,8 +111,8 @@ func TestEstablishStopsOnCancel(t *testing.T) {
 				return nil, context.Canceled
 			}},
 		},
-		ctx:    clientCtx,
-		server: &protocol.ServerSpec{Destination: net.TCPDestination(net.IPAddress([]byte{162, 159, 198, 54}), 443)},
+		ctx:         clientCtx,
+		destination: net.TCPDestination(net.IPAddress([]byte{162, 159, 198, 54}), 443),
 	}
 	if _, err := c.establish(context.Background()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want context.Canceled", err)

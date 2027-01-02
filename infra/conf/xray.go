@@ -253,11 +253,7 @@ func validateXDrive(ts proto.Message, ss *internet.StreamConfig, pl *net.PortLis
 	}
 	switch c := ts.(type) {
 	case *outbound.Config:
-		a, err := c.Vnext.User.Account.GetInstance()
-		if err != nil {
-			return err
-		}
-		account := a.(*vless.Account)
+		account := c.Authinfo
 		if account.Flow != "" {
 			return errors.New(`the xdrive transport doesn't support VLESS "flow"`)
 		}

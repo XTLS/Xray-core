@@ -10,6 +10,7 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/retry"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
@@ -24,6 +25,7 @@ type Outbound struct {
 	pskList       [][]byte
 	finalPSK      []byte
 	udpCodec      *UDPClientCodec
+	user          *protocol.MemoryUser
 	policyManager *policy.Instance
 }
 
@@ -60,6 +62,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
 		pskList:       pskList,
 		finalPSK:      finalPSK,
 		udpCodec:      udpCodec,
+		user:          config.User.ToOutboundMemoryUser(),
 		policyManager: instance.Policy,
 	}, nil
 }
@@ -102,6 +105,9 @@ func (o *Outbound) Process(ctx context.Context, link *buf.Link) error {
 	defer conn.Close()
 
 	sessionPolicy := o.policyManager.ForLevel(0)
+	if o.user != nil {
+		sessionPolicy = o.policyManager.ForLevel(o.user.Level)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 

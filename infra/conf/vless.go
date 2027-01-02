@@ -242,11 +242,11 @@ func (c *VLessOutboundConfig) Build() (proto.Message, error) {
 	if c.LegacyVnext != nil {
 		return nil, errors.PrintRemovedFeatureError(`VLESS outbound "settings.vnext"`, `flat "settings" ("address", "port", ... directly in "settings")`)
 	}
+
 	multiplex, err := c.Multiplex.Build()
 	if err != nil {
 		return nil, err
 	}
-	config := &outbound.Config{Multiplex: multiplex}
 
 	uid, err := uuid.ParseString(c.Id)
 	if err != nil {
@@ -260,14 +260,6 @@ func (c *VLessOutboundConfig) Build() (proto.Message, error) {
 		return nil, errors.New(`VLESS users: "flow" doesn't support "` + c.Flow + `" in this version`)
 	}
 
-	spec := &protocol.ServerEndpoint{
-		Address: c.Address.Build(),
-		Port:    uint32(c.Port),
-	}
-	user := &protocol.User{
-		Level: c.Level,
-		Email: c.Email,
-	}
 	account := &vless.Account{
 		Id:   uid.String(),
 		Flow: c.Flow,
@@ -293,10 +285,17 @@ func (c *VLessOutboundConfig) Build() (proto.Message, error) {
 	account.XorMode = enc.xorMode
 	account.Seconds = enc.seconds
 
-	user.Account = serial.ToTypedMessage(account)
-	spec.User = user
+	config := &outbound.Config{
+		Address:   c.Address.Build(),
+		Port:      uint32(c.Port),
+		Authinfo:  account,
+		Multiplex: multiplex,
+		User: &protocol.User{
+			Level: c.Level,
+			Email: c.Email,
+		},
+	}
 
-	config.Vnext = spec
 	return config, nil
 }
 
