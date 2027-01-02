@@ -285,7 +285,15 @@ func (a *allocation) roundTrip(m *stun.Message, timeout time.Duration) (*stun.Me
 		if _, err := a.sock.WriteTo(m.Raw, a.server); err != nil {
 			return nil, err
 		}
-		timer := time.NewTimer(rto)
+		rem := time.Until(end)
+		if rem <= 0 {
+			return nil, errTimeout
+		}
+		wait := rto
+		if wait > rem {
+			wait = rem
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case resp := <-ch:
 			timer.Stop()
