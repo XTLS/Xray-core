@@ -47,13 +47,25 @@ type Conn struct {
 	inflater   io.Reader
 	window     []byte // what it gave last, at least 32 KiB of it
 
+	reading   sync.Mutex
+	ended     atomic.Bool // the peer sent a close frame
 	writing   sync.Mutex
 	closed    bool // for writing
 	answering atomic.Bool
+	closing   atomic.Pointer[time.Timer] // set by Close, for a peer that is gone
 }
 
 // Read returns io.EOF after a close frame of a normal end.
 func (c *Conn) Read(b []byte) (int, error) {
+	c.reading.Lock()
+	defer c.reading.Unlock()
+	if c.closing.Load() != nil {
+		return 0, io.ErrClosedPipe
+	}
+	return c.read(b)
+}
+
+func (c *Conn) read(b []byte) (int, error) {
 	for {
 		if c.compressed {
 			n, err := c.inflater.Read(b)
@@ -100,6 +112,9 @@ func (c *Conn) nextFrame() error {
 		h, err := c.reader.Peek(2)
 		if err != nil {
 			return unexpectedEOF(err)
+		}
+		if timer := c.closing.Load(); timer != nil {
+			timer.Reset(time.Minute) // the peer is still there
 		}
 		n, size, masked := 2, uint64(h[1]&^maskBit), h[1]&maskBit != 0
 		switch size {
@@ -156,6 +171,7 @@ func (c *Conn) nextFrame() error {
 		case opPing:
 			c.answer(opPong, payload)
 		case opClose:
+			c.ended.Store(true)
 			c.answer(opClose, payload)
 			if size >= 2 && binary.BigEndian.Uint16(payload) != 1000 {
 				return errors.New("closed with ", binary.BigEndian.Uint16(payload))
@@ -279,11 +295,32 @@ func (c *Conn) writeFrame(op byte, mb buf.MultiBuffer, size int) (buf.MultiBuffe
 	return mb, nil
 }
 
-// Close sends a close frame without a status, like browsers do.
+// Close sends a close frame without a status, like browsers do. The socket of a server stays open until the client has
+// sent its one too, or nothing for a minute: what comes to a closed socket, like a PING, resets the connection, and the
+// client loses what is still on its way.
 func (c *Conn) Close() error {
+	timer := time.AfterFunc(time.Minute, func() { c.Conn.Close() })
+	if !c.closing.CompareAndSwap(nil, timer) {
+		timer.Stop()
+		return nil
+	}
 	defer time.AfterFunc(5*time.Second, func() { c.Conn.Close() }).Stop()
-	c.writeFrame(opClose, nil, 0)
-	return c.Conn.Close()
+	if _, err := c.writeFrame(opClose, nil, 0); err != nil || c.client || c.ended.Load() {
+		timer.Stop()
+		return c.Conn.Close()
+	}
+	go func() {
+		c.reading.Lock()
+		defer c.reading.Unlock()
+		for b := make([]byte, 1024); !c.ended.Load(); {
+			if _, err := c.read(b); err != nil {
+				break
+			}
+		}
+		timer.Stop()
+		c.Conn.Close()
+	}()
+	return nil
 }
 
 // xor applies mask to b and returns the mask for the bytes after it.
