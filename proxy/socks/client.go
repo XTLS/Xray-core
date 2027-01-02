@@ -60,12 +60,11 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	// Destination of the inner request.
 	destination := ob.Target
 
-	dest := c.destination
 	// Connection to the outbound server.
 	var conn stat.Connection
 
 	if err := retry.ExponentialBackoff(5, 100).On(func() error {
-		rawConn, err := c.parent.Transport.Dial(ctx, dest)
+		rawConn, err := c.parent.Transport.Dial(ctx, c.destination)
 		if err != nil {
 			return err
 		}
@@ -82,9 +81,8 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		}
 	}()
 
-	user := c.user
 	p := c.policyManager.ForLevel(0)
-	if user != nil {
+	if c.user != nil {
 		p = c.policyManager.ForLevel(c.user.Level)
 	}
 
@@ -100,9 +98,8 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		request.Command = protocol.RequestCommandUDP
 	}
 
-	authinfo := c.authinfo
-	if authinfo != nil {
-		request.Authinfo = authinfo
+	if c.authinfo != nil {
+		request.Authinfo = c.authinfo
 	}
 
 	if err := conn.SetDeadline(time.Now().Add(p.Timeouts.Handshake)); err != nil {
@@ -116,7 +113,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	}
 	if udpRequest != nil {
 		if udpRequest.Address == net.AnyIP || udpRequest.Address == net.AnyIPv6 {
-			udpRequest.Address = dest.Address
+			udpRequest.Address = c.destination.Address
 		}
 	}
 

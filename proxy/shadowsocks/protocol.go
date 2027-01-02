@@ -132,18 +132,18 @@ func ReadTCPSession(validator *Validator, reader io.Reader) (*protocol.RequestHe
 
 // WriteTCPRequest writes Shadowsocks request into the given writer, and returns a writer for body.
 func WriteTCPRequest(request *protocol.RequestHeader, writer io.Writer) (buf.Writer, error) {
-	account := request.Authinfo.(*MemoryAccount)
+	authinfo := request.Authinfo.(*MemoryAccount)
 
 	var iv []byte
-	if account.Cipher.IVSize() > 0 {
-		iv = make([]byte, account.Cipher.IVSize())
+	if authinfo.Cipher.IVSize() > 0 {
+		iv = make([]byte, authinfo.Cipher.IVSize())
 		common.Must2(rand.Read(iv))
 		if err := buf.WriteAllBytes(writer, iv, nil); err != nil {
 			return nil, errors.New("failed to write IV")
 		}
 	}
 
-	w, err := account.Cipher.NewEncryptionWriter(account.Key, iv, writer)
+	w, err := authinfo.Cipher.NewEncryptionWriter(authinfo.Key, iv, writer)
 	if err != nil {
 		return nil, errors.New("failed to create encoding stream").Base(err)
 	}
@@ -162,10 +162,8 @@ func WriteTCPRequest(request *protocol.RequestHeader, writer io.Writer) (buf.Wri
 }
 
 func ReadTCPResponse(authinfo *MemoryAccount, reader io.Reader) (buf.Reader, error) {
-	account := authinfo
-
 	hashkdf := hmac.New(sha256.New, []byte("SSBSKDF"))
-	hashkdf.Write(account.Key)
+	hashkdf.Write(authinfo.Key)
 
 	behaviorSeed := crc32.ChecksumIEEE(hashkdf.Sum(nil))
 
@@ -175,8 +173,8 @@ func ReadTCPResponse(authinfo *MemoryAccount, reader io.Reader) (buf.Reader, err
 	}
 
 	var iv []byte
-	if account.Cipher.IVSize() > 0 {
-		iv = make([]byte, account.Cipher.IVSize())
+	if authinfo.Cipher.IVSize() > 0 {
+		iv = make([]byte, authinfo.Cipher.IVSize())
 		if n, err := io.ReadFull(reader, iv); err != nil {
 			return nil, errors.New("failed to read IV").Base(err)
 		} else { // nolint: golint
@@ -184,7 +182,7 @@ func ReadTCPResponse(authinfo *MemoryAccount, reader io.Reader) (buf.Reader, err
 		}
 	}
 
-	return account.Cipher.NewDecryptionReader(account.Key, iv, reader)
+	return authinfo.Cipher.NewDecryptionReader(authinfo.Key, iv, reader)
 }
 
 func WriteTCPResponse(request *protocol.RequestHeader, writer io.Writer) (buf.Writer, error) {

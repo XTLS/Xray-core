@@ -188,13 +188,9 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		return nil, nil, errors.New("target not specified")
 	}
 
-	rec := h
 	var conn stat.Connection
 
-	user := rec.user
-	account := rec.authinfo
-
-	if !native && ob.Target.Network == net.Network_UDP && ob.Target.Port == 443 && account.Flow == vless.XRV {
+	if !native && ob.Target.Network == net.Network_UDP && ob.Target.Port == 443 && h.authinfo.Flow == vless.XRV {
 		proxy.DropUDP(ctx, link.Reader)
 		return nil, nil, errors.New("XTLS rejected UDP/443 traffic")
 	}
@@ -206,8 +202,8 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 				go func() {
 					ctx := xctx.ContextWithID(h.ctx, session.NewID())
 					for ctx.Err() == nil {
-						dialCtx := h.parent.NewDialContext(ctx, h, rec.destination)
-						conn, err := h.parent.Transport.Dial(dialCtx, rec.destination)
+						dialCtx := h.parent.NewDialContext(ctx, h, h.destination)
+						conn, err := h.parent.Transport.Dial(dialCtx, h.destination)
 						if err != nil {
 							errors.LogWarningInner(ctx, err, "pre-connect failed")
 							continue
@@ -244,7 +240,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 	if conn == nil {
 		if err := retry.ExponentialBackoff(5, 200).On(func() error {
 			var err error
-			conn, err = h.parent.Transport.Dial(ctx, rec.destination)
+			conn, err = h.parent.Transport.Dial(ctx, h.destination)
 			if err != nil {
 				return err
 			}
@@ -262,7 +258,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 
 	iConn := stat.TryUnwrapStatsConn(conn)
 	target := ob.Target
-	errors.LogInfo(ctx, "tunneling request to ", target, " via ", rec.destination.NetAddr())
+	errors.LogInfo(ctx, "tunneling request to ", target, " via ", h.destination.NetAddr())
 
 	if h.encryption != nil {
 		var err error
@@ -273,8 +269,8 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 
 	request := &protocol.RequestHeader{
 		Version:  encoding.Version,
-		User:     user,
-		Authinfo: account,
+		User:     h.user,
+		Authinfo: h.authinfo,
 		Command:  command,
 	}
 	if !native {
@@ -286,7 +282,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 	}
 
 	requestAddons := &encoding.Addons{
-		Flow: account.Flow,
+		Flow: h.authinfo.Flow,
 	}
 
 	var input *bytes.Reader
@@ -337,7 +333,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		}
 	}
 
-	trafficState := proxy.NewTrafficState(account.ID.Bytes())
+	trafficState := proxy.NewTrafficState(h.authinfo.ID.Bytes())
 	singleXUDP := request.Command == protocol.RequestCommandUDP && (requestAddons.Flow == vless.XRV || request.Port != 53 && request.Port != 443)
 	if singleXUDP {
 		request.Command = protocol.RequestCommandMux

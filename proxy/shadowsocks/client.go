@@ -90,7 +90,6 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	defer conn.Close()
 
 	user := c.user
-	authinfo := c.authinfo
 
 	sessionPolicy := c.policyManager.ForLevel(0)
 	if user != nil {
@@ -100,7 +99,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		// the UDP path and validator of shadowsocks are symmetric to both
 		// inbound and outbound
 		user = &protocol.MemoryUser{}
-		user.Account = authinfo
+		user.Account = c.authinfo
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
@@ -110,7 +109,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		Address:  destination.Address,
 		Port:     destination.Port,
 		User:     user,
-		Authinfo: authinfo,
+		Authinfo: c.authinfo,
 	}
 	if destination.Network == net.Network_TCP {
 		request.Command = protocol.RequestCommandTCP
@@ -141,7 +140,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		responseDone := func() error {
 			defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
 
-			responseReader, err := ReadTCPResponse(authinfo, conn)
+			responseReader, err := ReadTCPResponse(c.authinfo, conn)
 			if err != nil {
 				return err
 			}

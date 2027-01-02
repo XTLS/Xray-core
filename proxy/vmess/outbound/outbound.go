@@ -100,11 +100,10 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		return nil, nil, errors.New("target not specified")
 	}
 
-	dest := h.destination
 	var conn stat.Connection
 
 	err = retry.ExponentialBackoff(5, 200).On(func() error {
-		rawConn, err := h.parent.Transport.Dial(ctx, dest)
+		rawConn, err := h.parent.Transport.Dial(ctx, h.destination)
 		if err != nil {
 			return err
 		}
@@ -121,7 +120,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 	}
 
 	target := ob.Target
-	errors.LogInfo(ctx, "tunneling request to ", target, " via ", dest.NetAddr())
+	errors.LogInfo(ctx, "tunneling request to ", target, " via ", h.destination.NetAddr())
 
 	singleXUDP := target.Network == net.Network_UDP && target.Port != 53 && target.Port != 443
 	request := &protocol.RequestHeader{
@@ -140,8 +139,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		request.Command = protocol.RequestCommandUDP
 	}
 
-	account := request.Authinfo.(*vmess.MemoryAccount)
-	request.Security = account.Security
+	request.Security = h.authinfo.Security
 
 	if request.Security == protocol.SecurityType_AES128_GCM || request.Security == protocol.SecurityType_CHACHA20_POLY1305 {
 		request.Option.Set(protocol.RequestOptionChunkMasking)
@@ -150,18 +148,18 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		request.Option.Set(protocol.RequestOptionGlobalPadding)
 	}
 
-	if account.AuthenticatedLengthExperiment {
+	if h.authinfo.AuthenticatedLengthExperiment {
 		request.Option.Set(protocol.RequestOptionAuthenticatedLength)
 	}
 
 	hashkdf := hmac.New(sha256.New, []byte("VMessBF"))
-	hashkdf.Write(account.ID.Bytes())
+	hashkdf.Write(h.authinfo.ID.Bytes())
 
 	behaviorSeed := crc64.Checksum(hashkdf.Sum(nil), crc64.MakeTable(crc64.ISO))
 
 	sessionPolicy := h.policyManager.ForLevel(0)
-	if request.User != nil {
-		sessionPolicy = h.policyManager.ForLevel(request.User.Level)
+	if h.user != nil {
+		sessionPolicy = h.policyManager.ForLevel(h.user.Level)
 	}
 
 	clientSession := encoding.NewClientSession(ctx, int64(behaviorSeed))
@@ -217,7 +215,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		}
 
 		err := buf.Copy(link.Reader, stream, buf.UpdateActivity(timer))
-		if err != nil || account.NoTerminationSignal {
+		if err != nil || h.authinfo.NoTerminationSignal {
 			return err
 		}
 		return bodyWriter.WriteMultiBuffer(buf.MultiBuffer{})

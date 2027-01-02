@@ -93,10 +93,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		return errors.New("UDP is not supported by HTTP outbound")
 	}
 
-	dest := c.destination
-	authinfo := c.authinfo
 	var conn stat.Connection
-
 	var mbuf buf.MultiBuffer
 	if reader, ok := link.Reader.(buf.TimeoutReader); ok {
 		// Don't wait forever: server-first protocols (SMTP, FTP, MySQL...) send nothing until the server greets.
@@ -118,7 +115,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	}
 
 	if err := retry.ExponentialBackoff(5, 100).On(func() error {
-		netConn, err := c.setUpHTTPTunnel(ctx, dest, targetAddr, authinfo, header, firstPayload)
+		netConn, err := c.setUpHTTPTunnel(ctx, c.destination, targetAddr, c.authinfo, header, firstPayload)
 		if netConn != nil {
 			if _, ok := netConn.(*http2Conn); !ok {
 				if _, err := netConn.Write(firstPayload); err != nil {
@@ -139,10 +136,9 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		}
 	}()
 
-	user := c.user
 	p := c.policyManager.ForLevel(0)
-	if user != nil {
-		p = c.policyManager.ForLevel(user.Level)
+	if c.user != nil {
+		p = c.policyManager.ForLevel(c.user.Level)
 	}
 
 	ctx, cancel := context.WithCancel(ctx)

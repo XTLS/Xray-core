@@ -63,11 +63,10 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	destination := ob.Target
 	network := destination.Network
 
-	dest := c.destination
 	var conn stat.Connection
 
 	err := retry.ExponentialBackoff(5, 100).On(func() error {
-		rawConn, err := c.parent.Transport.Dial(ctx, dest)
+		rawConn, err := c.parent.Transport.Dial(ctx, c.destination)
 		if err != nil {
 			return err
 		}
@@ -78,16 +77,13 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	if err != nil {
 		return errors.New("failed to find an available destination").Base(err)
 	}
-	errors.LogInfo(ctx, "tunneling request to ", destination, " via ", dest.NetAddr())
+	errors.LogInfo(ctx, "tunneling request to ", destination, " via ", c.destination.NetAddr())
 
 	defer conn.Close()
 
-	user := c.user
-	account := c.authinfo
-
 	sessionPolicy := c.policyManager.ForLevel(0)
-	if user != nil {
-		sessionPolicy = c.policyManager.ForLevel(user.Level)
+	if c.user != nil {
+		sessionPolicy = c.policyManager.ForLevel(c.user.Level)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
@@ -100,7 +96,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		connWriter := &ConnWriter{
 			Writer:  bufferWriter,
 			Target:  destination,
-			Account: account,
+			Account: c.authinfo,
 		}
 
 		var bodyWriter buf.Writer
