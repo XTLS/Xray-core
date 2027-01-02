@@ -134,25 +134,49 @@ func NewReader(reader io.Reader) Reader {
 
 	_, isFile := reader.(*os.File)
 	if !isFile && useReadV() {
-		if sc, ok := reader.(syscall.Conn); ok {
-			rawConn, err := sc.SyscallConn()
-			if err != nil {
-				errors.LogInfoInner(context.Background(), err, "failed to get sysconn")
-			} else {
-				var counter stats.Counter
-
-				if statConn, ok := reader.(*stat.CounterConnection); ok {
-					reader = statConn.Connection
-					counter = statConn.ReadCounter
-				}
-				return NewReadVReader(reader, rawConn, counter)
-			}
+		if r := newProxyProtocolReader(reader); r != nil {
+			return r
+		}
+		if r := newRawReader(reader); r != nil {
+			return r
 		}
 	}
 
 	return &SingleReader{
 		Reader: reader,
 	}
+}
+
+// newRawReader reads a socket many buffers at a time, also if its bytes are counted. It is nil for anything else.
+func newRawReader(reader io.Reader) Reader {
+	var counter stats.Counter
+	if statConn, ok := reader.(*stat.CounterConnection); ok {
+		// It has no SyscallConn itself.
+		reader = statConn.Connection
+		counter = statConn.ReadCounter
+	}
+	if !isStream(reader) {
+		return nil
+	}
+	sc, ok := reader.(syscall.Conn)
+	if !ok {
+		return nil
+	}
+	rawConn, err := sc.SyscallConn()
+	if err != nil {
+		errors.LogInfoInner(context.Background(), err, "failed to get sysconn")
+		return nil
+	}
+	return NewReadVReader(reader, rawConn, counter)
+}
+
+// isStream is false for packets: an empty one is not the end, and each belongs into a Buffer of its own. A Unix socket has
+// the methods of a net.PacketConn even if it is a stream.
+func isStream(reader io.Reader) bool {
+	if conn, ok := reader.(net.PacketConn); ok {
+		return conn.LocalAddr() != nil && conn.LocalAddr().Network() == "unix"
+	}
+	return true
 }
 
 // NewPacketReader creates a new PacketReader based on the given reader.
