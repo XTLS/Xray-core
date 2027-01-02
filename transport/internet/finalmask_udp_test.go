@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	gonet "net"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/infra/conf"
@@ -686,5 +688,78 @@ end
 	}
 	if !bytes.Equal(got[2], payload) {
 		t.Fatalf("unexpected payload: %q", got[2])
+	}
+}
+
+type stubDNSClient struct {
+	ips   []net.IP
+	err   error
+	calls int
+	opt   dns.IPOption
+}
+
+func (c *stubDNSClient) LookupIP(_ context.Context, _ string, opt dns.IPOption) ([]net.IP, uint32, error) {
+	c.calls++
+	c.opt = opt
+	return c.ips, 60, c.err
+}
+
+type resolveCaptureMask struct{ ip net.IP }
+
+func (*resolveCaptureMask) HandleDial() {}
+
+func (*resolveCaptureMask) WrapPacketConnServer(_ context.Context, c net.PacketConn) (net.PacketConn, error) {
+	return c, nil
+}
+
+func (m *resolveCaptureMask) WrapPacketConnClient(ctx context.Context, _ net.PacketConn, dest *net.Destination, dialer *internet.MaskDialer) (net.PacketConn, error) {
+	var err error
+	if m.ip, err = dialer.Resolve(ctx, *dest); err != nil {
+		return nil, err
+	}
+	return newScriptedPacketConn(), nil
+}
+
+func TestFinalMaskDialUDPResolveIP(t *testing.T) {
+	t.Cleanup(func() { internet.InitSystemDialer(nil, nil) })
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	dnsErr := errors.New("dns failure")
+	for _, tc := range []struct {
+		name, wantIP    string
+		ctx             context.Context
+		sockopt         *internet.SocketConfig
+		addr            net.Address
+		dnsIPs          []net.IP
+		dnsErr, wantErr error
+		wantCalls       int
+		wantOpt         *dns.IPOption
+	}{
+		{name: "nil-sockopt-ipv4", addr: net.DomainAddress("127.0.0.1"), dnsErr: dnsErr, wantIP: "127.0.0.1"},
+		{name: "as-is-ipv6", sockopt: &internet.SocketConfig{DomainStrategy: internet.DomainStrategy_AS_IS}, addr: net.DomainAddress("::1"), dnsErr: dnsErr, wantIP: "::1"},
+		{name: "use-ip", sockopt: &internet.SocketConfig{DomainStrategy: internet.DomainStrategy_USE_IP}, addr: net.DomainAddress("example.com"), dnsIPs: []net.IP{net.ParseIP("198.51.100.10")}, wantIP: "198.51.100.10", wantCalls: 1, wantOpt: &dns.IPOption{IPv4Enable: true, IPv6Enable: true}},
+		{name: "use-ip6", sockopt: &internet.SocketConfig{DomainStrategy: internet.DomainStrategy_USE_IP6}, addr: net.DomainAddress("example.com"), dnsIPs: []net.IP{net.ParseIP("2001:db8::10")}, wantIP: "2001:db8::10", wantCalls: 1, wantOpt: &dns.IPOption{IPv6Enable: true}},
+		{name: "use-ip-fallback", sockopt: &internet.SocketConfig{DomainStrategy: internet.DomainStrategy_USE_IP}, addr: net.DomainAddress("127.0.0.1"), dnsErr: dnsErr, wantIP: "127.0.0.1", wantCalls: 1},
+		{name: "force-ip-no-fallback", sockopt: &internet.SocketConfig{DomainStrategy: internet.DomainStrategy_FORCE_IP}, addr: net.DomainAddress("127.0.0.1"), dnsErr: dnsErr, wantErr: dnsErr, wantCalls: 1},
+		{name: "canceled-ctx", ctx: canceledCtx, sockopt: &internet.SocketConfig{DomainStrategy: internet.DomainStrategy_USE_IP}, addr: net.DomainAddress("127.0.0.1"), dnsIPs: []net.IP{net.ParseIP("198.51.100.10")}, wantErr: context.Canceled},
+		{name: "ip-dest-skips-dns", sockopt: &internet.SocketConfig{DomainStrategy: internet.DomainStrategy_FORCE_IP}, addr: net.IPAddress(net.ParseIP("198.51.100.20")), dnsErr: dnsErr, wantIP: "198.51.100.20"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub, mask, ctx := &stubDNSClient{ips: tc.dnsIPs, err: tc.dnsErr}, &resolveCaptureMask{}, tc.ctx
+			internet.InitSystemDialer(stub, nil)
+			if ctx == nil {
+				ctx = t.Context()
+			}
+			conn, err := internet.NewFinalMask(nil, []internet.UDPMask{mask}, tc.sockopt).DialUDP(ctx, net.UDPDestination(tc.addr, 443))
+			if conn != nil {
+				_ = conn.Close()
+			}
+			if stub.calls != tc.wantCalls || (tc.wantOpt != nil && stub.opt != *tc.wantOpt) {
+				t.Fatalf("dns calls=%d opt=%+v want calls=%d opt=%+v", stub.calls, stub.opt, tc.wantCalls, tc.wantOpt)
+			}
+			if (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) || (tc.wantErr == nil && (err != nil || !mask.ip.Equal(net.ParseIP(tc.wantIP)))) {
+				t.Fatalf("got ip=%v err=%v want ip=%s err=%v", mask.ip, err, tc.wantIP, tc.wantErr)
+			}
+		})
 	}
 }

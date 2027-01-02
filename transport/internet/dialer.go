@@ -258,6 +258,80 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
 	return effectiveSystemDialer.Dial(ctx, src, dest, sockopt)
 }
 
+func resolveDestinationIP(ctx context.Context, dest net.Destination, sockopt *SocketConfig) (net.IP, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if dest.Address == nil {
+		return nil, errors.New("empty destination address")
+	}
+	if !dest.Address.Family().IsDomain() {
+		return dest.Address.IP(), nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if sockopt != nil {
+		if newDest, err := checkAddressPortStrategy(ctx, dest, sockopt); err == nil && newDest != nil && newDest.Address != nil {
+			errors.LogInfo(ctx, "replace destination with "+newDest.String())
+			dest = *newDest
+			if !dest.Address.Family().IsDomain() {
+				return dest.Address.IP(), nil
+			}
+		}
+		if sockopt.DomainStrategy.HasStrategy() {
+			var src net.Address
+			finalStrategy := sockopt.DomainStrategy
+			if ob := session.OutboundFromContext(ctx); ob != nil {
+				if len(sockopt.DialerProxy) == 0 {
+					src = ob.Gateway
+				}
+				origTargetAddr := ob.OriginalTarget.Address
+				if origTargetAddr == nil {
+					origTargetAddr = ob.Target.Address
+				}
+				if ob.Name == "freedom" && dest.Network == net.Network_UDP && origTargetAddr != nil && src == nil {
+					finalStrategy = finalStrategy.GetDynamicStrategy(origTargetAddr.Family())
+				}
+			}
+			ips, err := LookupForIP(ctx, dest.Address.Domain(), finalStrategy, src)
+			if err == nil {
+				if addr := net.IPAddress(ips[dice.Roll(len(ips))]); addr != nil {
+					return addr.IP(), nil
+				}
+				return nil, dns.ErrEmptyResponse
+			}
+			if sockopt.DomainStrategy.ForceIP() {
+				errors.LogErrorInner(ctx, err, "failed to resolve ip for: ", dest.Address.Domain())
+				return nil, err
+			}
+			errors.LogInfoInner(ctx, err, "failed to resolve ip for: ", dest.Address.Domain(), ", but continue due to USEIP* strategy")
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", dest.Address.Domain())
+	if err != nil {
+		return nil, err
+	}
+	var fallback net.IP
+	for _, ip := range ips {
+		if addr := net.IPAddress(ip); addr != nil {
+			if addr.Family().IsIPv4() {
+				return addr.IP(), nil
+			}
+			if fallback == nil {
+				fallback = addr.IP()
+			}
+		}
+	}
+	if fallback != nil {
+		return fallback, nil
+	}
+	return nil, dns.ErrEmptyResponse
+}
+
 func InitSystemDialer(dc dns.Client, om outbound.Manager) {
 	dnsClient = dc
 	obm = om

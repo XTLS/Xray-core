@@ -18,10 +18,11 @@ const (
 )
 
 type MaskDialer struct {
-	OwnerCtx context.Context
-	Source   net.Addr
-	DialTCP  func(context.Context, net.Destination) (net.Conn, error)
-	DialUDP  func(context.Context, net.Destination) (net.PacketConn, net.Addr, error)
+	OwnerCtx  context.Context
+	Source    net.Addr
+	DialTCP   func(context.Context, net.Destination) (net.Conn, error)
+	DialUDP   func(context.Context, net.Destination) (net.PacketConn, net.Addr, error)
+	ResolveIP func(context.Context, net.Destination) (net.IP, error)
 }
 
 func (d *MaskDialer) Owner() context.Context {
@@ -29,6 +30,13 @@ func (d *MaskDialer) Owner() context.Context {
 		return nil
 	}
 	return d.OwnerCtx
+}
+
+func (d *MaskDialer) Resolve(ctx context.Context, dest net.Destination) (net.IP, error) {
+	if d != nil && d.ResolveIP != nil {
+		return d.ResolveIP(ctx, dest)
+	}
+	return resolveDestinationIP(ctx, dest, nil)
 }
 
 type TCPMask interface {
@@ -125,6 +133,9 @@ func (fm FinalMask) maskDialer() *MaskDialer {
 			return DialSystem(ctx, dest, fm.SocketSettings)
 		},
 		DialUDP: fm.dialBaseUDPPacket,
+		ResolveIP: func(ctx context.Context, dest net.Destination) (net.IP, error) {
+			return resolveDestinationIP(ctx, dest, fm.SocketSettings)
+		},
 	}
 }
 
